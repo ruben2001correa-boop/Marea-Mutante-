@@ -17,24 +17,29 @@ import {
   Sprout,
   Store,
   Swords,
-  Users,
   Utensils,
   Wrench,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccountModal } from './components/AccountModal';
+import { BootSequenceOverlay } from './components/BootSequenceOverlay';
+import { BotInteractionModal } from './components/BotInteractionModal';
 import { CreditsModal } from './components/CreditsModal';
+import { CrewHud, type CrewStatusTone } from './components/CrewHud';
 import { DestinyTreeModal } from './components/DestinyTreeModal';
-import { DonationModal } from './components/DonationModal';
+import { DonationModal, type BrebRewardPayload } from './components/DonationModal';
 import { GameOverlay } from './components/GameOverlay';
 import { HudBar, type HudLayoutMode } from './components/HudBar';
 import { InstallAppModal } from './components/InstallAppModal';
+import { MiniProfileModal } from './components/MiniProfileModal';
+import { MultiplayerModal } from './components/MultiplayerModal';
 import { NewspaperModal } from './components/NewspaperModal';
 import { NpcChatModal } from './components/NpcChatModal';
 import { NpcMerchantModal, type WorldNpcTradeAction } from './components/NpcMerchantModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PausedDialogueOverlay } from './components/PausedDialogueOverlay';
+import { PerfHudBadge } from './components/PerfHudBadge';
 import { ProfileLeaderboardModal } from './components/ProfileLeaderboardModal';
 import { SettingsModal } from './components/SettingsModal';
 import { SlideDrawer, type TradeAction } from './components/SlideDrawer';
@@ -47,13 +52,32 @@ import { useBackStack } from './hooks/useBackStack';
 import { useFullscreen } from './hooks/useFullscreen';
 import { sfx } from './game/audio';
 import {
+  RoomMultiplayerClient,
+  type ClaimedRoomIsland,
+  type RemotePlayerState,
+  type RoomNewsArticle,
+  type RoomUiSnapshot,
+} from './game/multiplayer';
+import { readJsonSafe } from './game/netUtils';
+import {
+  ProximityVoiceManager,
+  createEmptyProximityVoiceSnapshot,
+  type ProximityVoiceSnapshot,
+} from './game/proximityVoice';
+import { getCachedDistanceTierInfo, safeSubsystemRun } from './game/runtimeCache';
+import {
   AOE_AGES_CATALOG,
   AOE_BUILDINGS_CATALOG,
   AOE_TECHS_CATALOG,
   DEFAULT_GAME_SETTINGS,
+  HAKI_UNLOCK_REQ,
+  NUCLEAR_SHIELD_COST,
   WARSHIP_PASSIVES_CATALOG,
+  ANCIENT_WEAPON_AWAKEN_COST,
+  SHIP_MODULES_CATALOG,
   buildDeathCauseRecord,
   canAfford,
+  canAwakenAncientWeapon,
   canFireNuclearWeapon,
   canUnlockDestinyNode,
   clearSavedState,
@@ -65,26 +89,46 @@ import {
   computeRaftSpeed,
   computeRangedMultiplier,
   computeSurvivalScore,
+  createInitialHakiState,
+  createInitialShipModules,
+  getActiveSaveRoomId,
+  getCrewUpgradeCost,
   getDifficultyModifiers,
+  getHakiBonuses,
+  getHakiUpgradeCost,
   getIslandCorralLimit,
+  getMaxRelicSlots,
+  getNextShipModuleRarity,
   getPopulationStats,
   getRaftCorralLimit,
   getRaftHalfSize,
+  getRaftPartUpgradeCost,
   getRelicTotals,
   getRemainingLives,
+  getShipModuleBonusTotals,
   getSurvivorLevel,
   hasDestiny,
   hasSavedProgress,
   hasWarshipPassive,
+  initFreshRoomState,
   initState,
   loadState,
+  loadStateWithRecovery,
   logWorldEvent,
   mergeLoadedState,
+  sanitizeRoomSaveId,
   saveDonorUnlocked,
   saveProfile,
   saveState,
+  setActiveSaveRoomId,
   spendResources,
 } from './game/constants';
+import {
+  computeSoftCappedDefenseReduction,
+  computeSoftCappedRegen,
+  getBalanceDirectorEnemyScaling,
+  resolveDropBudget,
+} from './game/balanceDirector';
 import { t } from './game/i18n';
 import { useGamepad } from './game/useGamepad';
 import {
@@ -93,8 +137,10 @@ import {
   computeSeaMonsterAi,
   computeWildlifeMonsterAi,
   evaluateCrewHumanAi,
+  evaluateEnemyAwareness,
   findHostileFactionEnemyTarget,
   getEnemyFaction,
+  getEnemyObservationRadius,
   resolveIslandFactionAccessForEnemy,
 } from './game/entityAi';
 import {
@@ -114,6 +160,7 @@ import {
   advanceNpcConversationAfterReply,
   appendNpcChatHistory,
   chooseNpcDialogueOption,
+  generateLocalAiFallbackTurn,
   getNpcMoodState,
   getRichNpcAmbientDialogue,
   requestAiAmbientBanter,
@@ -132,10 +179,16 @@ import {
   BANDIT_COMIC_LINES,
   COMIC_EVENT_LINES,
   DESTINY_MAP,
+  DESTINY_MODIFIERS,
   OLD_WORLD_FACTS,
   SURVIVORS_CATALOG,
 } from './game/destinyTree';
-import { getRelicRankColor, rollOldWorldRelic } from './game/relics';
+import {
+  RELIC_MAP,
+  getRelicRankColor,
+  getSecondRelicSlotRequirementStatus,
+  rollOldWorldRelic,
+} from './game/relics';
 import { renderTopDownWorld } from './game/renderer';
 import {
   ANIMAL_RANCH_INFO,
@@ -149,13 +202,108 @@ import {
   TECH_PIECES_CATALOG,
   TITLE_MAP,
   WORLD_GOV_DECREES,
-  generateDailyNewsArticles,
   getMarineWantedLevel,
   getShipClassName,
-  requestAiNewspaperArticles,
+  simulateBackgroundWorldFactions,
 } from './game/socialAndKingdoms';
+import {
+  buildOfflinePressEdition,
+  computeFactionReputations,
+  fetchHybridPressEdition,
+  getAdjustedTradeGoldCost,
+} from './game/pressEngine';
+import { AntennaAlertDirector } from './game/antennaAlertSystem';
+import {
+  advanceAllianceContracts,
+  buildPirateBotLeaderboardEntries,
+  getActiveRoleLabelByRank,
+  maybeCensorSensitiveArticle,
+  registerSafeZoneDisturbance,
+  resolvePlayerAllianceOffer,
+  revealBlackMarketArticle,
+  stepNonOmniscientFactionDirector,
+} from './game/factionDirector';
+import {
+  applyClanBastionUpgrade,
+  applyClanFleetUpkeep,
+  canAwakenHakiWithGates,
+  getHakiBranchGateStatus,
+  getRaftPartGateStatus,
+  getShipModuleGateStatus,
+  getWeaponGateStatus,
+} from './game/progressionGates';
+import { WorldBotShipsManager, buildBotDialogueLine } from './game/worldBotShips';
+import { stepCrewCampfireStories } from './game/crewCampfireStories';
+import {
+  applyRoomClanSnapshotToPlayerState,
+  breakBotAlliance,
+  breakKingdomAlliance,
+  breakRivalClanAlliance,
+  damageEnemyBotStructure,
+  isBotStructureFriendly,
+  joinRivalNpcClan,
+  leaveAnyClan,
+} from './game/clanDiplomacy';
+import {
+  equipBestGatheringToolIfNeeded,
+  evaluateGatheringHit,
+  isProperToolForNode,
+} from './game/gatheringRules';
+import { evaluateOnePieceEndgame } from './game/onePieceEndgame';
+import {
+  GATHER_POP_COOLDOWN_MS,
+  GATHER_WARN_COOLDOWN_MS,
+  createComicPaceState,
+  createToastQueueController,
+  enqueueComicWithPace,
+  resetComicPaceState,
+  stabilizeInteractTransition,
+  stepComicPaceQueue,
+  type ComicPaceState,
+  type StabilizedInteractState,
+  type ToastQueueController,
+} from './game/hudPaceQueue';
+import { pollContextualLazyHint, resetOnboardingHintsCache } from './game/onboardingGuide';
+import { LightweightPerfTracker, type PerfSnapshot } from './game/perfDiagnostics';
+import {
+  collectHarvestedResourceWithOverflow,
+  depositSurplusToStorage,
+  moveResourceToStorage,
+  upgradeShipHoldState,
+  withdrawResourceFromStorage,
+} from './game/warehouseSystem';
+import { RoomTeamAgent } from './game/roomTeamAgent';
+import {
+  RoomWorldSyncCoordinator,
+  buildAnimalSyncSnapshot,
+  isLocalAuthorityForAnimal,
+} from './game/roomWorldSync';
+import {
+  RoomEnemiesCoordinator,
+  buildEnemySyncSnapshot,
+  isLocalAuthorityForEnemy,
+  isLocalRandomSpawnOwner,
+  makeDynamicEnemySyncId,
+  makeIslandEnemySyncId,
+} from './game/roomEnemiesSync';
+import {
+  applyPvpChestLoot,
+  buildPvpHitBurst,
+  createPvpChestDropPayload,
+  separateIntersectingVessels,
+} from './game/combatAndVesselPhysics';
+import {
+  applyDailyStructureIncome,
+  buildIslandCompoundWalls,
+  isCompoundGatePassable,
+  resolveCompoundWallCollision,
+  resolveSolidStructureCollision,
+  stepHostileStructureDefenses,
+} from './game/structureSimulation';
+import { evaluateHemoNetwork } from './game/hemoNetwork';
 import type {
   AnimalEntity,
+  AntennaAlertSnapshot,
   ComicBubble,
   CompoundWallSegment,
   CropKind,
@@ -175,15 +323,22 @@ import type {
   IslandStructure,
   IslandUnit,
   LeaderboardEntry,
+  MissionGoalType,
+  NewsArticle,
+  NpcLiveVisualState,
   PersistentState,
   PlayerEntity,
   ProjectileEntity,
   RaftEntity,
   RandomEventKind,
   RandomEventState,
+  Rarity,
   RescueBoatEntity,
   ResourceBag,
   ResourceKey,
+  RoomAnimalSyncRecord,
+  RoomEnemySyncRecord,
+  ShipModuleSlot,
   SlashFx,
   SplashFx,
   StoryMissionId,
@@ -193,11 +348,22 @@ import type {
   WeatherType,
   WorldNpcEntity,
 } from './game/types';
-import { RARE_ISLAND_WEAPONS, WEAPON_MAP, getRarityColor, getWeaponUnlockStatus, isNpcForgedRarity, rollWeaponFragmentDrop } from './game/weapons';
+import {
+  RARE_ISLAND_WEAPONS,
+  WEAPON_MAP,
+  computeWeaponArmorMitigation,
+  getEffectiveWeaponBaseDamage,
+  getRarityColor,
+  getWeaponUnlockStatus,
+  isNpcForgedRarity,
+  rollWeaponFragmentDrop,
+} from './game/weapons';
 import {
   CHUNK_SIZE,
   MYSTERY_MAP,
   WORLD_MYSTERIES_CATALOG,
+  createSpecialStoryIsland,
+  findClearOceanCoordinates,
   generateChunkIsland,
   generateIslandWorldNpcs,
   getChunkCoords,
@@ -206,6 +372,7 @@ import {
   getPirateRankInfo,
   getStarterBargeWorldNpc,
   getStarterDawnforgeGatePos,
+  isCursedFogOceanAt,
   isDangerousOceanAt,
   isPointInSafeZoneIsland,
   pointInIsland,
@@ -214,264 +381,6 @@ import {
 } from './game/worldGen';
 
 let eid = 1;
-
-function resolveSolidStructureCollision(
-  entityX: number,
-  entityY: number,
-  entityRadius: number,
-  structures: IslandStructure[],
-  ageTier: number
-): { x: number; y: number; collided: boolean; hitStructure?: IslandStructure } {
-  let x = entityX;
-  let y = entityY;
-  let collided = false;
-  let hitStructure: IslandStructure | undefined;
-
-  for (const st of structures) {
-    if ((st.hp ?? 100) <= 0) continue;
-    let hw = 0;
-    let hh = 0;
-    let hasSouthDoor = false;
-
-    if (st.kind === 'shelter') {
-      hw = 32;
-      hh = 24;
-      hasSouthDoor = true;
-    } else if (st.kind === 'hq') {
-      hw = 38;
-      hh = 28;
-      hasSouthDoor = true;
-    } else if (st.kind === 'nuclear_bunker') {
-      hw = 44;
-      hh = 32;
-      hasSouthDoor = true;
-    } else if (st.kind === 'settlement') {
-      const lv = Math.max(1, st.level || 1);
-      hw = lv >= 3 ? 42 : lv === 2 ? 32 : 24;
-      hh = lv >= 3 ? 32 : lv === 2 ? 24 : 20;
-      hasSouthDoor = true;
-    } else if (st.kind === 'wall') {
-      hw = 28;
-      hh = 14;
-    } else if (st.kind === 'house') {
-      hw = 22;
-      hh = 18;
-    } else if (st.kind === 'barracks') {
-      hw = 30;
-      hh = 24;
-    } else if (st.kind === 'blacksmith') {
-      hw = 26;
-      hh = 20;
-    } else if (st.kind === 'watchtower') {
-      hw = 18;
-      hh = 18;
-    } else if (st.kind === 'market') {
-      hw = 28;
-      hh = 22;
-    } else if (st.kind === 'patrol_dock') {
-      hw = 28;
-      hh = 20;
-    } else if (st.kind === 'nuclear_lab' || st.kind === 'nuclear_reactor') {
-      hw = 32;
-      hh = 24;
-    } else if (st.kind === 'distillery') {
-      hw = 20;
-      hh = 18;
-    } else if (st.kind === 'forge_gate') {
-      hw = 38;
-      hh = 24;
-      hasSouthDoor = true;
-    } else {
-      continue;
-    }
-
-    if (ageTier >= 3 && st.kind === 'settlement' && (st.level || 1) >= 2) {
-      hw += 2;
-    }
-
-    // Allow passing cleanly through the South doorway on enterable buildings
-    const inDoorCorridor =
-      hasSouthDoor &&
-      Math.abs(x - st.x) <= 15 &&
-      y >= st.y - 6 &&
-      y <= st.y + hh + entityRadius + 18;
-    if (inDoorCorridor) continue;
-
-    const minX = st.x - hw - entityRadius;
-    const maxX = st.x + hw + entityRadius;
-    const minY = st.y - hh - entityRadius;
-    const maxY = st.y + hh + entityRadius;
-
-    if (x > minX && x < maxX && y > minY && y < maxY) {
-      const penLeft = x - minX;
-      const penRight = maxX - x;
-      const penTop = y - minY;
-      const penBottom = maxY - y;
-      const minPen = Math.min(penLeft, penRight, penTop, penBottom);
-      if (minPen === penLeft) x = minX;
-      else if (minPen === penRight) x = maxX;
-      else if (minPen === penTop) y = minY;
-      else y = maxY;
-      collided = true;
-      hitStructure = st;
-    }
-  }
-
-  return { x, y, collided, hitStructure };
-}
-
-function buildIslandCompoundWalls(isl: IslandEntity): CompoundWallSegment[] {
-  const walls: CompoundWallSegment[] = [];
-  for (const node of isl.nodes) {
-    if (node.kind !== 'village' && node.kind !== 'pirate_camp') continue;
-    const isPirate = node.kind === 'pirate_camp';
-    const boxR = isPirate ? 64 : 58;
-    const hp = isPirate ? 380 + getPirateRankInfo(node.pirateRank || isl.pirateRank || 'F').hp * 0.45 : 320;
-    const segLen = boxR * 2 - 12;
-
-    walls.push(
-      {
-        id: `cw_${node.id}_n`,
-        nodeId: node.id,
-        islandId: isl.id,
-        kind: node.kind,
-        x: node.x,
-        y: node.y - boxR,
-        width: segLen,
-        height: 14,
-        angle: 0,
-        isGate: false,
-        hp: Math.round(hp),
-        maxHp: Math.round(hp),
-        destroyed: false,
-      },
-      {
-        id: `cw_${node.id}_w`,
-        nodeId: node.id,
-        islandId: isl.id,
-        kind: node.kind,
-        x: node.x - boxR,
-        y: node.y,
-        width: segLen,
-        height: 14,
-        angle: Math.PI / 2,
-        isGate: false,
-        hp: Math.round(hp),
-        maxHp: Math.round(hp),
-        destroyed: false,
-      },
-      {
-        id: `cw_${node.id}_e`,
-        nodeId: node.id,
-        islandId: isl.id,
-        kind: node.kind,
-        x: node.x + boxR,
-        y: node.y,
-        width: segLen,
-        height: 14,
-        angle: Math.PI / 2,
-        isGate: false,
-        hp: Math.round(hp),
-        maxHp: Math.round(hp),
-        destroyed: false,
-      },
-      {
-        id: `cw_${node.id}_s`,
-        nodeId: node.id,
-        islandId: isl.id,
-        kind: node.kind,
-        x: node.x,
-        y: node.y + boxR,
-        width: segLen * 0.72,
-        height: 16,
-        angle: 0,
-        isGate: true,
-        hp: Math.round(hp * 0.8),
-        maxHp: Math.round(hp * 0.8),
-        destroyed: false,
-      }
-    );
-  }
-  return walls;
-}
-
-function isCompoundGatePassable(
-  wall: CompoundWallSegment,
-  islands: IslandEntity[],
-  state: PersistentState
-): boolean {
-  if (wall.destroyed) return true;
-  if (!wall.isGate || wall.kind !== 'village') return false;
-  const isl = islands.find((i) => i.id === wall.islandId);
-  const k = isl?.kingdomId ? state.kingdoms.find((kg) => kg.id === isl.kingdomId) : undefined;
-  return (
-    isl?.villagerPersonality !== 'hostile' &&
-    !k?.atWar &&
-    (k?.relation ?? 0) > -25
-  );
-}
-
-function resolveCompoundWallCollision(
-  entityX: number,
-  entityY: number,
-  entityRadius: number,
-  walls: CompoundWallSegment[],
-  islands: IslandEntity[],
-  state: PersistentState
-): { x: number; y: number; collided: boolean; hitWall?: CompoundWallSegment } {
-  let x = entityX;
-  let y = entityY;
-  let collided = false;
-  let hitWall: CompoundWallSegment | undefined;
-
-  for (const wall of walls) {
-    if (isCompoundGatePassable(wall, islands, state)) continue;
-    const isVert = Math.abs(Math.sin(wall.angle)) > 0.7;
-    const hw = (isVert ? wall.height : wall.width) * 0.5;
-    const hh = (isVert ? wall.width : wall.height) * 0.5;
-    const minX = wall.x - hw - entityRadius;
-    const maxX = wall.x + hw + entityRadius;
-    const minY = wall.y - hh - entityRadius;
-    const maxY = wall.y + hh + entityRadius;
-
-    if (x > minX && x < maxX && y > minY && y < maxY) {
-      const penLeft = x - minX;
-      const penRight = maxX - x;
-      const penTop = y - minY;
-      const penBottom = maxY - y;
-      const minPen = Math.min(penLeft, penRight, penTop, penBottom);
-      if (minPen === penLeft) x = minX;
-      else if (minPen === penRight) x = maxX;
-      else if (minPen === penTop) y = minY;
-      else y = maxY;
-      collided = true;
-      hitWall = wall;
-    }
-  }
-
-  return { x, y, collided, hitWall };
-}
-
-function applyDailyStructureIncome(s: PersistentState): void {
-  const warehouses = s.islandStructures.filter((x) => x.kind === 'warehouse').length;
-  if (warehouses > 0) s.resources.oro += warehouses;
-
-  for (const st of s.islandStructures) {
-    if (st.kind !== 'settlement') continue;
-    if (st.level >= 3) {
-      s.resources.oro += 6;
-      s.resources.hie += 3;
-      s.resources.tit += 1;
-    } else if (st.level === 2) {
-      s.resources.oro += 3;
-      s.resources.mad += 2;
-      s.resources.veg += 2;
-    } else {
-      s.resources.veg += 2;
-      s.resources.oro += 1;
-    }
-  }
-}
 
 const PIRATE_HUNT_DIALOGUES: string[] = [
   '¡Velas negras a estribor! ¡Caza de Piratas en marcha, a las armas!',
@@ -501,161 +410,15 @@ const SALVAGE_DIALOGUES: string[] = [
   '¡Marea generosa a la vista! ¡Atrapemos los cajones antes que deriven!',
 ];
 
-export type CrewStatusTone = 'combat' | 'swim' | 'repair' | 'patrol';
-
-export interface CrewHudProps {
-  survivors: PersistentState['survivors'];
-  npcMoods: PersistentState['npcMoods'];
-  crewStatuses: Partial<Record<SurvivorId, { label: string; tone: CrewStatusTone }>>;
-  topPx: number;
-  leftPx: number;
-  maxHeightPx: number;
-  compactByDefault: boolean;
-  onOpenCrewTab: () => void;
-  onTalkToNpc: (npcId: string) => void;
-}
-
-export function CrewHud({
-  survivors,
-  npcMoods,
-  crewStatuses,
-  topPx,
-  leftPx,
-  maxHeightPx,
-  compactByDefault,
-  onOpenCrewTab,
-  onTalkToNpc,
-}: CrewHudProps) {
-  const [collapsed, setCollapsed] = useState<boolean>(compactByDefault);
-  const activeCrew = survivors.filter((sv) => sv.unlocked);
-
-  if (activeCrew.length === 0) return null;
-
-  const toneBadge: Record<CrewStatusTone, string> = {
-    combat: 'text-rose-300 bg-rose-500/20 border-rose-400/40',
-    swim: 'text-sky-200 bg-sky-500/20 border-sky-400/40',
-    repair: 'text-amber-200 bg-amber-500/20 border-amber-400/40',
-    patrol: 'text-emerald-200 bg-emerald-500/15 border-emerald-400/30',
-  };
-
-  const toneDot: Record<CrewStatusTone, string> = {
-    combat: 'bg-rose-400 animate-pulse',
-    swim: 'bg-sky-400 animate-pulse',
-    repair: 'bg-amber-400 animate-pulse',
-    patrol: 'bg-emerald-400',
-  };
-
-  return (
-    <aside
-      aria-label="Estado de la tripulación activa"
-      onPointerDown={(e) => e.stopPropagation()}
-      style={{
-        top: `${topPx}px`,
-        left: `${leftPx}px`,
-        maxHeight: `${Math.max(54, maxHeightPx)}px`,
-      }}
-      className="absolute z-20 w-[144px] bg-[#061522]/35 hover:bg-[#061522]/85 focus-within:bg-[#061522]/85 backdrop-blur-[2px] border border-[#224766]/50 rounded-lg p-1 shadow-md opacity-60 hover:opacity-100 focus-within:opacity-100 transition-all flex flex-col overflow-hidden"
-    >
-      <div className="flex items-center justify-between gap-1 px-1 pb-0.5">
-        <button
-          type="button"
-          onClick={onOpenCrewTab}
-          className="flex items-center gap-1 text-[10px] font-bold text-amber-200 hover:text-amber-100 cursor-pointer truncate"
-          title="Gestionar tripulación"
-        >
-          <Users className="w-3 h-3 text-amber-300 shrink-0" />
-          <span>Trip. ({activeCrew.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setCollapsed((p) => !p)}
-          className="p-0.5 rounded bg-[#0c2438]/60 hover:bg-[#12334f] text-slate-300 cursor-pointer shrink-0"
-          aria-label={collapsed ? 'Expandir tripulación' : 'Recoger tripulación'}
-          title={collapsed ? 'Ver miembros de la tripulación' : 'Recoger panel'}
-        >
-          {collapsed ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
-        </button>
-      </div>
-
-      {!collapsed && (
-        <div className="flex flex-col gap-1 overflow-y-auto pr-0.5">
-          {activeCrew.map((sv) => {
-            const def = SURVIVORS_CATALOG.find((c) => c.id === sv.id);
-            if (!def) return null;
-            const status = crewStatuses[sv.id] || { label: 'Patrulla', tone: 'patrol' as const };
-            const shortName = sv.id === 'vega' ? 'Vega' : def.name.split(' ')[0];
-            const npcMoodKey = npcMoods?.[sv.id]?.mood || 'equilibrio';
-            const moodMeta = MOOD_META[npcMoodKey] || MOOD_META.equilibrio;
-
-            return (
-              <div
-                key={sv.id}
-                className="w-full px-1.5 py-1 rounded bg-[#0a1d2d]/65 hover:bg-[#12304a]/90 border border-[#1d3d59]/65 flex items-center gap-1 transition-colors"
-              >
-                <button
-                  type="button"
-                  onClick={onOpenCrewTab}
-                  title={`${def.name} (Nv.${sv.level}) · ${status.label} · Actitud: ${moodMeta.label}`}
-                  className="min-w-0 flex-1 text-left flex items-center gap-1.5 cursor-pointer"
-                >
-                  <div
-                    className="relative w-5 h-5 rounded-full shrink-0 border border-slate-900 flex items-center justify-center shadow-xs"
-                    style={{ backgroundColor: def.color }}
-                  >
-                    <span
-                      className="w-3 h-1.5 rounded-t-full border border-black/30 -mt-1.5"
-                      style={{ backgroundColor: def.hatColor }}
-                    />
-                    <span
-                      className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full border border-[#061522] ${toneDot[status.tone]}`}
-                    />
-                  </div>
-
-                  <div className="min-w-0 flex-1 flex flex-col">
-                    <div className="flex items-center justify-between gap-1 leading-none">
-                      <span className="text-[10px] font-bold text-slate-100 truncate">
-                        {shortName}
-                      </span>
-                      <span className="text-[9px] font-mono-num font-extrabold text-amber-300 shrink-0">
-                        Nv.{sv.level}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-                      <span
-                        className={`inline-block px-1 py-[1px] rounded border text-[8px] font-semibold leading-none ${toneBadge[status.tone]}`}
-                      >
-                        {status.label}
-                      </span>
-                      <span
-                        className={`inline-block px-1 py-[1px] rounded border text-[8px] font-semibold leading-none ${moodMeta.bgClass} ${moodMeta.borderClass} ${moodMeta.textClass}`}
-                      >
-                        {moodMeta.shortLabel}
-                      </span>
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onTalkToNpc(sv.id)}
-                  title={`Hablar con ${def.name} (3 ocasiones)`}
-                  aria-label={`Hablar con ${def.name}`}
-                  className="p-1 rounded bg-cyan-500/20 hover:bg-cyan-400/35 border border-cyan-400/45 text-cyan-200 cursor-pointer shrink-0"
-                >
-                  <MessageCircle className="w-2.5 h-2.5" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </aside>
-  );
-}
-
 export default function App() {
   const [hasSave, setHasSave] = useState<boolean>(() => hasSavedProgress());
   const [mode, setMode] = useState<GameMode>('TITLE_MENU');
+  const [bootSequenceDone, setBootSequenceDone] = useState<boolean>(false);
+  const bootSequenceDoneRef = useRef<boolean>(false);
+  bootSequenceDoneRef.current = bootSequenceDone;
+  const handleBootComplete = useCallback(() => {
+    setBootSequenceDone(true);
+  }, []);
   const [uiState, setUiState] = useState<PersistentState>(() => loadState());
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('arsenal');
@@ -675,11 +438,17 @@ export default function App() {
       orientation: w >= h ? 'landscape' : 'portrait',
     };
   });
+  const rightClusterRef = useRef<HTMLDivElement | null>(null);
+  const [rightClusterSize, setRightClusterSize] = useState<{ width: number; height: number }>({
+    width: 240,
+    height: 82,
+  });
   const [destinyModalOpen, setDestinyModalOpen] = useState<boolean>(false);
   const [newspaperOpen, setNewspaperOpen] = useState<boolean>(false);
   const [newsAiLoading, setNewsAiLoading] = useState<boolean>(false);
   const [newsAiError, setNewsAiError] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState<boolean>(false);
+  const [miniProfileOpen, setMiniProfileOpen] = useState<boolean>(false);
   const [donationOpen, setDonationOpen] = useState<boolean>(false);
   const [donationPurpose, setDonationPurpose] = useState<'donation' | 'extra_life'>('donation');
   const [creditsOpen, setCreditsOpen] = useState<boolean>(false);
@@ -688,6 +457,113 @@ export default function App() {
   const [accountOpen, setAccountOpen] = useState<boolean>(false);
   const [storyOpen, setStoryOpen] = useState<boolean>(false);
   const [worldMapOpen, setWorldMapOpen] = useState<boolean>(false);
+  const [multiplayerOpen, setMultiplayerOpen] = useState<boolean>(false);
+  const [roomUi, setRoomUi] = useState<RoomUiSnapshot>({
+    mode: 'single',
+    status: 'offline',
+    roomId: null,
+    roomName: null,
+    roomSeed: null,
+    latencyMs: null,
+    players: [],
+    messages: [],
+    sharedEvents: [],
+    clans: [],
+    claimedIslands: [],
+    newspaper: null,
+    lastError: null,
+  });
+  const [voiceUi, setVoiceUi] = useState<ProximityVoiceSnapshot>(() =>
+    createEmptyProximityVoiceSnapshot()
+  );
+  const multiplayerClientRef = useRef<RoomMultiplayerClient | null>(null);
+  const proximityVoiceRef = useRef<ProximityVoiceManager | null>(null);
+  const antennaDirectorRef = useRef<AntennaAlertDirector>(new AntennaAlertDirector());
+  const roomTeamAgentRef = useRef<RoomTeamAgent>(new RoomTeamAgent());
+  const activeWorldSeedRef = useRef<number>(0);
+  const roomEnemiesCoordRef = useRef<RoomEnemiesCoordinator>(new RoomEnemiesCoordinator());
+  const lastRoomEnemySyncCheckAtRef = useRef<number>(0);
+  const roomWorldSyncRef = useRef<RoomWorldSyncCoordinator>(new RoomWorldSyncCoordinator());
+  const lastRoomAnimalSyncCheckAtRef = useRef<number>(0);
+  const pendingAnimalCaptureIdsRef = useRef<Set<string>>(new Set());
+  const worldBotShipsRef = useRef<WorldBotShipsManager>(new WorldBotShipsManager());
+  const perfTrackerRef = useRef<LightweightPerfTracker>(new LightweightPerfTracker());
+  const [perfSnapshot, setPerfSnapshot] = useState<PerfSnapshot | null>(null);
+  const lastAntennaActiveRef = useRef<boolean>(false);
+  const [antennaAlert, setAntennaAlert] = useState<AntennaAlertSnapshot>({
+    active: false,
+    islandId: null,
+    islandName: '',
+    antennaX: 0,
+    antennaY: 0,
+    countdownRemaining: 0,
+    countdownTotal: 4,
+    exposureScore: 0,
+    sourceLabel: '',
+    triggeredByHacker: false,
+  });
+  const pendingRoomHqReclaimRef = useRef<boolean>(false);
+  const lastPvpAttackerRef = useRef<{ id: string; name: string } | null>(null);
+  const lastFogToastRef = useRef<number>(0);
+  const lastGatherWarnAtRef = useRef<number>(0);
+  const lastGatherPopAtRef = useRef<number>(0);
+  const lastEmptyInteractToastAtRef = useRef<number>(0);
+  const interactStableRef = useRef<StabilizedInteractState>({
+    kind: 'none',
+    label: 'Interactuar',
+    active: false,
+    lastChangedAt: 0,
+  });
+  const comicPaceRef = useRef<ComicPaceState>(createComicPaceState());
+  const toastQueueRef = useRef<ToastQueueController | null>(null);
+  const roomCallbacksRef = useRef<{
+    switchActiveSaveContext: (roomId: string | null) => void;
+    buildRoomPlayerSnapshot: () => ReturnType<typeof Object> | any;
+    triggerPlayerDeath: (
+      causeKey:
+        | 'radiation'
+        | 'needs'
+        | 'animal'
+        | 'leviathan'
+        | 'pirate'
+        | 'enemy'
+        | 'projectile'
+        | 'unknown',
+      attackerName?: string
+    ) => void;
+    emitBarrierBlockFeedback: (x: number, y: number) => void;
+    showToast: (msg: string) => void;
+    pushPop: (x: number, y: number, text: string, color?: string) => void;
+    syncUi: () => void;
+    ensureChunksAround: (wx: number, wy: number) => void;
+    spawnEnemyNear: (
+      kind: EnemyKind,
+      spawnX?: number,
+      spawnY?: number,
+      storyMissionId?: StoryMissionId,
+      rankMult?: number,
+      territoryOpts?: {
+        homeX?: number;
+        homeY?: number;
+        territoryRadius?: number;
+        noTerritory?: boolean;
+        syncId?: string;
+        forceLocal?: boolean;
+        skipPush?: boolean;
+      }
+    ) => EnemyEntity | null;
+    advanceMissionGoal: (
+      goalTypes: MissionGoalType[],
+      delta?: number,
+      atX?: number,
+      atY?: number,
+      storyEnemyId?: StoryMissionId | null
+    ) => boolean;
+    grantXpAndFame: (xp: number, fame: number) => void;
+    applyFloatingDropReward: (d: FloatingDrop) => void;
+    awardDefeatedAnimalLoot: (a: AnimalEntity) => void;
+    finalizeCapturedAnimal: (a: AnimalEntity) => boolean;
+  } | null>(null);
   const [pendingDilemmaId, setPendingDilemmaId] = useState<StoryMissionId | null>(null);
   const [npcChatSession, setNpcChatSession] = useState<NpcConversationSession | null>(null);
   const npcChatSessionRef = useRef<NpcConversationSession | null>(null);
@@ -707,9 +583,13 @@ export default function App() {
     []
   );
   const [activeMerchantNpc, setActiveMerchantNpc] = useState<WorldNpcEntity | null>(null);
+  const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
+  const [botDialogueText, setBotDialogueText] = useState<string>('');
   const [nearbyWorldNpc, setNearbyWorldNpc] = useState<WorldNpcEntity | null>(null);
   const [dialogueQueue, setDialogueQueue] = useState<PausedDialogueLine[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const leaderboardRef = useRef<LeaderboardEntry[]>([]);
+  leaderboardRef.current = leaderboard;
   const [leaderboardLoading, setLeaderboardLoading] = useState<boolean>(false);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -728,6 +608,8 @@ export default function App() {
   const [currentIslandName, setCurrentIslandName] = useState<string | null>(null);
   const [nearbyVillage, setNearbyVillage] = useState<IslandNode | null>(null);
   const [nearbyAnimal, setNearbyAnimal] = useState<AnimalEntity | null>(null);
+  const [capturePulse, setCapturePulse] = useState<boolean>(false);
+  const captureAnimUntilRef = useRef<number>(0);
   const [dangerousWater, setDangerousWater] = useState<boolean>(false);
   const [inShelter, setInShelter] = useState<boolean>(false);
   const [interactHint, setInteractHint] = useState<{ label: string; active: boolean }>({
@@ -746,6 +628,7 @@ export default function App() {
     { id: 'destiny', open: destinyModalOpen, onClose: () => setDestinyModalOpen(false) },
     { id: 'newspaper', open: newspaperOpen, onClose: () => setNewspaperOpen(false) },
     { id: 'profile', open: profileOpen, onClose: () => setProfileOpen(false) },
+    { id: 'mini_profile', open: miniProfileOpen, onClose: () => setMiniProfileOpen(false) },
     { id: 'donation', open: donationOpen, onClose: () => setDonationOpen(false) },
     { id: 'credits', open: creditsOpen, onClose: () => setCreditsOpen(false) },
     { id: 'install', open: installOpen, onClose: () => setInstallOpen(false) },
@@ -753,7 +636,9 @@ export default function App() {
     { id: 'settings', open: settingsOpen, onClose: () => setSettingsOpen(false) },
     { id: 'account', open: accountOpen, onClose: () => setAccountOpen(false) },
     { id: 'worldmap', open: worldMapOpen, onClose: () => setWorldMapOpen(false) },
+    { id: 'multiplayer', open: multiplayerOpen, onClose: () => setMultiplayerOpen(false) },
     { id: 'merchant', open: Boolean(activeMerchantNpc), onClose: () => setActiveMerchantNpc(null) },
+    { id: 'bot_modal', open: Boolean(selectedBotId), onClose: () => setSelectedBotId(null) },
     { id: 'npc_chat', open: Boolean(npcChatSession), onClose: () => updateNpcChatSession(null) },
     { id: 'dilemma', open: Boolean(pendingDilemmaId), onClose: () => setPendingDilemmaId(null) },
     { id: 'hotbar', open: hotbarExpanded, onClose: () => setHotbarExpanded(false) },
@@ -811,7 +696,7 @@ export default function App() {
     vegaLine2: false,
   });
 
-  const uiPaused =
+  const uiOverlayOpen =
     mode === 'PLAYING' &&
     (drawerOpen ||
       hudPanelOpen ||
@@ -819,6 +704,7 @@ export default function App() {
       destinyModalOpen ||
       newspaperOpen ||
       profileOpen ||
+      miniProfileOpen ||
       donationOpen ||
       creditsOpen ||
       installOpen ||
@@ -826,16 +712,38 @@ export default function App() {
       accountOpen ||
       storyOpen ||
       worldMapOpen ||
+      multiplayerOpen ||
       Boolean(pendingDilemmaId) ||
       Boolean(npcChatSession) ||
       Boolean(activeMerchantNpc) ||
+      Boolean(selectedBotId) ||
       dialogueQueue.length > 0);
+  const uiOverlayOpenRef = useRef<boolean>(uiOverlayOpen);
+  uiOverlayOpenRef.current = uiOverlayOpen;
+
+  const dialogueOverlayActive = mode === 'PLAYING' && dialogueQueue.length > 0;
+
+  const inMultiplayerRoom = roomUi.mode === 'room' && roomUi.status === 'connected';
+  const inMultiplayerRoomRef = useRef<boolean>(inMultiplayerRoom);
+  inMultiplayerRoomRef.current = inMultiplayerRoom;
+
+  // In connected multiplayer rooms the world keeps running live; in Solo, overlays pause comfortably.
+  const uiPaused = mode === 'PLAYING' && !inMultiplayerRoom && uiOverlayOpen;
   const uiPausedRef = useRef<boolean>(uiPaused);
   uiPausedRef.current = uiPaused;
 
   const isGamePaused = mode !== 'PLAYING' || uiPaused;
   const isGamePausedRef = useRef<boolean>(isGamePaused);
   isGamePausedRef.current = isGamePaused;
+
+  const [barrierActive, setBarrierActive] = useState<boolean>(false);
+  const barrierActiveRef = useRef<boolean>(false);
+  const lastCombatDamageAtRef = useRef<number>(0);
+  const barrierCooldownUntilRef = useRef<number>(0);
+  const lastBarrierPopAtRef = useRef<number>(0);
+  const lastBarrierToastAtRef = useRef<number>(0);
+  const prevUiOverlayOpenRef = useRef<boolean>(false);
+  const prevDialogueOverlayActiveRef = useRef<boolean>(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -895,6 +803,7 @@ export default function App() {
   });
 
   const camRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const camZoomRef = useRef<number>(1);
   const keyInputRef = useRef<{ up: boolean; down: boolean; left: boolean; right: boolean }>({
     up: false,
     down: false,
@@ -919,6 +828,9 @@ export default function App() {
   const popsRef = useRef<FloatingPopup[]>([]);
   const comicsRef = useRef<ComicBubble[]>([]);
   const crewCooldownsRef = useRef<Record<string, number>>({});
+  const npcLiveStatesRef = useRef<Partial<Record<SurvivorId, NpcLiveVisualState>>>({});
+  const lastDrownWarnRef = useRef<number>(0);
+  const lastMaelstromWarnRef = useRef<number>(0);
 
   const timersRef = useRef({
     world: 0,
@@ -930,8 +842,8 @@ export default function App() {
     shieldRegenCd: 0,
     distiller: 0,
     beto: 0,
-    comic: 9,
-    playerThought: 8,
+    comic: 10,
+    playerThought: 18,
     weather: 38,
     lightning: 0,
     lightningCd: 8,
@@ -947,6 +859,9 @@ export default function App() {
     marinePatrolCd: 24,
     factionSkirmishLogCd: 0,
     islandDefenseCd: 0,
+    baseGarrisonCd: 2.5,
+    missionHintCd: 0,
+    revPatrolCd: 28,
   });
   const govWaveRef = useRef({
     active: false,
@@ -957,24 +872,135 @@ export default function App() {
   });
   const lastAiNewsSigRef = useRef<string>('');
   const prevSafeZoneIdRef = useRef<string | null>(null);
+  const uiDirtyRef = useRef<boolean>(false);
+  const lastPickupSfxAtRef = useRef<number>(0);
+  const attackHoldTimerRef = useRef<number | null>(null);
+  const attackPointerIdRef = useRef<number | null>(null);
+  const lastAttackPointerDownAtRef = useRef<number>(0);
+  const lastActionPointerDownAtRef = useRef<number>(0);
+  const lastCursedFogWarnRef = useRef<number>(0);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+  const showToast = useCallback((msg: string, immediate = false) => {
+    if (!toastQueueRef.current) {
+      toastQueueRef.current = createToastQueueController((nextMsg) => setToast(nextMsg));
+    }
+    toastQueueRef.current.enqueue(msg, immediate);
   }, []);
 
   const pushPop = useCallback((x: number, y: number, text: string, color = '#fbbf24') => {
+    const matchPlus = /^\+(\d+)\s+(.+)$/.exec(text.trim());
+    if (matchPlus) {
+      const addVal = Number(matchPlus[1]);
+      const suffix = matchPlus[2];
+      const existing = popsRef.current.find(
+        (p) =>
+          p.life > 0.45 &&
+          Math.hypot(p.x - x, p.y - y) < 80 &&
+          p.text.endsWith(` ${suffix}`) &&
+          /^\+(\d+)\s+/.test(p.text)
+      );
+      if (existing) {
+        const prevMatch = /^\+(\d+)\s+/.exec(existing.text);
+        if (prevMatch) {
+          existing.text = `+${Number(prevMatch[1]) + addVal} ${suffix}`;
+          existing.life = 1.0;
+          return;
+        }
+      }
+    }
+    if (popsRef.current.length >= 14) {
+      popsRef.current.shift();
+    }
     popsRef.current.push({ x, y, text, color, life: 1.0 });
   }, []);
 
   const pushComic = useCallback(
     (speaker: string, text: string, x: number, y: number, color = '#38bdf8') => {
-      if (comicsRef.current.length >= 3) comicsRef.current.shift();
-      comicsRef.current.push({ id: eid++, speaker, text, x, y, life: 3.4, color });
+      enqueueComicWithPace(
+        comicPaceRef.current,
+        comicsRef.current,
+        { speaker, text, x, y, color },
+        typeof performance !== 'undefined' ? performance.now() : Date.now(),
+        () => eid++
+      );
     },
     []
   );
+
+  const emitBarrierBlockFeedback = useCallback(
+    (x: number, y: number) => {
+      const nowMs = Date.now();
+      if (nowMs - lastBarrierPopAtRef.current < 700) return;
+      lastBarrierPopAtRef.current = nowMs;
+      pushPop(x, y - 26, '🛡️ ¡Barrera de Bartolomé!', '#34d399');
+      sfx.pickup(stateRef.current.sound);
+    },
+    [pushPop]
+  );
+
+  const isSameRoomClan = useCallback((rp: RemotePlayerState, s: PersistentState): boolean => {
+    if (!s.clan.founded || !s.clan.roomClanId) return false;
+    return Boolean(rp.clanId && rp.clanId === s.clan.roomClanId);
+  }, []);
+
+  const isIslandShroudedOffline = useCallback(
+    (isl: IslandEntity, localOwnerId: string): ClaimedRoomIsland | undefined => {
+      const claimed = multiplayerClientRef.current?.getClaimedIslands() || [];
+      return claimed.find(
+        (c) => c.islandId === isl.id && !c.online && c.ownerId !== localOwnerId
+      );
+    },
+    []
+  );
+
+  const buildRoomPlayerSnapshot = useCallback(() => {
+    const sCurr = stateRef.current;
+    const plCurr = playerRef.current;
+    const rCurr = raftRef.current;
+    const activeTitle = sCurr.activeTitleId ? TITLE_MAP[sCurr.activeTitleId]?.name || '' : '';
+    return {
+      id: sCurr.playerProfile.id,
+      name: sCurr.playerProfile.name || 'Lufro D. Marea',
+      country: sCurr.playerProfile.country || 'CO',
+      clanId: sCurr.clan.founded ? sCurr.clan.roomClanId || '' : '',
+      clanTag: sCurr.clan.founded ? sCurr.clan.tag : '',
+      titleName: activeTitle,
+      shipClass: getShipClassName(rCurr.level),
+      level: sCurr.level,
+      bounty: sCurr.bounty,
+      x: plCurr.x,
+      y: plCurr.y,
+      angle: plCurr.angle,
+      raftX: rCurr.x,
+      raftY: rCurr.y,
+      raftLevel: rCurr.level,
+      raftAngle: rCurr.angle,
+      onRaft: plCurr.onRaft,
+      swimming: plCurr.swimming,
+      piloting: plCurr.piloting,
+      donorSkin: Boolean(sCurr.donorUnlocked && sCurr.donorSkinEnabled),
+      hpPct: Math.round((sCurr.hp / Math.max(1, sCurr.maxHp)) * 100),
+      barrierActive: barrierActiveRef.current,
+    };
+  }, []);
+
+  const pushRoomNewsArticleIfConnected = useCallback((article: NewsArticle | RoomNewsArticle) => {
+    if (!inMultiplayerRoomRef.current) return;
+    const asNews = article as NewsArticle;
+    if (asNews.censoredByMarina && !asNews.truthRevealed) return;
+    multiplayerClientRef.current?.publishRoomNews({
+      article: {
+        id: article.id,
+        category: article.category,
+        headline: article.headline,
+        body: article.body,
+        day: article.day,
+        viaAi: article.viaAi,
+        authorName: stateRef.current.playerProfile.name || 'Capitán',
+      },
+      edition: stateRef.current.newspaper.edition,
+    });
+  }, []);
 
   const syncUi = useCallback(() => {
     const s = stateRef.current;
@@ -1037,6 +1063,18 @@ export default function App() {
       destinyUnlocked: [...s.destinyUnlocked],
       achievementsUnlocked: [...s.achievementsUnlocked],
       discoveredIslands: [...s.discoveredIslands],
+      unlockedSpecialIslands: [...(s.unlockedSpecialIslands || [])],
+      codexEncountersDefeated: [...(s.codexEncountersDefeated || [])],
+      revolutionaryOps: s.revolutionaryOps ? { ...s.revolutionaryOps } : undefined,
+      factionDirector: s.factionDirector
+        ? {
+            ...s.factionDirector,
+            pirateBots: [...s.factionDirector.pirateBots],
+            pendingAllianceOffers: [...s.factionDirector.pendingAllianceOffers],
+            botAlliancesLog: [...s.factionDirector.botAlliancesLog],
+          }
+        : undefined,
+      revealedNewsIds: [...(s.revealedNewsIds || [])],
       vitals: { ...s.vitals },
       npcMoods: Object.fromEntries(
         Object.entries(s.npcMoods || {}).map(([k, v]) => [k, { ...v }])
@@ -1105,20 +1143,27 @@ export default function App() {
       updateNpcChatSession(snapshot);
 
       const worldCtx = getWorldDialogueCtx();
-      const result = await requestAiNpcTurn(snapshot, s, worldCtx, text);
-      if (result.ok) {
-        appendNpcChatHistory(s, result.session.npcId, result.session.transcript.slice(-2));
+      const online = typeof navigator === 'undefined' ? true : navigator.onLine;
+      let nextSession: NpcConversationSession;
+      if (online && prev.aiMode) {
+        const result = await requestAiNpcTurn(snapshot, s, worldCtx, text);
+        nextSession = result.ok
+          ? result.session
+          : generateLocalAiFallbackTurn(snapshot, s, worldCtx, text);
+      } else {
+        nextSession = generateLocalAiFallbackTurn(snapshot, s, worldCtx, text);
       }
+      appendNpcChatHistory(s, nextSession.npcId, nextSession.transcript.slice(-2));
       if (!wasMarried && s.vegaMarried) {
         sfx.levelUp(s.sound);
-        logWorldEvent(s, 'mission', 'La Vice-Capitana Vega y tú se casaron en secreto');
+        logWorldEvent(s, 'mission', 'Vega y tú se casaron en secreto');
         showToast('💍 ¡Vega aceptó! Ahora te llamará "Amorcito Hermoso" y te protegerá cada 10s');
       } else {
         sfx.pickup(s.sound);
       }
       saveState(s);
       syncUi();
-      updateNpcChatSession((curr) => (curr ? result.session : null));
+      updateNpcChatSession((curr) => (curr ? nextSession : null));
     },
     [getWorldDialogueCtx, showToast, syncUi, updateNpcChatSession]
   );
@@ -1132,6 +1177,7 @@ export default function App() {
       if (!choice) return;
       const wasMarried = Boolean(s.vegaMarried);
       const online = typeof navigator === 'undefined' ? true : navigator.onLine;
+      const worldCtx = getWorldDialogueCtx();
 
       if (prev.aiMode && online) {
         const snapshot: NpcConversationSession = { ...prev, aiLoading: true, aiError: null };
@@ -1140,50 +1186,38 @@ export default function App() {
         saveState(s);
         syncUi();
 
-        const result = await requestAiNpcTurn(snapshot, s, getWorldDialogueCtx(), choice.playerText);
-        if (result.ok) {
-          appendNpcChatHistory(s, result.session.npcId, result.session.transcript.slice(-2));
-          if (!wasMarried && s.vegaMarried) {
-            sfx.levelUp(s.sound);
-            logWorldEvent(s, 'mission', 'La Vice-Capitana Vega y tú se casaron en secreto');
-            showToast('💍 ¡Vega aceptó! Ahora te llamará "Amorcito Hermoso" y te protegerá cada 10s');
-          }
-          saveState(s);
-          syncUi();
-          updateNpcChatSession((curr) => (curr ? result.session : null));
-        } else if (choice.npcReply) {
-          const fallback = chooseNpcDialogueOption(snapshot, choiceIndex, s);
-          fallback.aiLoading = false;
-          fallback.aiError = result.session.aiError;
-          appendNpcChatHistory(s, fallback.npcId, fallback.transcript.slice(-2));
-          if (!wasMarried && s.vegaMarried) {
-            sfx.levelUp(s.sound);
-            logWorldEvent(s, 'mission', 'La Vice-Capitana Vega y tú se casaron en secreto');
-            showToast('💍 ¡Vega aceptó! Ahora te llamará "Amorcito Hermoso" y te protegerá cada 10s');
-          }
-          saveState(s);
-          syncUi();
-          updateNpcChatSession((curr) => (curr ? fallback : null));
-        } else {
-          updateNpcChatSession((curr) => (curr ? result.session : null));
+        const result = await requestAiNpcTurn(snapshot, s, worldCtx, choice.playerText);
+        const resolvedSession = result.ok
+          ? result.session
+          : choice.npcReply
+            ? (() => {
+                const f = chooseNpcDialogueOption(snapshot, choiceIndex, s);
+                f.aiLoading = false;
+                f.aiError = null;
+                return f;
+              })()
+            : generateLocalAiFallbackTurn(snapshot, s, worldCtx, choice.playerText);
+
+        appendNpcChatHistory(s, resolvedSession.npcId, resolvedSession.transcript.slice(-2));
+        if (!wasMarried && s.vegaMarried) {
+          sfx.levelUp(s.sound);
+          logWorldEvent(s, 'mission', 'Vega y tú se casaron en secreto');
+          showToast('💍 ¡Vega aceptó! Ahora te llamará "Amorcito Hermoso" y te protegerá cada 10s');
         }
+        saveState(s);
+        syncUi();
+        updateNpcChatSession((curr) => (curr ? resolvedSession : null));
         return;
       }
 
-      if (!choice.npcReply) {
-        updateNpcChatSession({
-          ...prev,
-          aiError: 'Sin conexión para esta opción generada por IA. Usa otra opción o reconecta.',
-        });
-        return;
-      }
-
-      const nextLocal = chooseNpcDialogueOption(prev, choiceIndex, s);
+      const nextLocal = choice.npcReply
+        ? chooseNpcDialogueOption(prev, choiceIndex, s)
+        : generateLocalAiFallbackTurn(prev, s, worldCtx, choice.playerText);
       appendNpcChatHistory(s, nextLocal.npcId, nextLocal.transcript.slice(-2));
       updateNpcChatSession(nextLocal);
       if (!wasMarried && s.vegaMarried) {
         sfx.levelUp(s.sound);
-        logWorldEvent(s, 'mission', 'La Vice-Capitana Vega y tú se casaron en secreto');
+        logWorldEvent(s, 'mission', 'Vega y tú se casaron en secreto');
         showToast('💍 ¡Vega aceptó! Ahora te llamará "Amorcito Hermoso" y te protegerá cada 10s');
       } else {
         sfx.pickup(s.sound);
@@ -1214,7 +1248,7 @@ export default function App() {
       );
       if (!wasMarried && s.vegaMarried) {
         sfx.levelUp(s.sound);
-        logWorldEvent(s, 'mission', 'La Vice-Capitana Vega y tú se casaron en secreto');
+        logWorldEvent(s, 'mission', 'Vega y tú se casaron en secreto');
         showToast('💍 ¡Vega aceptó! Ahora te llamará "Amorcito Hermoso" y te protegerá cada 10s');
       } else {
         sfx.pickup(s.sound);
@@ -1240,7 +1274,7 @@ export default function App() {
               ? {
                   ...advancedSession,
                   aiLoading: false,
-                  aiError: aiResult.session.aiError,
+                  aiError: null,
                 }
               : null
           );
@@ -1264,8 +1298,16 @@ export default function App() {
         saveProfile(s.playerProfile);
       }
 
-      const titleName = TITLE_MAP[s.activeTitleId]?.name || 'Náufrago';
-      const shipClass = getShipClassName(s.raft.level);
+      const titleName = TITLE_MAP[s.activeTitleId]?.name || 'Sin título aún';
+      const shipClass = getShipClassName(s.raft.level, s.warshipNuclearShield);
+      const unlockedAchievementsPreview = (s.achievementsUnlocked || [])
+        .map((id) => ACHIEVEMENTS_CATALOG.find((a) => a.id === id)?.title)
+        .filter((v): v is string => Boolean(v))
+        .slice(0, 6);
+      const unlockedTitlesPreview = (s.unlockedTitles || [])
+        .map((id) => TITLE_MAP[id]?.name)
+        .filter((v): v is string => Boolean(v))
+        .slice(0, 5);
 
       setLeaderboardLoading(true);
       try {
@@ -1287,12 +1329,16 @@ export default function App() {
             kills: s.stats.kills,
             islandsVisited: s.stats.islandsVisited,
             donorUnlocked: s.donorUnlocked,
+            achievementsCount: s.achievementsUnlocked.length,
+            titlesCount: s.unlockedTitles.length,
+            unlockedAchievementsPreview,
+            unlockedTitlesPreview,
           }),
         });
         if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.players)) {
-            setLeaderboard(data.players);
+          const parsed = await readJsonSafe<{ players?: LeaderboardEntry[] }>(res);
+          if (parsed.ok && parsed.data && Array.isArray(parsed.data.players)) {
+            setLeaderboard(parsed.data.players);
           }
           setIsOnline(true);
           setLastSyncedAt(Date.now());
@@ -1332,11 +1378,20 @@ export default function App() {
             kills: s.stats.kills,
             islandsVisited: s.stats.islandsVisited,
             donorUnlocked: s.donorUnlocked,
+            achievementsCount: s.achievementsUnlocked.length,
+            titlesCount: s.unlockedTitles.length,
+            unlockedAchievementsPreview,
+            unlockedTitlesPreview,
             lastSeen: Date.now(),
             activeNow: true,
           };
-          const others = prev.filter((p) => p.id !== selfEntry.id);
-          return [selfEntry, ...others].sort((a, b) => b.maxScore - a.maxScore);
+          const bots = buildPirateBotLeaderboardEntries(s.dayCount);
+          const others = prev.filter((p) => p.id !== selfEntry.id && !p.isBot);
+          return [selfEntry, ...others, ...bots]
+            .sort((a, b) => b.maxScore - a.maxScore)
+            .map((entry, idx) =>
+              entry.isBot ? { ...entry, botRoleLabel: getActiveRoleLabelByRank(idx) } : entry
+            );
         });
         if (showFeedback) {
           showToast('Sin internet: progreso guardado y se subirá al reconectar');
@@ -1366,57 +1421,103 @@ export default function App() {
       const day = dayOverride ?? s.dayCount;
       const activeCultures = getActiveCulturesList();
       const eventSig = `${day}:${(s.recentEventsLog || []).slice(0, 3).map((e) => e.id).join(',')}`;
+      const roomName =
+        inMultiplayerRoomRef.current && roomUi.roomName ? roomUi.roomName : null;
+
       setNewsAiLoading(true);
       setNewsAiError(null);
-      const res = await requestAiNewspaperArticles(
+      const result = await fetchHybridPressEdition(
         s,
         weatherRef.current,
         day,
-        activeCultures
+        activeCultures,
+        roomName
       );
       setNewsAiLoading(false);
-      if (res.ok && res.articles && res.articles.length > 0) {
-        lastAiNewsSigRef.current = eventSig;
-        s.newspaper = {
-          ...s.newspaper,
-          lastDayPublished: day,
-          articles: res.articles,
-          aiSummary: res.aiSummary || s.newspaper.aiSummary,
-        };
-        saveState(s);
-        syncUi();
-      } else {
-        const fallbackArticles = generateDailyNewsArticles(s, weatherRef.current, day, activeCultures);
-        s.newspaper = {
-          ...s.newspaper,
-          lastDayPublished: day,
-          articles: fallbackArticles,
-          aiSummary: 'Edición local generada con los eventos reales recientes del mundo.',
-        };
-        setNewsAiError(res.error || 'No se pudo generar la edición IA.');
-        saveState(s);
-        syncUi();
+
+      lastAiNewsSigRef.current = eventSig;
+      s.newspaper = {
+        ...result.newspaper,
+        unread: s.newspaper?.unread ?? false,
+      };
+      if (result.timeskipJustTriggered) {
+        showToast('⏳ ¡SALTO TEMPORAL (2 AÑOS DESPUÉS)! El Correo del Horizonte publica edición histórica');
+      }
+      saveState(s);
+      syncUi();
+      if (inMultiplayerRoomRef.current) {
+        const publicOnly = (s.newspaper.articles || []).filter(
+          (a) => !a.censoredByMarina || a.truthRevealed
+        );
+        if (publicOnly.length > 0) {
+          multiplayerClientRef.current?.publishRoomNews({
+            articles: publicOnly,
+            aiSummary: s.newspaper.aiSummary,
+            edition: s.newspaper.edition,
+          });
+        }
       }
     },
-    [getActiveCulturesList, syncUi]
+    [getActiveCulturesList, roomUi.roomName, showToast, syncUi]
   );
 
   const publishDailyNewspaper = useCallback(
     (day: number) => {
       const s = stateRef.current;
       if (s.newspaper.lastDayPublished >= day && s.newspaper.articles.length > 0) return;
+      const prevTriggered = Boolean(s.pressMeta?.timeskipTriggered);
       const activeCultures = getActiveCulturesList();
+      const offlineEdition = buildOfflinePressEdition(s, weatherRef.current, day, activeCultures, true);
       s.newspaper = {
+        ...offlineEdition,
         edition: (s.newspaper.edition || 1) + 1,
         unread: true,
         lastDayPublished: day,
-        articles: generateDailyNewsArticles(s, weatherRef.current, day, activeCultures),
       };
+      if (!prevTriggered && s.pressMeta?.timeskipTriggered) {
+        showToast('⏳ ¡SALTO TEMPORAL (2 AÑOS DESPUÉS)! Revisa El Correo del Horizonte');
+      }
       if (typeof navigator === 'undefined' || navigator.onLine) {
         void generateAiNewspaperForDay(day);
       }
     },
-    [generateAiNewspaperForDay, getActiveCulturesList]
+    [generateAiNewspaperForDay, getActiveCulturesList, showToast]
+  );
+
+  const handleRevealBlackMarketNews = useCallback(
+    (articleId: string) => {
+      const s = stateRef.current;
+      const res = revealBlackMarketArticle(s, articleId);
+      showToast(res.message);
+      if (res.ok) {
+        sfx.chest(s.sound);
+        if (res.revealedArticle) {
+          pushRoomNewsArticleIfConnected(res.revealedArticle);
+        }
+        saveState(s);
+        syncUi();
+      }
+    },
+    [pushRoomNewsArticleIfConnected, showToast, syncUi]
+  );
+
+  const handleResolveAllianceOffer = useCallback(
+    (offerId: string, accept: boolean) => {
+      const s = stateRef.current;
+      const res = resolvePlayerAllianceOffer(s, offerId, accept);
+      showToast(res.message);
+      if (res.ok) {
+        if (res.newsArticle) {
+          s.newspaper.articles = [res.newsArticle, ...s.newspaper.articles].slice(0, 8);
+          s.newspaper.unread = true;
+          pushRoomNewsArticleIfConnected(res.newsArticle);
+        }
+        if (accept) sfx.levelUp(s.sound);
+        saveState(s);
+        syncUi();
+      }
+    },
+    [pushRoomNewsArticleIfConnected, showToast, syncUi]
   );
 
   const openNewspaperModal = useCallback(() => {
@@ -1424,22 +1525,26 @@ export default function App() {
     const activeCultures = getActiveCulturesList();
     s.newspaper.unread = false;
     const eventSig = `${s.dayCount}:${(s.recentEventsLog || []).slice(0, 3).map((e) => e.id).join(',')}`;
-    const hasAiForSig =
-      s.newspaper.articles.some((a) => a.viaAi) && lastAiNewsSigRef.current === eventSig;
-    if (!hasAiForSig || s.newspaper.articles.length === 0) {
+    const hasOnlineForSig =
+      s.newspaper.editionSource === 'online' && lastAiNewsSigRef.current === eventSig;
+    if (!hasOnlineForSig || s.newspaper.articles.length === 0 || !s.newspaper.corvusHeadline) {
+      const prevTriggered = Boolean(s.pressMeta?.timeskipTriggered);
+      const offlineEdition = buildOfflinePressEdition(s, weatherRef.current, s.dayCount, activeCultures, true);
       s.newspaper = {
-        ...s.newspaper,
-        lastDayPublished: s.dayCount,
-        articles: generateDailyNewsArticles(s, weatherRef.current, s.dayCount, activeCultures),
+        ...offlineEdition,
+        unread: false,
       };
+      if (!prevTriggered && s.pressMeta?.timeskipTriggered) {
+        showToast('⏳ ¡SALTO TEMPORAL (2 AÑOS DESPUÉS)! Edición especial desbloqueada');
+      }
     }
     saveState(s);
     syncUi();
     setNewspaperOpen(true);
-    if (!hasAiForSig && (typeof navigator === 'undefined' || navigator.onLine)) {
+    if (!hasOnlineForSig && (typeof navigator === 'undefined' || navigator.onLine)) {
       void generateAiNewspaperForDay(s.dayCount);
     }
-  }, [generateAiNewspaperForDay, getActiveCulturesList, syncUi]);
+  }, [generateAiNewspaperForDay, getActiveCulturesList, showToast, syncUi]);
 
   const saveCheckpoint = useCallback(
     (labelOverride?: string) => {
@@ -1468,12 +1573,16 @@ export default function App() {
   );
 
   const unlockTitle = useCallback(
-    (titleId: string) => {
+    (titleId: string, customReason?: string) => {
       const s = stateRef.current;
+      if (!s.titleUnlockLog) s.titleUnlockLog = {};
+      const t = TITLE_MAP[titleId];
+      if (!s.titleUnlockLog[titleId]) {
+        s.titleUnlockLog[titleId] = `Día ${s.dayCount}: ${customReason || t?.requirementText || 'Desbloqueado'}`;
+      }
       if (s.unlockedTitles.includes(titleId)) return;
       s.unlockedTitles.push(titleId);
       s.activeTitleId = titleId;
-      const t = TITLE_MAP[titleId];
       if (t) {
         showToast(`¡Nuevo Título [${t.tier.toUpperCase()}]: ${t.name}!`);
         sfx.levelUp(s.sound);
@@ -1484,12 +1593,70 @@ export default function App() {
 
   const checkTitlesAndAchievements = useCallback(() => {
     const s = stateRef.current;
+    const completedMissionsCount = s.storyMissions.filter((m) => m.status === 'completed').length;
+    const claimedBountiesCount = s.pirateBounties.filter((b) => b.claimed).length;
+    const hakiCombined =
+      (s.haki?.armamentLv || 0) + (s.haki?.observationLv || 0) + (s.haki?.conquerorLv || 0);
+    const unlockedCrewCount = s.survivors.filter((sv) => sv.unlocked).length;
+    const specialIslandsCount = (s.unlockedSpecialIslands || []).length;
+    const mysteriesCount = (s.discoveredMysteries || []).length;
+    const ownsSzsRelic =
+      getRelicTotals(s).hasSZS || s.relicsOwned.some((rid) => RELIC_MAP[rid]?.rank === 'SZS');
 
-    if (s.raft.level >= 5) unlockTitle('title_capitan_guerra');
-    if (s.stats.banditKills >= 15) unlockTitle('title_azote_corsarios');
-    if (s.stats.islandWarsWon >= 1) unlockTitle('title_conquistador_islas');
-    if (s.family.children.length >= 1) unlockTitle('title_patriarca_mar');
-    if (getRelicTotals(s).hasSZS) unlockTitle('title_leyenda_szs');
+    if (s.dayCount >= 4 && s.stats.islandsVisited >= 4 && s.stats.kills >= 25) {
+      unlockTitle('title_naufrago');
+    }
+    if (s.stats.islandsVisited >= 10) unlockTitle('title_cartografo_alba');
+    if (claimedBountiesCount >= 3 || s.stats.bountiesClaimed >= 3) unlockTitle('title_cazador_carteles');
+    if (s.ownedWeapons.length >= 12) unlockTitle('title_forjador_armero');
+    if (mysteriesCount >= 6) unlockTitle('title_sabio_monolitos');
+    if (s.raft.level >= 8 && (s.raft.shieldLevel || 0) >= 2) unlockTitle('title_capitan_guerra');
+    if (s.stats.banditKills >= 120) unlockTitle('title_azote_corsarios');
+    if (s.bounty >= 200_000_000) unlockTitle('title_supernova_mar');
+    if (s.relicsOwned.length >= 8) unlockTitle('title_coleccionista_reliquias');
+    if (s.relicsOwned.length >= 15) unlockTitle('title_maestro_reliquias_15');
+    if (unlockedCrewCount >= 8) unlockTitle('title_comandante_alba');
+    if (
+      s.survivors.some((sv) => sv.id === 'kiko' && sv.unlocked) &&
+      s.storyMissions.some((m) => m.id === 'm2_piratas' && m.status === 'completed')
+    ) {
+      unlockTitle('title_carpintero_water7');
+    }
+    if (
+      s.survivors.some((sv) => sv.id === 'broko' && sv.unlocked) ||
+      s.storyMissions.some((m) => m.id === 'm5b_broko_huesos' && m.status === 'completed')
+    ) {
+      unlockTitle('title_musico_sombras');
+    }
+    if (
+      (s.revolutionaryOps?.momentum || 0) >= 80 &&
+      s.storyMissions.some((m) => m.id === 'm7_alianza_revolucionaria' && m.status === 'completed')
+    ) {
+      unlockTitle('title_aliado_revolucion');
+    }
+    if ((s.stats.marineBasesCleared || 0) >= 4) unlockTitle('title_rompe_cuarteles');
+    if (s.clan.founded && s.clan.level >= 5) unlockTitle('title_senor_clan');
+    if (s.stats.warsWon >= 6 && s.stats.islandWarsWon >= 3) unlockTitle('title_conquistador_islas');
+    if ((s.stats.elderLeviathansKilled || 0) >= 2) unlockTitle('title_matador_ancianos');
+    if ((s.stats.celestialForged || 0) >= 2) unlockTitle('title_forjador_celestial');
+    if (
+      s.family.children.length >= 2 &&
+      s.dayCount >= 25 &&
+      Boolean(s.hqIslandId || s.islandStructures.some((st) => st.kind === 'shelter' || st.kind === 'hq'))
+    ) {
+      unlockTitle('title_patriarca_mar');
+    }
+    if (s.donorUnlocked) unlockTitle('title_mecenas_cenizas');
+    if (completedMissionsCount >= 10) unlockTitle('title_testigo_cenizas');
+    if (s.dayCount >= 100) unlockTitle('title_centenario_mar');
+    if (s.haki?.unlocked && hakiCombined >= 15) unlockTitle('title_maestro_haki');
+    if (specialIslandsCount >= 6) unlockTitle('title_explorador_mitico');
+    if (ownsSzsRelic) unlockTitle('title_leyenda_szs');
+    if (s.bounty >= 750_000_000 && s.level >= 25) unlockTitle('title_yonko_marea');
+    if (s.ancientWeaponAwakened && s.warshipNuclearShield) unlockTitle('title_despertar_aegis');
+    if (completedMissionsCount >= STORY_MISSIONS_CATALOG.length || s.onePieceWinner?.winnerId === s.playerProfile.id) {
+      unlockTitle('title_rey_one_pice');
+    }
 
     for (const ach of ACHIEVEMENTS_CATALOG) {
       if (s.achievementsUnlocked.includes(ach.id)) continue;
@@ -1508,12 +1675,35 @@ export default function App() {
                     ? s.warshipNuclearShield
                       ? 1
                       : 0
-                    : s.stats[ach.statKey] || 0;
+                    : ach.statKey === 'relicsOwned'
+                      ? s.relicsOwned.length
+                      : ach.statKey === 'specialIslandsUnlocked'
+                        ? specialIslandsCount
+                        : ach.statKey === 'bountiesClaimed'
+                          ? Math.max(claimedBountiesCount, s.stats.bountiesClaimed || 0)
+                          : ach.statKey === 'survivorsUnlocked'
+                            ? unlockedCrewCount
+                            : ach.statKey === 'marineBasesCleared'
+                              ? s.stats.marineBasesCleared || 0
+                              : ach.statKey === 'mysteriesFound'
+                                ? mysteriesCount
+                                : ach.statKey === 'raftLevel'
+                                  ? s.raft.level
+                                  : ach.statKey === 'storyMissionsCompleted'
+                                    ? completedMissionsCount
+                                    : ach.statKey === 'hakiTotalLevel'
+                                      ? hakiCombined
+                                      : s.stats[ach.statKey] || 0;
       if (val >= ach.target) {
         s.achievementsUnlocked.push(ach.id);
         s.fame += 90;
         s.resources.oro += 4;
-        if (ach.statKey === 'warsWon' || ach.statKey === 'destinyUnlocked') {
+        if (
+          ach.statKey === 'warsWon' ||
+          ach.statKey === 'destinyUnlocked' ||
+          ach.statKey === 'marineBasesCleared' ||
+          ach.statKey === 'relicsOwned'
+        ) {
           s.resources.cri += 1;
         }
         showToast(`Logro desbloqueado: ${ach.title}`);
@@ -1525,11 +1715,12 @@ export default function App() {
   const grantXpAndFame = useCallback(
     (xpGain: number, fameGain: number) => {
       const s = stateRef.current;
-      const fameMult = hasDestiny(s, 'alquimia_master')
-        ? 1.5
-        : hasDestiny(s, 'alquimia_t4')
-          ? 1.25
-          : 1;
+      const robinaBonus = getSurvivorLevel(s, 'robina') * 0.05;
+      const fameMult =
+        1 +
+        (hasDestiny(s, 'alquimia_t4') ? DESTINY_MODIFIERS.alquimia_t4_fame : 0) +
+        (hasDestiny(s, 'alquimia_master') ? DESTINY_MODIFIERS.alquimia_master_fame : 0) +
+        robinaBonus;
       s.xp += xpGain;
       s.fame += Math.round(fameGain * fameMult);
       while (s.xp >= s.nextXp) {
@@ -1551,14 +1742,14 @@ export default function App() {
     (isAbyssalOrBoss: boolean, x: number, y: number) => {
       const s = stateRef.current;
       const luck =
-        (hasDestiny(s, 'alquimia_t4') ? 0.45 : 0) +
+        (hasDestiny(s, 'alquimia_t4') ? DESTINY_MODIFIERS.alquimia_t4_relicLuck : 0) +
         (s.craftedTech.includes('tech_radar') ? 0.2 : 0);
-      const relic = rollOldWorldRelic(luck, isAbyssalOrBoss);
+      const relic = rollOldWorldRelic(luck, isAbyssalOrBoss, s.relicsOwned);
       if (!relic) return;
 
       if (!s.relicsOwned.includes(relic.id)) {
         s.relicsOwned.push(relic.id);
-        if (s.equippedRelics.length < 3) {
+        if (s.equippedRelics.length < getMaxRelicSlots(s)) {
           s.equippedRelics.push(relic.id);
         }
         const prefix = relic.rank === 'SZS' ? '¡MILAGRO SZS!' : `Reliquia [${relic.rank}]`;
@@ -1592,12 +1783,18 @@ export default function App() {
       nuc_frag: { label: 'F.NUC', color: '#a3e635' },
       cel_frag: { label: 'F.CEL', color: '#38f8e2' },
       alc: { label: 'ALC', color: '#f59e0b' },
+      mad_adan: { label: 'ADÁN', color: '#f59e0b' },
       frag_epico: { label: 'F.EPICO', color: '#c084fc' },
       frag_legendario: { label: 'F.LEG', color: '#fbbf24' },
       frag_divino: { label: 'F.DIV', color: '#38f8e2' },
     };
     const m = meta[key];
-    dropsRef.current.push({
+    if (dropsRef.current.length >= 28) {
+      const evictIdx = dropsRef.current.findIndex((d) => d.kind !== 'devil_fruit');
+      if (evictIdx >= 0) dropsRef.current.splice(evictIdx, 1);
+      else return;
+    }
+    const dropObj: FloatingDrop = {
       id: eid++,
       kind: 'resource',
       resourceKey: key,
@@ -1609,8 +1806,137 @@ export default function App() {
       vx: (Math.random() - 0.5) * 16,
       vy: (Math.random() - 0.5) * 16,
       bob: Math.random() * 6,
-    });
+      age: 0,
+      maxAge: 52,
+    };
+    const connectedRoom = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+    if (connectedRoom || roomTeamAgentRef.current.isImportantDrop(dropObj)) {
+      roomTeamAgentRef.current.ensureDropSyncId(dropObj, stateRef.current.playerProfile.id);
+    }
+    dropsRef.current.push(dropObj);
+    if (connectedRoom) {
+      roomTeamAgentRef.current.syncImportantDrops(
+        multiplayerClientRef.current,
+        dropsRef.current,
+        stateRef.current.playerProfile.id,
+        true,
+        true
+      );
+    }
   }, []);
+
+  const isPointInSanctuaryOrSafeZone = useCallback((x: number, y: number): boolean => {
+    if (isPointInSafeZoneIsland(x, y, islandsRef.current)) return true;
+    const s = stateRef.current;
+    return s.islandStructures.some(
+      (st) =>
+        isBotStructureFriendly(st, s) &&
+        (st.hp === undefined || st.hp > 0) &&
+        (st.kind === 'shelter' || st.kind === 'hq' || st.kind === 'nuclear_bunker') &&
+        Math.hypot(st.x - x, st.y - y) <= 92
+    );
+  }, []);
+
+  const getOceanDriftAt = useCallback((x: number, y: number, worldTime: number) => {
+    // Deterministic ocean currents + periodic maelstrom vortexes every 1450px
+    const curVx = Math.sin(y * 0.0018 + worldTime * 0.14) * 14;
+    const curVy = Math.cos(x * 0.0018 - worldTime * 0.11) * 12;
+    const cellSize = 1450;
+    const cx = Math.round(x / cellSize) * cellSize;
+    const cy = Math.round(y / cellSize) * cellSize;
+    let inMaelstrom = false;
+    let swirlVx = 0;
+    let swirlVy = 0;
+    if (Math.hypot(cx, cy) > 950) {
+      const mx = cx + Math.sin(cx * 0.013 + cy * 0.017) * 260;
+      const my = cy + Math.cos(cx * 0.019 - cy * 0.011) * 260;
+      const dx = mx - x;
+      const dy = my - y;
+      const d = Math.hypot(dx, dy);
+      if (d < 250 && d > 18) {
+        inMaelstrom = true;
+        const factor = (250 - d) / 250;
+        const ang = Math.atan2(dy, dx);
+        const tangent = ang + Math.PI * 0.42;
+        swirlVx = (Math.cos(tangent) * 65 + (dx / d) * 24) * factor;
+        swirlVy = (Math.sin(tangent) * 65 + (dy / d) * 24) * factor;
+      }
+    }
+    return {
+      vx: curVx + swirlVx,
+      vy: curVy + swirlVy,
+      inMaelstrom,
+    };
+  }, []);
+
+  const checkWantedPosterMilestone = useCallback(() => {
+    const s = stateRef.current;
+    const bVal = computePlayerBounty(s);
+    const thresholds = [10_000_000, 50_000_000, 150_000_000, 500_000_000, 1_500_000_000];
+    let newTier = 0;
+    for (let i = 0; i < thresholds.length; i++) {
+      if (bVal >= thresholds[i]) newTier = i + 1;
+    }
+    const prevTier = s.wantedRankTier || 0;
+    if (newTier > prevTier) {
+      s.wantedRankTier = newTier;
+      const label =
+        bVal >= 1_000_000_000
+          ? `${(bVal / 1_000_000_000).toFixed(2)}B`
+          : `${Math.round(bVal / 1_000_000)}M`;
+      showToast(`📜 ¡NUEVO CARTEL DE SE BUSCA! Recompensa: ${label} Berries`);
+      sfx.warHorn(s.sound);
+      logWorldEvent(
+        s,
+        'marina',
+        `El Correo del Horizonte elevó la recompensa de ${s.playerProfile.name} a ${label} Berries`
+      );
+      const wantedArticle: NewsArticle = {
+        id: `wanted_${newTier}_${s.dayCount}`,
+        category: 'PELIGRO',
+        headline: `¡CARTEL ACTUALIZADO: ${s.playerProfile.name} alcanza ${label} B!`,
+        body: `La Marina reimprimió el cartel oficial de Se Busca por todo One Pice. Capítulos locales y Almirantes vigilan la ruta del capitán.`,
+        day: s.dayCount,
+      };
+      s.newspaper.articles.unshift(wantedArticle);
+      s.newspaper.articles = s.newspaper.articles.slice(0, 6);
+      s.newspaper.unread = true;
+      pushRoomNewsArticleIfConnected(wantedArticle);
+    }
+  }, [pushRoomNewsArticleIfConnected, showToast]);
+
+  const grantHakiXp = useCallback(
+    (amount: number) => {
+      const s = stateRef.current;
+      if (!s.haki) s.haki = createInitialHakiState();
+      s.haki.xp += amount;
+      if (
+        !s.haki.unlocked &&
+        canAwakenHakiWithGates(s).allowed
+      ) {
+        s.haki.unlocked = true;
+        s.haki.observationLv = Math.max(1, s.haki.observationLv);
+        s.haki.armamentLv = Math.max(1, s.haki.armamentLv);
+        if (
+          getHakiBranchGateStatus(s, 'conqueror', 0).allowed
+        ) {
+          s.haki.conquerorLv = Math.max(1, s.haki.conquerorLv);
+        }
+        sfx.levelUp(s.sound);
+        showToast('⚡ ¡Has despertado el Haki! Entrena Observación, Armadura y Conquistador en Tripulación');
+        logWorldEvent(s, 'combat', `${s.playerProfile.name} despertó el dominio del Haki en alta mar`);
+      } else if (
+        s.haki.unlocked &&
+        s.haki.conquerorLv === 0 &&
+        getHakiBranchGateStatus(s, 'conqueror', 0).allowed
+      ) {
+        s.haki.conquerorLv = 1;
+        sfx.levelUp(s.sound);
+        showToast('👑 ¡Despertaste el Haki del Conquistador [Tecla H]!');
+      }
+    },
+    [showToast]
+  );
 
   const spawnEnemyNear = useCallback(
     (
@@ -1619,17 +1945,27 @@ export default function App() {
       spawnY?: number,
       storyMissionId?: StoryMissionId,
       rankMult = 1,
-      territoryOpts?: { homeX?: number; homeY?: number; territoryRadius?: number; noTerritory?: boolean }
-    ) => {
+      territoryOpts?: {
+        homeX?: number;
+        homeY?: number;
+        territoryRadius?: number;
+        noTerritory?: boolean;
+        syncId?: string;
+        forceLocal?: boolean;
+        skipPush?: boolean;
+      }
+    ): EnemyEntity | null => {
       const s = stateRef.current;
+      const inRoom = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+      if (!territoryOpts?.forceLocal && inRoom && territoryOpts?.syncId) {
+        if (
+          roomEnemiesCoordRef.current.isRecentlyDefeated(territoryOpts.syncId) ||
+          enemiesRef.current.some((ex) => ex.syncId === territoryOpts.syncId)
+        ) {
+          return null;
+        }
+      }
       const diff = getDifficultyModifiers(s.difficulty);
-      const timeScale = 1 + Math.min(2.2, Math.max(0, s.elapsedSeconds - 150) / 180);
-      const distScale = 1 + Math.min(2.4, Math.hypot(raftRef.current.x, raftRef.current.y) / 3000);
-      const scale = Math.max(timeScale, distScale) * rankMult;
-      const hpScale = scale * diff.enemyHpMult;
-      const dmgScale = scale * diff.enemyDmgMult;
-      const spdMult = diff.enemySpeedMult;
-
       const angle = Math.random() * Math.PI * 2;
       const isLevi =
         kind === 'leviathan' ||
@@ -1637,10 +1973,27 @@ export default function App() {
         kind === 'leviathan_adult' ||
         kind === 'leviathan_elder';
       const isBigBossKind =
-        kind === 'bandit_boss' || kind === 'kraken' || kind === 'hacker_corsair' || kind.startsWith('abysmal_');
+        kind === 'bandit_boss' ||
+        kind === 'kraken' ||
+        kind === 'hacker_corsair' ||
+        kind === 'cross_guild_enforcer' ||
+        kind.startsWith('abysmal_');
       const dist = isLevi ? 540 + Math.random() * 150 : isBigBossKind ? 480 + Math.random() * 130 : 390 + Math.random() * 140;
       const x = spawnX ?? playerRef.current.x + Math.cos(angle) * dist;
       const y = spawnY ?? playerRef.current.y + Math.sin(angle) * dist;
+
+      const directorScaling = getBalanceDirectorEnemyScaling(s, {
+        kind,
+        x,
+        y,
+        rankMult,
+        difficultyHpMult: diff.enemyHpMult,
+        difficultyDmgMult: diff.enemyDmgMult,
+        difficultySpeedMult: diff.enemySpeedMult,
+      });
+      const hpScale = directorScaling.hpMult;
+      const dmgScale = directorScaling.dmgMult;
+      const spdMult = directorScaling.speedMult;
 
       const templates: Record<
         EnemyKind,
@@ -1725,9 +2078,9 @@ export default function App() {
           isLargeMonster: false,
           isLeviathan: false,
           provoked: true,
-          hp: Math.round(215 * hpScale),
-          maxHp: Math.round(215 * hpScale),
-          dmg: Math.round(22 * dmgScale),
+          hp: Math.round(175 * hpScale),
+          maxHp: Math.round(175 * hpScale),
+          dmg: Math.round(18 * dmgScale),
           speed: 90 * spdMult,
           radius: 22,
           color: '#be123c',
@@ -1735,7 +2088,7 @@ export default function App() {
         },
         crab: {
           kind: 'crab',
-          name: 'Cangrejo Mutante',
+          name: 'Cangrejo Acorazado',
           isBandit: false,
           isThief: false,
           isBoss: false,
@@ -1797,9 +2150,9 @@ export default function App() {
           isLargeMonster: true,
           isLeviathan: false,
           provoked: true,
-          hp: Math.round(250 * hpScale),
-          maxHp: Math.round(250 * hpScale),
-          dmg: Math.round(24 * dmgScale),
+          hp: Math.round(200 * hpScale),
+          maxHp: Math.round(200 * hpScale),
+          dmg: Math.round(20 * dmgScale),
           speed: 82 * spdMult,
           radius: 24,
           color: '#f97316',
@@ -1807,7 +2160,7 @@ export default function App() {
         },
         leviathan: {
           kind: 'leviathan',
-          name: 'Leviatán Abisal',
+          name: 'Rey del Mar Abisal',
           isBandit: false,
           isThief: false,
           isBoss: true,
@@ -1816,9 +2169,9 @@ export default function App() {
           isLeviathan: true,
           leviathanStage: 'adult',
           provoked: false,
-          hp: Math.round(2400 * hpScale),
-          maxHp: Math.round(2400 * hpScale),
-          dmg: Math.round(48 * dmgScale),
+          hp: Math.round(780 * hpScale),
+          maxHp: Math.round(780 * hpScale),
+          dmg: Math.round(36 * dmgScale),
           speed: 62 * spdMult,
           radius: 210,
           color: '#0e7490',
@@ -1826,7 +2179,7 @@ export default function App() {
         },
         leviathan_baby: {
           kind: 'leviathan_baby',
-          name: 'Cría de Leviatán',
+          name: 'Cría de Rey del Mar',
           isBandit: false,
           isThief: false,
           isBoss: false,
@@ -1835,9 +2188,9 @@ export default function App() {
           isLeviathan: true,
           leviathanStage: 'baby',
           provoked: false,
-          hp: Math.round(420 * hpScale),
-          maxHp: Math.round(420 * hpScale),
-          dmg: Math.round(16 * dmgScale),
+          hp: Math.round(280 * hpScale),
+          maxHp: Math.round(280 * hpScale),
+          dmg: Math.round(15 * dmgScale),
           speed: 78 * spdMult,
           radius: 76,
           color: '#22d3ee',
@@ -1845,7 +2198,7 @@ export default function App() {
         },
         leviathan_adult: {
           kind: 'leviathan_adult',
-          name: 'Leviatán Adulto',
+          name: 'Rey del Mar Adulto',
           isBandit: false,
           isThief: false,
           isBoss: true,
@@ -1854,9 +2207,9 @@ export default function App() {
           isLeviathan: true,
           leviathanStage: 'adult',
           provoked: false,
-          hp: Math.round(2400 * hpScale),
-          maxHp: Math.round(2400 * hpScale),
-          dmg: Math.round(46 * dmgScale),
+          hp: Math.round(780 * hpScale),
+          maxHp: Math.round(780 * hpScale),
+          dmg: Math.round(36 * dmgScale),
           speed: 64 * spdMult,
           radius: 215,
           color: '#0e7490',
@@ -1864,7 +2217,7 @@ export default function App() {
         },
         leviathan_elder: {
           kind: 'leviathan_elder',
-          name: 'Leviatán Anciano Horror',
+          name: 'Rey del Mar Anciano Horror',
           isBandit: false,
           isThief: false,
           isBoss: true,
@@ -1873,9 +2226,9 @@ export default function App() {
           isLeviathan: true,
           leviathanStage: 'elder',
           provoked: false,
-          hp: Math.round(6200 * hpScale),
-          maxHp: Math.round(6200 * hpScale),
-          dmg: Math.round(78 * dmgScale),
+          hp: Math.round(1550 * hpScale),
+          maxHp: Math.round(1550 * hpScale),
+          dmg: Math.round(54 * dmgScale),
           speed: 54 * spdMult,
           radius: 365,
           color: '#312e81',
@@ -2246,6 +2599,66 @@ export default function App() {
           color: '#1d4ed8',
           fameReward: 165,
         },
+        marine_vice_admiral: {
+          kind: 'marine_vice_admiral',
+          name: 'Vicealmirante de La Marina',
+          isBandit: true,
+          isThief: false,
+          isBoss: true,
+          isSemiBoss: true,
+          isAquatic: false,
+          isLargeMonster: false,
+          isLeviathan: false,
+          rangedShotKind: 'shock',
+          provoked: true,
+          hp: Math.round(380 * hpScale),
+          maxHp: Math.round(380 * hpScale),
+          dmg: Math.round(29 * dmgScale),
+          speed: 96 * spdMult,
+          radius: 21,
+          color: '#1e40af',
+          fameReward: 240,
+        },
+        marine_admiral: {
+          kind: 'marine_admiral',
+          name: 'Almirante de La Marina',
+          isBandit: true,
+          isThief: false,
+          isBoss: true,
+          isSemiBoss: true,
+          isAquatic: false,
+          isLargeMonster: false,
+          isLeviathan: false,
+          rangedShotKind: 'void',
+          provoked: true,
+          hp: Math.round(580 * hpScale),
+          maxHp: Math.round(580 * hpScale),
+          dmg: Math.round(36 * dmgScale),
+          speed: 102 * spdMult,
+          radius: 23,
+          color: '#0284c7',
+          fameReward: 420,
+        },
+        marine_fleet_admiral: {
+          kind: 'marine_fleet_admiral',
+          name: 'Almirante de Flota de La Marina',
+          isBandit: true,
+          isThief: false,
+          isBoss: true,
+          isSemiBoss: true,
+          isAquatic: false,
+          isLargeMonster: false,
+          isLeviathan: false,
+          rangedShotKind: 'void',
+          provoked: true,
+          hp: Math.round(860 * hpScale),
+          maxHp: Math.round(860 * hpScale),
+          dmg: Math.round(44 * dmgScale),
+          speed: 106 * spdMult,
+          radius: 25,
+          color: '#eab308',
+          fameReward: 700,
+        },
         gov_agent: {
           kind: 'gov_agent',
           name: 'Agente del Gobierno Mundial',
@@ -2266,6 +2679,85 @@ export default function App() {
           color: '#f8fafc',
           fameReward: 310,
         },
+        cross_guild_enforcer: {
+          kind: 'cross_guild_enforcer',
+          name: 'Ejecutor del Consorcio Cruzado',
+          isBandit: true,
+          isThief: false,
+          isBoss: true,
+          isSemiBoss: true,
+          isAquatic: false,
+          isLargeMonster: false,
+          isLeviathan: false,
+          rangedShotKind: 'void',
+          provoked: true,
+          hp: Math.round(430 * hpScale),
+          maxHp: Math.round(430 * hpScale),
+          dmg: Math.round(33 * dmgScale),
+          speed: 106 * spdMult,
+          radius: 21,
+          color: '#f59e0b',
+          fameReward: 320,
+        },
+        bounty_hunter: {
+          kind: 'bounty_hunter',
+          name: 'Cazarrecompensas Élite',
+          isBandit: true,
+          isThief: false,
+          isBoss: false,
+          isSemiBoss: true,
+          isAquatic: false,
+          isLargeMonster: false,
+          isLeviathan: false,
+          rangedShotKind: 'shock',
+          provoked: true,
+          hp: Math.round(170 * hpScale),
+          maxHp: Math.round(170 * hpScale),
+          dmg: Math.round(21 * dmgScale),
+          speed: 110 * spdMult,
+          radius: 16,
+          color: '#f97316',
+          fameReward: 120,
+        },
+        rev_raider: {
+          kind: 'rev_raider',
+          name: 'Combatiente del Alba Libre',
+          isBandit: false,
+          isThief: false,
+          isBoss: false,
+          isAquatic: false,
+          isLargeMonster: false,
+          isLeviathan: false,
+          rangedShotKind: 'shock',
+          provoked: false,
+          hp: Math.round(135 * hpScale),
+          maxHp: Math.round(135 * hpScale),
+          dmg: Math.round(17 * dmgScale),
+          speed: 104 * spdMult,
+          radius: 15,
+          color: '#10b981',
+          fameReward: 40,
+        },
+        rev_commander: {
+          kind: 'rev_commander',
+          name: 'Comandante del Alba Libre',
+          isBandit: false,
+          isThief: false,
+          isBoss: false,
+          isSemiBoss: true,
+          isAquatic: false,
+          isLargeMonster: false,
+          isLeviathan: false,
+          rangedShotKind: 'shock',
+          provoked: false,
+          hp: Math.round(280 * hpScale),
+          maxHp: Math.round(280 * hpScale),
+          dmg: Math.round(26 * dmgScale),
+          speed: 108 * spdMult,
+          radius: 19,
+          color: '#059669',
+          fameReward: 95,
+        },
       };
 
       const t = templates[kind];
@@ -2278,9 +2770,34 @@ export default function App() {
           t.isSemiBoss ||
           kind.startsWith('abysmal_'));
 
-      enemiesRef.current.push({
+      const resolvedSyncId =
+        territoryOpts?.syncId ||
+        (inRoom
+          ? makeDynamicEnemySyncId(storyMissionId || kind, s.playerProfile.id || 'cap', eid)
+          : undefined);
+
+      const createdEnemy: EnemyEntity = {
         id: eid++,
+        syncId: resolvedSyncId,
+        roomOwnerId: inRoom ? s.playerProfile.id : undefined,
+        rankMult: rankMult !== 1 ? rankMult : undefined,
         ...t,
+        provoked: t.isLeviathan ? false : Boolean(storyMissionId || warRef.current.active),
+        alerted: t.isLeviathan ? false : Boolean(storyMissionId || warRef.current.active),
+        alertTimer: 0,
+        visionRadius:
+          t.isBoss ||
+          t.isSemiBoss ||
+          t.kind === 'gov_agent' ||
+          t.kind === 'marine_captain' ||
+          t.kind === 'marine_vice_admiral' ||
+          t.kind === 'marine_admiral' ||
+          t.kind === 'marine_fleet_admiral'
+            ? 430
+            : t.isBandit || t.isHacker || t.kind === 'marine_patrol'
+              ? 360
+              : 310,
+        patrolAngle: Math.random() * Math.PI * 2,
         x,
         y,
         vx: 0,
@@ -2303,22 +2820,29 @@ export default function App() {
               territoryRadius: territoryOpts?.territoryRadius ?? (t.isBoss ? 480 : 390),
             }
           : {}),
-      });
+      };
 
-      if (t.isLeviathan) {
-        showToast(
-          t.leviathanStage === 'baby'
-            ? '🐋 Cría de Leviatán avistada: pacífica si no la provocas'
-            : t.leviathanStage === 'elder'
-              ? '☣️ ¡HORROR ANCESTRAL! Un Leviatán más grande que dos islas emerge del abismo'
-              : '☣️ ¡Un coloso Leviatán del tamaño de una isla emerge! Pacífico si no atacas (Solo Arma Nuclear)'
-        );
-      } else if (t.kind.startsWith('abysmal_')) {
-        showToast(`👁️ ¡${t.name} emerge de las profundidades!`);
-      } else if (t.isBandit && Math.random() < 0.35) {
-        const line = BANDIT_COMIC_LINES[Math.floor(Math.random() * BANDIT_COMIC_LINES.length)];
-        pushComic(t.name, line, x, y, '#fb7185');
+      if (!territoryOpts?.skipPush) {
+        enemiesRef.current.push(createdEnemy);
+        if (inRoom && !territoryOpts?.forceLocal && resolvedSyncId) {
+          lastRoomEnemySyncCheckAtRef.current = 0;
+        }
+        if (t.isLeviathan) {
+          showToast(
+            t.leviathanStage === 'baby'
+              ? '🐋 Cría de Rey del Mar avistada: pacífica si no la provocas'
+              : t.leviathanStage === 'elder'
+                ? '🌊 ¡HORROR ANCESTRAL! Un Rey del Mar Anciano más grande que dos islas emerge del abismo'
+                : '🌊 ¡Un coloso Rey del Mar del tamaño de una isla emerge! Pacífico si no atacas (Solo Arma Nuclear)'
+          );
+        } else if (t.kind.startsWith('abysmal_')) {
+          showToast(`👁️ ¡${t.name} emerge de las profundidades!`);
+        } else if (t.isBandit && Math.random() < 0.35) {
+          const line = BANDIT_COMIC_LINES[Math.floor(Math.random() * BANDIT_COMIC_LINES.length)];
+          pushComic(t.name, line, x, y, '#fb7185');
+        }
       }
+      return createdEnemy;
     },
     [pushComic, showToast]
   );
@@ -2331,11 +2855,40 @@ export default function App() {
           const key = `${cx + dx},${cy + dy}`;
           if (loadedChunksRef.current.has(key)) continue;
           loadedChunksRef.current.add(key);
-          const gen = generateChunkIsland(cx + dx, cy + dy, () => eid++);
+          const gen = generateChunkIsland(
+            cx + dx,
+            cy + dy,
+            () => eid++,
+            activeWorldSeedRef.current
+          );
           if (gen) {
             const { island: isl, animals } = gen;
             if (stateRef.current.swallowedIslands.includes(isl.id)) {
               continue;
+            }
+            const overlapsExisting = islandsRef.current.some(
+              (ex) => Math.hypot(isl.x - ex.x, isl.y - ex.y) < isl.radius + ex.radius + 260
+            );
+            if (overlapsExisting) {
+              const clearCoords = findClearOceanCoordinates(
+                isl.x,
+                isl.y,
+                isl.radius,
+                islandsRef.current,
+                260
+              );
+              const shiftX = clearCoords.x - isl.x;
+              const shiftY = clearCoords.y - isl.y;
+              isl.x = clearCoords.x;
+              isl.y = clearCoords.y;
+              for (const n of isl.nodes) {
+                n.x += shiftX;
+                n.y += shiftY;
+              }
+              for (const an of animals) {
+                an.x += shiftX;
+                an.y += shiftY;
+              }
             }
             if (stateRef.current.discoveredIslands.includes(isl.id)) {
               isl.discovered = true;
@@ -2378,27 +2931,64 @@ export default function App() {
             animalsRef.current.push(...animals);
             compoundWallsRef.current.push(...buildIslandCompoundWalls(isl));
 
-            const islNpcs = generateIslandWorldNpcs(isl, cx + dx, cy + dy);
+            const islNpcs = generateIslandWorldNpcs(
+              isl,
+              cx + dx,
+              cy + dy,
+              activeWorldSeedRef.current
+            );
             for (const wNpc of islNpcs) {
               if (!worldNpcsRef.current.some((x) => x.id === wNpc.id)) {
                 worldNpcsRef.current.push(wNpc);
               }
             }
             if (isl.id === 'isl_1_0') {
-              const starterNpc = getStarterBargeWorldNpc(isl);
+              const starterNpc = getStarterBargeWorldNpc(isl, activeWorldSeedRef.current);
               const existingIdx = worldNpcsRef.current.findIndex((x) => x.id === starterNpc.id);
               if (existingIdx >= 0) worldNpcsRef.current[existingIdx] = starterNpc;
               else worldNpcsRef.current.push(starterNpc);
             }
 
-            if (isl.biome === 'zombie') {
-              spawnEnemyNear('zombie_walker', isl.x + 28, isl.y - 24);
-              spawnEnemyNear('zombie_spitter', isl.x - 32, isl.y + 20);
-              if (Math.random() < 0.45) spawnEnemyNear('zombie_brute', isl.x + 12, isl.y + 34);
+            const isDay1StarterWindow =
+              stateRef.current.dayCount <= 1 &&
+              stateRef.current.elapsedSeconds < 90 &&
+              Math.hypot(isl.x - playerRef.current.x, isl.y - playerRef.current.y) < 1100;
+
+            if (isl.biome === 'zombie' || isl.biome === 'niebla_maldita') {
+              spawnEnemyNear('zombie_walker', isl.x + 28, isl.y - 24, undefined, 1, {
+                homeX: isl.x,
+                homeY: isl.y,
+                territoryRadius: Math.max(280, isl.radius * 0.8),
+                syncId: makeIslandEnemySyncId(isl.id, 'zombie_0'),
+              });
+              spawnEnemyNear('zombie_spitter', isl.x - 32, isl.y + 20, undefined, 1, {
+                homeX: isl.x,
+                homeY: isl.y,
+                territoryRadius: Math.max(280, isl.radius * 0.8),
+                syncId: makeIslandEnemySyncId(isl.id, 'zombie_1'),
+              });
+              if ((isl.biome === 'zombie' || Math.random() < 0.55) && !isDay1StarterWindow) {
+                spawnEnemyNear('zombie_brute', isl.x + 12, isl.y + 34, undefined, 1, {
+                  homeX: isl.x,
+                  homeY: isl.y,
+                  territoryRadius: Math.max(280, isl.radius * 0.8),
+                  syncId: makeIslandEnemySyncId(isl.id, 'zombie_2'),
+                });
+              }
             } else if (isl.biome === 'chatarra' && stateRef.current.elapsedSeconds > 60) {
-              spawnEnemyNear('hacker_jammer', isl.x + 36, isl.y - 18);
-              spawnEnemyNear('hacker_siphoner', isl.x - 28, isl.y + 26);
-            } else if (isl.pirateRank) {
+              spawnEnemyNear('hacker_jammer', isl.x + 36, isl.y - 18, undefined, 1, {
+                homeX: isl.x,
+                homeY: isl.y,
+                territoryRadius: Math.max(280, isl.radius * 0.78),
+                syncId: makeIslandEnemySyncId(isl.id, 'hacker_0'),
+              });
+              spawnEnemyNear('hacker_siphoner', isl.x - 28, isl.y + 26, undefined, 1, {
+                homeX: isl.x,
+                homeY: isl.y,
+                territoryRadius: Math.max(280, isl.radius * 0.78),
+                syncId: makeIslandEnemySyncId(isl.id, 'hacker_1'),
+              });
+            } else if (isl.pirateRank && !isDay1StarterWindow) {
               const rm = getPirateRankInfo(isl.pirateRank);
               const hqNode = isl.nodes.find((n) => n.kind === 'pirate_camp');
               const hx = hqNode ? hqNode.x : isl.x;
@@ -2414,7 +3004,12 @@ export default function App() {
                   hy + Math.sin(ga) * 44,
                   undefined,
                   rm.statMult,
-                  { homeX: hx, homeY: hy, territoryRadius: pirateTerrR }
+                  {
+                    homeX: hx,
+                    homeY: hy,
+                    territoryRadius: pirateTerrR,
+                    syncId: makeIslandEnemySyncId(isl.id, `pirate_${g}`),
+                  }
                 );
               }
               if (rm.hasBoss) {
@@ -2422,11 +3017,87 @@ export default function App() {
                   homeX: hx,
                   homeY: hy,
                   territoryRadius: pirateTerrR,
+                  syncId: makeIslandEnemySyncId(isl.id, 'pirate_boss'),
                 });
               }
-            } else if (isl.biome === 'pirata' && stateRef.current.elapsedSeconds > 75) {
-              spawnEnemyNear('bandit_grunt', isl.x + 38, isl.y - 24);
-              spawnEnemyNear('bandit_gunner', isl.x + isl.radius + 40, isl.y + 22);
+            } else if (isl.biome === 'pirata' && stateRef.current.elapsedSeconds > 45) {
+              spawnEnemyNear('bandit_grunt', isl.x + 38, isl.y - 24, undefined, 1, {
+                homeX: isl.x,
+                homeY: isl.y,
+                territoryRadius: Math.max(300, isl.radius * 0.8),
+                syncId: makeIslandEnemySyncId(isl.id, 'pirate_isl_0'),
+              });
+              spawnEnemyNear('bandit_gunner', isl.x - 30, isl.y + 22, undefined, 1, {
+                homeX: isl.x,
+                homeY: isl.y,
+                territoryRadius: Math.max(300, isl.radius * 0.8),
+                syncId: makeIslandEnemySyncId(isl.id, 'pirate_isl_1'),
+              });
+            } else if ((isl.biome === 'abisal' || isl.biome === 'volcanica') && !isDay1StarterWindow) {
+              spawnEnemyNear(
+                isl.biome === 'abisal' ? 'abysmal_knight' : 'bandit_gunner',
+                isl.x + 32,
+                isl.y - 22,
+                undefined,
+                1.05,
+                {
+                  homeX: isl.x,
+                  homeY: isl.y,
+                  territoryRadius: Math.max(310, isl.radius * 0.82),
+                  syncId: makeIslandEnemySyncId(isl.id, 'abisal_0'),
+                }
+              );
+              spawnEnemyNear(
+                isl.biome === 'abisal' ? 'abysmal_siren' : 'bandit_grunt',
+                isl.x - 28,
+                isl.y + 24,
+                undefined,
+                1.05,
+                {
+                  homeX: isl.x,
+                  homeY: isl.y,
+                  territoryRadius: Math.max(310, isl.radius * 0.82),
+                  syncId: makeIslandEnemySyncId(isl.id, 'abisal_1'),
+                }
+              );
+            }
+
+            const marinaHqNode = isl.nodes.find((n) => n.kind === 'marine_hq' && !n.depleted);
+            const marinaCpNode = isl.nodes.find((n) => n.kind === 'marine_checkpoint' && !n.depleted);
+            if (marinaHqNode) {
+              const terrR = Math.max(340, isl.radius * 0.9);
+              spawnEnemyNear('marine_vice_admiral', marinaHqNode.x + 28, marinaHqNode.y - 22, undefined, 1, {
+                homeX: marinaHqNode.x,
+                homeY: marinaHqNode.y,
+                territoryRadius: terrR,
+                syncId: makeIslandEnemySyncId(isl.id, 'mhq_0'),
+              });
+              spawnEnemyNear('marine_captain', marinaHqNode.x - 32, marinaHqNode.y + 24, undefined, 1, {
+                homeX: marinaHqNode.x,
+                homeY: marinaHqNode.y,
+                territoryRadius: terrR,
+                syncId: makeIslandEnemySyncId(isl.id, 'mhq_1'),
+              });
+              spawnEnemyNear('marine_patrol', marinaHqNode.x + 18, marinaHqNode.y + 42, undefined, 1, {
+                homeX: marinaHqNode.x,
+                homeY: marinaHqNode.y,
+                territoryRadius: terrR,
+                syncId: makeIslandEnemySyncId(isl.id, 'mhq_2'),
+              });
+            } else if (marinaCpNode) {
+              const terrR = Math.max(290, isl.radius * 0.82);
+              spawnEnemyNear('marine_captain', marinaCpNode.x + 22, marinaCpNode.y - 18, undefined, 1, {
+                homeX: marinaCpNode.x,
+                homeY: marinaCpNode.y,
+                territoryRadius: terrR,
+                syncId: makeIslandEnemySyncId(isl.id, 'mcp_0'),
+              });
+              spawnEnemyNear('marine_patrol', marinaCpNode.x - 24, marinaCpNode.y + 18, undefined, 1, {
+                homeX: marinaCpNode.x,
+                homeY: marinaCpNode.y,
+                territoryRadius: terrR,
+                syncId: makeIslandEnemySyncId(isl.id, 'mcp_1'),
+              });
             }
           }
         }
@@ -2642,13 +3313,9 @@ export default function App() {
     [pushComic, showToast, spawnEnemyNear, syncUi]
   );
 
-  const handleAnimalDefeated = useCallback(
-    (idx: number) => {
-      const a = animalsRef.current[idx];
-      if (!a) return;
-      animalsRef.current.splice(idx, 1);
+  const awardDefeatedAnimalLoot = useCallback(
+    (a: AnimalEntity) => {
       const s = stateRef.current;
-
       if (a.isWild) {
         spawnFloatingDrop(a.x, a.y, 'pez', 2);
         if (Math.random() < 0.5) spawnFloatingDrop(a.x + 8, a.y - 6, 'hie', 1);
@@ -2664,11 +3331,150 @@ export default function App() {
     [grantXpAndFame, spawnFloatingDrop, syncUi]
   );
 
+  const finalizeCapturedAnimal = useCallback(
+    (animal: AnimalEntity): boolean => {
+      const s = stateRef.current;
+      const pl = playerRef.current;
+      const onIsl = islandsRef.current.find((x) => pointInIsland(pl.x, pl.y, x));
+      const targetIslandId = onIsl?.id || animal.islandId;
+
+      const raftCount = s.captiveAnimals.filter((c) => c.location === 'raft').length;
+      const raftLimit = getRaftCorralLimit(s.raft.level);
+      const islandCount = s.captiveAnimals.filter(
+        (c) => c.location === 'island' && c.islandId === targetIslandId
+      ).length;
+      const islandLimit = getIslandCorralLimit(s, targetIslandId);
+
+      const canPutRaft = raftCount < raftLimit;
+      const canPutIsland = Boolean(targetIslandId) && islandCount < islandLimit;
+      if (!canPutRaft && !canPutIsland) {
+        showToast(
+          `Corrales llenos (Navío ${raftCount}/${raftLimit} · Isla ${islandCount}/${islandLimit}). Mejora el navío o construye base.`
+        );
+        return false;
+      }
+      if (s.resources.agu < 1 && s.resources.veg < 1) {
+        showToast('Necesitas 1 Agua o 1 Cultivo para domar y capturar');
+        return false;
+      }
+      if (s.resources.veg >= 1) s.resources.veg -= 1;
+      else s.resources.agu -= 1;
+
+      const info = ANIMAL_RANCH_INFO[animal.kind];
+      const putOnRaft = canPutRaft;
+      s.captiveAnimals.push({
+        id: `cap_${eid++}`,
+        kind: animal.kind,
+        name: animal.name,
+        location: putOnRaft ? 'raft' : 'island',
+        islandId: putOnRaft ? null : targetIslandId,
+        level: 1,
+        prodTimer: 0,
+        prodInterval: info.interval,
+      });
+
+      captureAnimUntilRef.current = performance.now() + 240;
+      window.setTimeout(() => {
+        setNearbyAnimal((cur) => (cur?.id === animal.id ? null : cur));
+      }, 240);
+      sfx.chest(s.sound);
+      grantXpAndFame(25, 22);
+      showToast(
+        `¡Capturaste a ${animal.name}! Guardado en el corral ${putOnRaft ? 'del navío' : 'de la isla'}`
+      );
+      pushPop(animal.x, animal.y - 18, '¡Capturado!', '#4ade80');
+      saveState(s);
+      syncUi();
+      return true;
+    },
+    [grantXpAndFame, pushPop, showToast, syncUi]
+  );
+
+  const handleAnimalDefeated = useCallback(
+    (idx: number) => {
+      const a = animalsRef.current[idx];
+      if (!a) return;
+      animalsRef.current.splice(idx, 1);
+      if (a.syncId) roomWorldSyncRef.current.markAnimalDefeated(a.syncId);
+      awardDefeatedAnimalLoot(a);
+    },
+    [awardDefeatedAnimalLoot]
+  );
+
+  const advanceMissionGoal = useCallback(
+    (
+      goalTypes: MissionGoalType[],
+      delta = 1,
+      atX?: number,
+      atY?: number,
+      storyEnemyId?: StoryMissionId | null
+    ): boolean => {
+      const s = stateRef.current;
+      const mid = s.activeStoryMissionId;
+      if (!mid) return false;
+      const def = STORY_MISSION_MAP[mid];
+      const sm = s.storyMissions.find((m) => m.id === mid);
+      if (!def || !sm || sm.status !== 'active') return false;
+      if (!goalTypes.includes(def.goalType)) return false;
+
+      const pl = playerRef.current;
+      const hasMarker = typeof sm.markerX === 'number' && typeof sm.markerY === 'number';
+      const zoneR = sm.targetRadius || 240;
+      const inTargetIsland = Boolean(
+        sm.targetIslandId &&
+          islandsRef.current.some((isl) => isl.id === sm.targetIslandId && pointInIsland(pl.x, pl.y, isl))
+      );
+      const playerInZone =
+        !hasMarker ||
+        inTargetIsland ||
+        Math.hypot(pl.x - sm.markerX!, pl.y - sm.markerY!) <= zoneR + 120;
+
+      if (!playerInZone) {
+        if (timersRef.current.missionHintCd <= 0) {
+          timersRef.current.missionHintCd = 7;
+          showToast(`🧭 Navega hasta ${sm.targetZoneName || 'la zona marcada'} para avanzar la misión`);
+        }
+        return false;
+      }
+
+      if (
+        hasMarker &&
+        atX !== undefined &&
+        atY !== undefined &&
+        storyEnemyId !== mid &&
+        def.goalType !== 'age' &&
+        !inTargetIsland &&
+        Math.hypot(atX - sm.markerX!, atY - sm.markerY!) > zoneR + 240
+      ) {
+        return false;
+      }
+
+      sm.arrivedAtTarget = true;
+      sm.progress = Math.min(sm.target, sm.progress + Math.max(1, delta));
+      if (sm.progress >= sm.target) {
+        sm.status = 'decision_pending';
+        sm.markerX = undefined;
+        sm.markerY = undefined;
+        sm.targetRadius = undefined;
+        sm.targetIslandId = undefined;
+        s.activeStoryMissionId = null;
+        setPendingDilemmaId(sm.id);
+        sfx.chest(s.sound);
+        showToast(`¡${def.title}: decisión moral lista!`);
+      }
+      return true;
+    },
+    [showToast]
+  );
+
   const handleEnemyDefeated = useCallback(
     (enemyIdx: number) => {
       const e = enemiesRef.current[enemyIdx];
       if (!e) return;
       enemiesRef.current.splice(enemyIdx, 1);
+      if (e.syncId) {
+        roomEnemiesCoordRef.current.markLocalDefeated(e.syncId);
+      }
 
       const s = stateRef.current;
       s.stats.kills += 1;
@@ -2676,37 +3482,103 @@ export default function App() {
       if (e.kind === 'leviathan_elder') {
         s.stats.elderLeviathansKilled = (s.stats.elderLeviathansKilled || 0) + 1;
       }
+      if (e.isLeviathan) {
+        s.stats.seaKingsKilled = (s.stats.seaKingsKilled || 0) + 1;
+      }
+
+      const distTier = getDistanceTierInfo(e.x, e.y);
+      const isAbyssalEnemy = e.kind.startsWith('abysmal_');
+      if (isAbyssalEnemy && (e.isBoss || e.isSemiBoss)) {
+        s.stats.abyssalBossesKilled = (s.stats.abyssalBossesKilled || 0) + 1;
+      }
+      const dropSource = e.isLeviathan
+        ? 'leviathan'
+        : e.isBoss
+          ? 'boss'
+          : e.isSemiBoss || isAbyssalEnemy
+            ? 'elite'
+            : 'common_mob';
 
       const nereaLv = getSurvivorLevel(s, 'nerea');
       const bonusLoot =
-        (nereaLv > 0 && Math.random() < 0.25 + nereaLv * 0.1 ? 1 : 0) +
-        (hasDestiny(s, 'naval_master') ? 1 : 0);
+        (nereaLv > 0 && Math.random() < 0.1 + nereaLv * 0.03 ? 1 : 0) +
+        (hasDestiny(s, 'naval_master') ? DESTINY_MODIFIERS.naval_master_loot : 0);
 
       if (e.isBandit) {
-        spawnFloatingDrop(e.x, e.y, 'oro', 1 + (bonusLoot > 0 && Math.random() < 0.4 ? 1 : 0));
-        if (Math.random() < 0.45) spawnFloatingDrop(e.x + 10, e.y - 6, 'cht', 1);
+        const oroBudget = resolveDropBudget(s, {
+          source: dropSource,
+          itemKey: 'oro',
+          baseChance: 0.55,
+          baseQty: 1,
+          distanceMult: distTier.mult,
+        });
+        if (Math.random() < oroBudget.chance) {
+          spawnFloatingDrop(e.x, e.y, 'oro', 1 + (bonusLoot > 0 && Math.random() < 0.25 ? 1 : 0));
+        }
+        const chtBudget = resolveDropBudget(s, {
+          source: dropSource,
+          itemKey: 'cht',
+          baseChance: 0.24,
+          distanceMult: distTier.mult,
+        });
+        if (Math.random() < chtBudget.chance) spawnFloatingDrop(e.x + 10, e.y - 6, 'cht', 1);
       } else {
-        if (Math.random() < 0.68 || bonusLoot > 0) spawnFloatingDrop(e.x, e.y, 'pez', 1);
-        if (e.isLargeMonster && Math.random() < 0.45) spawnFloatingDrop(e.x - 10, e.y + 8, 'hie', 1);
+        const pezBudget = resolveDropBudget(s, {
+          source: dropSource,
+          itemKey: 'pez',
+          baseChance: 0.45,
+          distanceMult: distTier.mult,
+        });
+        if (Math.random() < pezBudget.chance || (bonusLoot > 0 && Math.random() < 0.35)) {
+          spawnFloatingDrop(e.x, e.y, 'pez', 1);
+        }
+        const hieBudget = resolveDropBudget(s, {
+          source: dropSource,
+          itemKey: 'hie',
+          baseChance: 0.25,
+          distanceMult: distTier.mult,
+        });
+        if (e.isLargeMonster && Math.random() < hieBudget.chance) {
+          spawnFloatingDrop(e.x - 10, e.y + 8, 'hie', 1);
+        }
       }
 
-      const isAbyssalEnemy = e.kind.startsWith('abysmal_');
       if (e.isBoss || e.isSemiBoss || e.isLeviathan || isAbyssalEnemy) {
         if (e.isLeviathan) {
-          spawnFloatingDrop(e.x, e.y + 12, 'tit', 2);
-          spawnFloatingDrop(e.x + 12, e.y + 12, 'cri', 1);
-          spawnFloatingDrop(e.x - 12, e.y - 8, 'tec', 1);
-          spawnFloatingDrop(e.x + 18, e.y - 10, 'nuc_frag', 1);
-          if (e.leviathanStage === 'elder' || Math.random() < 0.25) {
+          spawnFloatingDrop(e.x, e.y + 12, 'tit', e.leviathanStage === 'elder' ? 2 : 1);
+          if (Math.random() < 0.65) spawnFloatingDrop(e.x + 12, e.y + 12, 'cri', 1);
+          if (Math.random() < 0.55) spawnFloatingDrop(e.x - 12, e.y - 8, 'tec', 1);
+          if (Math.random() < 0.5) spawnFloatingDrop(e.x + 18, e.y - 10, 'nuc_frag', 1);
+          const adanLevBudget = resolveDropBudget(s, {
+            source: 'leviathan',
+            itemKey: 'mad_adan',
+            baseChance: e.leviathanStage === 'elder' ? 0.92 : 0.45,
+            baseQty: e.leviathanStage === 'elder' ? 2 : 1,
+            distanceMult: distTier.mult,
+          });
+          if (Math.random() < adanLevBudget.chance) {
+            spawnFloatingDrop(e.x - 16, e.y - 12, 'mad_adan', adanLevBudget.quantity);
+          }
+          if (e.leviathanStage === 'elder' || Math.random() < 0.16) {
             spawnFloatingDrop(e.x - 16, e.y + 14, 'cel_frag', 1);
           }
         } else if (e.isBoss) {
-          if (Math.random() < 0.55) spawnFloatingDrop(e.x, e.y + 12, 'tit', 1);
-          if (Math.random() < 0.35) spawnFloatingDrop(e.x + 12, e.y + 12, 'cri', 1);
-          if (isAbyssalEnemy && Math.random() < 0.08) {
+          if (Math.random() < 0.34) spawnFloatingDrop(e.x, e.y + 12, 'tit', 1);
+          if (Math.random() < 0.22) spawnFloatingDrop(e.x + 12, e.y + 12, 'cri', 1);
+          const adanBossBudget = resolveDropBudget(s, {
+            source: 'boss',
+            itemKey: 'mad_adan',
+            baseChance: 0.24,
+            baseQty: 1,
+            distanceMult: distTier.mult,
+          });
+          if (Math.random() < adanBossBudget.chance) {
+            spawnFloatingDrop(e.x - 10, e.y - 8, 'mad_adan', adanBossBudget.quantity);
+          }
+          if (isAbyssalEnemy && Math.random() < 0.06) {
             spawnFloatingDrop(e.x + 14, e.y - 8, 'cel_frag', 1);
           }
-        } else if (Math.random() < 0.3) {
+        } else if (Math.random() < 0.16) {
           spawnFloatingDrop(e.x, e.y + 10, 'tit', 1);
         }
         if (e.isBoss || e.isLeviathan) {
@@ -2714,7 +3586,6 @@ export default function App() {
         }
       }
 
-      const distTier = getDistanceTierInfo(e.x, e.y);
       const fragDrops = rollWeaponFragmentDrop(
         e.isLeviathan
           ? e.leviathanStage === 'elder'
@@ -2728,12 +3599,39 @@ export default function App() {
         distTier.mult
       );
       fragDrops.forEach((fd, idx) => {
-        spawnFloatingDrop(e.x - 8 + idx * 10, e.y - 14, fd.key, fd.amount);
+        const fragBudget = resolveDropBudget(s, {
+          source: dropSource,
+          itemKey: fd.key,
+          baseChance: 0.72,
+          baseQty: fd.amount,
+          distanceMult: distTier.mult,
+        });
+        if (Math.random() < fragBudget.chance) {
+          spawnFloatingDrop(e.x - 8 + idx * 10, e.y - 14, fd.key, fragBudget.quantity);
+        }
       });
 
-      const isMarinaUnit = e.kind === 'marine_patrol' || e.kind === 'marine_captain' || e.kind === 'gov_agent';
+      const isMarinaUnit =
+        e.kind === 'marine_patrol' ||
+        e.kind === 'marine_captain' ||
+        e.kind === 'marine_vice_admiral' ||
+        e.kind === 'marine_admiral' ||
+        e.kind === 'marine_fleet_admiral' ||
+        e.kind === 'gov_agent';
       if (isMarinaUnit) {
-        const threatGain = e.kind === 'gov_agent' ? 14 : e.kind === 'marine_captain' ? 10 : 5;
+        s.stats.marineKills = (s.stats.marineKills || 0) + 1;
+        const threatGain =
+          e.kind === 'marine_fleet_admiral'
+            ? 20
+            : e.kind === 'marine_admiral'
+              ? 16
+              : e.kind === 'gov_agent'
+                ? 15
+                : e.kind === 'marine_vice_admiral'
+                  ? 12
+                  : e.kind === 'marine_captain'
+                    ? 9
+                    : 5;
         s.marineThreat = Math.min(100, (s.marineThreat || 0) + threatGain);
         const marinaK = s.kingdoms.find((k) => k.id === 'marina');
         if (marinaK) marinaK.relation = Math.max(-100, marinaK.relation - 8);
@@ -2748,11 +3646,27 @@ export default function App() {
         );
       } else if (e.isBoss || e.isLeviathan || isAbyssalEnemy) {
         logWorldEvent(s, 'combat', `Venciste a ${e.name} en combate`);
+        multiplayerClientRef.current?.sendSharedWorldEvent(
+          'boss',
+          `🏆 ${s.playerProfile.name} venció a ${e.name}`,
+          e.x,
+          e.y
+        );
       }
 
+      const isStrongDfSource =
+        e.isBoss ||
+        e.isSemiBoss ||
+        e.isLeviathan ||
+        isAbyssalEnemy ||
+        e.kind === 'marine_admiral' ||
+        e.kind === 'marine_fleet_admiral' ||
+        e.kind === 'gov_agent';
+      const dfCooldownReady = s.elapsedSeconds - (s.lastDevilFruitDropAt ?? -600) >= 600;
       const dfChance =
-        e.isLeviathan || e.isBoss ? 0.38 : e.isSemiBoss || isAbyssalEnemy ? 0.25 : 0.12;
-      if (Math.random() < dfChance) {
+        e.isLeviathan || e.isBoss || e.kind === 'marine_fleet_admiral' ? 0.52 : 0.32;
+      if (isStrongDfSource && dfCooldownReady && Math.random() < dfChance) {
+        s.lastDevilFruitDropAt = s.elapsedSeconds;
         const fruitRoll = Math.random();
         const dfKind: DevilFruitKind =
           fruitRoll < 0.34 ? 'onda' : fruitRoll < 0.67 ? 'hielo' : 'gravedad';
@@ -2762,7 +3676,7 @@ export default function App() {
             : dfKind === 'gravedad'
               ? { label: '🌀 Fruta Gravedad (Vórtice)', color: '#c084fc' }
               : { label: '🍊 Fruta Onda (Empuje)', color: '#fb923c' };
-        dropsRef.current.push({
+        const dfDrop: FloatingDrop = {
           id: eid++,
           kind: 'devil_fruit',
           devilFruitKind: dfKind,
@@ -2773,7 +3687,15 @@ export default function App() {
           vx: (Math.random() - 0.5) * 28,
           vy: (Math.random() - 0.5) * 28,
           bob: Math.random() * 6,
-        });
+        };
+        roomTeamAgentRef.current.ensureDropSyncId(dfDrop, s.playerProfile.id);
+        dropsRef.current.push(dfDrop);
+        roomTeamAgentRef.current.syncImportantDrops(
+          multiplayerClientRef.current,
+          dropsRef.current,
+          s.playerProfile.id,
+          true
+        );
       }
 
       if (e.stolenBag) {
@@ -2791,15 +3713,17 @@ export default function App() {
           pb.targetY = undefined;
           s.resources.oro += pb.rewardOro;
           s.stats.bountiesClaimed += 1;
-          s.newspaper.articles.unshift({
+          const bountyArticle: NewsArticle = {
             id: `news_bounty_${pb.id}_${s.dayCount}`,
             category: 'RECOMPENSA',
             headline: `¡${s.playerProfile.name} cobra la cabeza de ${pb.name}!`,
             body: `El Correo del Horizonte confirma la derrota de ${pb.name} (${pb.bountyValue.toLocaleString()} B). Recompensa pagada: +${pb.rewardOro} Oro y +${pb.rewardFame} Fama.`,
             day: s.dayCount,
-          });
+          };
+          s.newspaper.articles.unshift(bountyArticle);
           s.newspaper.articles = s.newspaper.articles.slice(0, 6);
           s.newspaper.unread = true;
+          pushRoomNewsArticleIfConnected(bountyArticle);
           sfx.levelUp(s.sound);
           showToast(`¡Recompensa cobrada por ${pb.name}! +${pb.rewardOro} Oro`);
           syncLeaderboard(false);
@@ -2807,6 +3731,14 @@ export default function App() {
       }
 
       grantXpAndFame(e.isLeviathan ? 140 : e.isBoss ? 75 : 22, e.fameReward);
+      grantHakiXp(
+        e.isLeviathan || e.kind === 'marine_fleet_admiral' || e.kind === 'marine_admiral'
+          ? 70
+          : e.isBoss || e.isSemiBoss || isMarinaUnit
+            ? 32
+            : 12
+      );
+      checkWantedPosterMilestone();
       const vicMood = registerCombatVictoryMood(s, Boolean(e.isBoss || e.isLeviathan));
       if (vicMood.newMoodAlert) showToast(vicMood.newMoodAlert);
       const sitKill = registerCombatActionIntensity(s, {
@@ -2852,20 +3784,8 @@ export default function App() {
         }
       }
 
-      if (e.storyMissionId) {
-        const sm = s.storyMissions.find((m) => m.id === e.storyMissionId);
-        if (sm && sm.status === 'active') {
-          sm.progress = Math.min(sm.target, sm.progress + 1);
-          if (sm.progress >= sm.target) {
-            sm.status = 'decision_pending';
-            sm.markerX = undefined;
-            sm.markerY = undefined;
-            s.activeStoryMissionId = null;
-            setPendingDilemmaId(sm.id);
-            sfx.chest(s.sound);
-            showToast(`¡${STORY_MISSION_MAP[sm.id].title}: decisión moral lista!`);
-          }
-        }
+      if (s.activeStoryMissionId && (e.storyMissionId === s.activeStoryMissionId || !e.storyMissionId)) {
+        advanceMissionGoal(['kill'], 1, e.x, e.y, e.storyMissionId);
       }
 
       if (warRef.current.active) {
@@ -2919,15 +3839,217 @@ export default function App() {
       checkTitlesAndAchievements();
       syncUi();
     },
-    [checkTitlesAndAchievements, grantXpAndFame, pushComic, showToast, spawnFloatingDrop, syncLeaderboard, syncUi, tryAwardRelic]
+    [advanceMissionGoal, checkTitlesAndAchievements, grantXpAndFame, pushComic, showToast, spawnFloatingDrop, syncLeaderboard, syncUi, tryAwardRelic]
+  );
+
+  const syncRoomEnemyDamage = useCallback((e: EnemyEntity, dmgApplied: number) => {
+    if (!e.syncId || !multiplayerClientRef.current?.isConnectedToRoom()) return;
+    roomEnemiesCoordRef.current.markLocalHit(e.syncId);
+    multiplayerClientRef.current.sendRoomEnemyHit(e.syncId, Math.max(1, dmgApplied), e.x, e.y);
+  }, []);
+
+  const applyFloatingDropReward = useCallback(
+    (d: FloatingDrop) => {
+      const s = stateRef.current;
+      const pl = playerRef.current;
+      const raft = raftRef.current;
+
+      if (d.kind === 'devil_fruit') {
+        const dfKind = d.devilFruitKind || 'onda';
+        const dfRadius = dfKind === 'gravedad' ? 355 : 330;
+        s.devilFruitCurseTimer = 28;
+        s.lastDevilFruitKind = dfKind;
+        s.st = Math.min(s.maxSt, s.st + 24);
+        s.hp = Math.min(s.maxHp, s.hp + 10);
+        pushPop(pl.x, pl.y - 48, '🌊 ¡Maldición del Agua (28s)!', '#c084fc');
+
+        if (dfKind === 'hielo') {
+          explosionsRef.current.push(
+            {
+              x: pl.x,
+              y: pl.y,
+              radius: dfRadius,
+              life: 0.65,
+              maxLife: 0.65,
+              color: 'rgba(56, 189, 248, 0.56)',
+            },
+            {
+              x: pl.x,
+              y: pl.y,
+              radius: 190,
+              life: 0.45,
+              maxLife: 0.45,
+              color: 'rgba(224, 242, 254, 0.6)',
+            }
+          );
+          timersRef.current.shake = 0.7;
+          sfx.hit(s.sound);
+          pushPop(pl.x, pl.y - 32, '❄️ ¡FRUTA HIELO!', '#38bdf8');
+          showToast('❄️ ¡Fruta del Demonio Hielo! Oleada congelada y ralentizada en masa');
+        } else if (dfKind === 'gravedad') {
+          explosionsRef.current.push(
+            {
+              x: pl.x,
+              y: pl.y,
+              radius: dfRadius,
+              life: 0.6,
+              maxLife: 0.6,
+              color: 'rgba(168, 85, 247, 0.56)',
+            },
+            {
+              x: pl.x,
+              y: pl.y,
+              radius: 165,
+              life: 0.42,
+              maxLife: 0.42,
+              color: 'rgba(216, 180, 254, 0.55)',
+            }
+          );
+          timersRef.current.shake = 0.85;
+          sfx.explosion(s.sound);
+          pushPop(pl.x, pl.y - 32, '🌀 ¡FRUTA GRAVEDAD!', '#c084fc');
+          showToast('🌀 ¡Fruta del Demonio Gravedad! Enemigos agrupados al centro y ralentizados');
+        } else {
+          explosionsRef.current.push(
+            {
+              x: pl.x,
+              y: pl.y,
+              radius: dfRadius,
+              life: 0.55,
+              maxLife: 0.55,
+              color: 'rgba(251, 146, 60, 0.6)',
+            },
+            {
+              x: pl.x,
+              y: pl.y,
+              radius: 175,
+              life: 0.4,
+              maxLife: 0.4,
+              color: 'rgba(250, 204, 21, 0.55)',
+            }
+          );
+          for (let pi = projectilesRef.current.length - 1; pi >= 0; pi--) {
+            const pr = projectilesRef.current[pi];
+            if (!pr.fromPlayer && Math.hypot(pr.x - pl.x, pr.y - pl.y) <= dfRadius) {
+              projectilesRef.current.splice(pi, 1);
+            }
+          }
+          timersRef.current.shake = 0.9;
+          sfx.explosion(s.sound);
+          pushPop(pl.x, pl.y - 32, '🍊 ¡FRUTA ONDA!', '#fb923c');
+          showToast('🍊 ¡Fruta del Demonio Onda! Mega empuje radial y aturdimiento masivo');
+        }
+
+        const vortexCenterX = pl.x + Math.cos(pl.angle) * 95;
+        const vortexCenterY = pl.y + Math.sin(pl.angle) * 95;
+        for (let ei = enemiesRef.current.length - 1; ei >= 0; ei--) {
+          const en = enemiesRef.current[ei];
+          const distEn = Math.hypot(en.x - pl.x, en.y - pl.y);
+          if (distEn <= dfRadius + en.radius) {
+            if (dfKind === 'hielo') {
+              en.freezeTimer = Math.max(en.freezeTimer || 0, en.isBoss || en.isLeviathan ? 2.2 : 4.2);
+              en.slowTimer = Math.max(en.slowTimer || 0, 6.0);
+              en.hitT = 0.16;
+              pushPop(en.x, en.y - 20, '❄️ Congelado', '#67e8f9');
+            } else if (dfKind === 'gravedad') {
+              if (!en.isLeviathan) {
+                const pullAng = Math.atan2(vortexCenterY - en.y, vortexCenterX - en.x);
+                const dVortex = Math.hypot(vortexCenterX - en.x, vortexCenterY - en.y);
+                const pullStep = Math.max(0, dVortex - 34) * 0.72;
+                en.x += Math.cos(pullAng) * pullStep;
+                en.y += Math.sin(pullAng) * pullStep;
+                en.stunTimer = Math.max(en.stunTimer || 0, en.isBoss ? 1.1 : 2.0);
+                en.slowTimer = Math.max(en.slowTimer || 0, 6.5);
+                en.hitT = 0.16;
+                pushPop(en.x, en.y - 20, '🌀 Vórtice', '#d8b4fe');
+              } else {
+                en.slowTimer = Math.max(en.slowTimer || 0, 4.2);
+                pushPop(en.x, en.y - en.radius * 0.4, '🌀 Gravedad', '#c084fc');
+              }
+            } else {
+              const pushAng = Math.atan2(en.y - pl.y, en.x - pl.x);
+              const pushDist = en.isLeviathan ? 55 : 185;
+              en.x += Math.cos(pushAng) * pushDist;
+              en.y += Math.sin(pushAng) * pushDist;
+              en.stunTimer = Math.max(en.stunTimer || 0, en.isLeviathan || en.isBoss ? 1.3 : 2.6);
+              en.hitT = 0.16;
+              pushPop(
+                en.x,
+                en.y - (en.isLeviathan ? en.radius * 0.4 : 20),
+                en.isLeviathan ? '💨 Repelido' : '🍊 Aturdido',
+                '#fdba74'
+              );
+            }
+          }
+        }
+      } else if (d.kind === 'resource' && d.resourceKey && d.amount) {
+        s.resources[d.resourceKey] = (s.resources[d.resourceKey] || 0) + d.amount;
+        pushPop(d.x, d.y - 12, d.label, d.color);
+        const nowMs = performance.now();
+        if (nowMs - lastPickupSfxAtRef.current >= 90) {
+          lastPickupSfxAtRef.current = nowMs;
+          sfx.pickup(s.sound);
+        }
+        if (
+          d.resourceKey === 'pez' &&
+          randomEventRef.current.active &&
+          randomEventRef.current.kind === 'fish_frenzy' &&
+          randomEventRef.current.targetCount > 0
+        ) {
+          randomEventRef.current.progress += d.amount;
+          if (randomEventRef.current.progress >= randomEventRef.current.targetCount) {
+            randomEventRef.current.active = false;
+            s.resources.oro += 4;
+            s.resources.veg += 2;
+            grantXpAndFame(45, 55);
+            sfx.chest(s.sound);
+            showToast('¡Pesca a Torrentes completada! +4 Oro · +2 Veg');
+            const crew = s.survivors.filter((sv) => sv.unlocked);
+            const sp = crew.length > 0 ? crew[Math.floor(Math.random() * crew.length)] : null;
+            const spDef = sp ? SURVIVORS_CATALOG.find((c) => c.id === sp.id) : null;
+            pushComic(
+              spDef?.name || 'Tripulación',
+              '¡Bodega repleta de pescado fresco! ¡Excelente pesca, Capitán!',
+              raft.x,
+              raft.y,
+              '#22d3ee'
+            );
+          }
+        }
+        advanceMissionGoal(['collect'], d.amount, pl.x, pl.y);
+      } else if (d.kind === 'weapon' && d.weaponId) {
+        const wDef = WEAPON_MAP[d.weaponId];
+        if (wDef && !s.ownedWeapons.includes(d.weaponId)) {
+          s.ownedWeapons.push(d.weaponId);
+          const emptyIdx = s.hotbar.indexOf('');
+          if (emptyIdx >= 0) s.hotbar[emptyIdx] = d.weaponId;
+          sfx.chest(s.sound);
+          pushPop(d.x, d.y - 16, wDef.name, getRarityColor(wDef.rarity));
+          showToast(`⚔️ ¡Arma recogida: ${wDef.name}!`);
+        } else {
+          s.resources.oro += 2;
+          sfx.pickup(s.sound);
+          pushPop(d.x, d.y - 16, '+2 ORO', '#fbbf24');
+        }
+      } else if (d.kind === 'pvp_chest') {
+        const lootSummary = applyPvpChestLoot(s, d);
+        sfx.chest(s.sound);
+        pushPop(d.x, d.y - 16, `🧰 ${lootSummary}`, '#f59e0b');
+        showToast(`🧰 ¡Cofre PvP saqueado! ${lootSummary}`);
+      }
+      uiDirtyRef.current = true;
+    },
+    [advanceMissionGoal, grantXpAndFame, pushComic, pushPop, showToast]
   );
 
   const detonateExplosion = useCallback(
-    (x: number, y: number, radius: number, dmg: number, isNuclear = false) => {
+    (x: number, y: number, radius: number, dmg: number, isNuclear = false, weaponRarity?: Rarity) => {
       const s = stateRef.current;
       const kikoLv = getSurvivorLevel(s, 'kiko');
-      const finalDmg = Math.round(dmg * (1 + kikoLv * 0.12));
-      const finalRadius = hasDestiny(s, 'balistica_t3') ? radius * 1.25 : radius;
+      const finalDmg = Math.round(dmg * (1 + kikoLv * 0.08));
+      const finalRadius = hasDestiny(s, 'balistica_t3')
+        ? radius * (1 + DESTINY_MODIFIERS.balistica_t3_bombRadius)
+        : radius;
 
       explosionsRef.current.push({
         x,
@@ -2941,152 +4063,339 @@ export default function App() {
       sfx.explosion(s.sound);
 
       let hitAnyEnemy = false;
+      const originInSafe = isPointInSanctuaryOrSafeZone(x, y);
       for (let i = enemiesRef.current.length - 1; i >= 0; i--) {
         const e = enemiesRef.current[i];
         if (Math.hypot(e.x - x, e.y - y) <= finalRadius + e.radius) {
-          if (isPointInSafeZoneIsland(e.x, e.y, islandsRef.current)) continue;
+          if (originInSafe || isPointInSanctuaryOrSafeZone(e.x, e.y)) continue;
           if (e.isLeviathan && !isNuclear) {
             pushPop(e.x, e.y - e.radius * 0.4, '🛡️ Inmune (Solo Nuclear)', '#38bdf8');
             continue;
           }
+          const mit = weaponRarity ? computeWeaponArmorMitigation(weaponRarity, e) : { mult: 1 };
+          const leviSiegeMult = isNuclear && e.isLeviathan ? 1.65 : 1;
+          const appliedDmg = Math.max(1, Math.round(finalDmg * mit.mult * leviSiegeMult));
           hitAnyEnemy = true;
-          e.hp -= finalDmg;
+          e.hp -= appliedDmg;
+          syncRoomEnemyDamage(e, appliedDmg);
           e.hitT = 0.14;
           e.provoked = true;
           pushPop(
             e.x,
             e.y - (e.isLeviathan ? e.radius * 0.35 : 18),
-            isNuclear ? `☢ -${finalDmg}` : `-${finalDmg}`,
+            isNuclear ? `☢ -${appliedDmg}` : `-${appliedDmg}`,
             isNuclear ? '#a3e635' : '#f97316'
           );
           if (e.hp <= 0) handleEnemyDefeated(i);
+        }
+      }
+      if (!originInSafe) {
+        for (const bShip of worldBotShipsRef.current.getShips()) {
+          if (bShip.garrisoned && !bShip.landIslandId) continue;
+          const bx =
+            (bShip.onLand || bShip.garrisoned) && bShip.landAnchorX !== undefined
+              ? bShip.landAnchorX
+              : bShip.x;
+          const by =
+            (bShip.onLand || bShip.garrisoned) && bShip.landAnchorY !== undefined
+              ? bShip.landAnchorY
+              : bShip.y;
+          const bRadius =
+            bShip.onLand || bShip.garrisoned ? 20 : getRaftHalfSize(bShip.raftLevel) * 0.68;
+          if (Math.hypot(bx - x, by - y) <= finalRadius + bRadius) {
+            if (isPointInSanctuaryOrSafeZone(bx, by)) continue;
+            const botHit = worldBotShipsRef.current.applyPlayerDamageToShip(
+              bShip.id,
+              finalDmg,
+              s,
+              islandsRef.current
+            );
+            if (botHit.protectedInFort) {
+              pushPop(bx, by - 26, '🛡️ Cubierto en Fortín', '#38bdf8');
+            } else if (botHit.hit) {
+              if (multiplayerClientRef.current?.isConnectedToRoom()) {
+                multiplayerClientRef.current.sendRoomBotHit({
+                  botId: bShip.id,
+                  dmg: finalDmg,
+                  hp: bShip.hp,
+                  maxHp: bShip.maxHp,
+                  sunk: botHit.sunk,
+                  x: bx,
+                  y: by,
+                });
+              }
+              pushPop(bx, by - 22, `-${finalDmg} ${bShip.name.split(' ')[0]}`, '#fbbf24');
+              if (botHit.sunk) {
+                s.resources.oro += botHit.rewardOro;
+                grantXpAndFame(Math.round(botHit.rewardFame * 0.6), botHit.rewardFame);
+                for (const loot of botHit.lootBundle || []) {
+                  const res = collectHarvestedResourceWithOverflow(s, loot.key, loot.amount, true, null);
+                  const stored = res.addedActive + res.addedShip + res.addedWarehouse;
+                  if (stored < loot.amount) {
+                    spawnFloatingDrop(bx, by, loot.key, loot.amount - stored);
+                  }
+                }
+                showToast(
+                  `🏴‍☠️ ¡Navío rival ${botHit.shipName} derrotado! +${botHit.rewardOro} Oro · +${botHit.rewardFame} Fama`
+                );
+              }
+            }
+          }
+        }
+        const botStructHit = damageEnemyBotStructure(s, x, y, finalRadius, finalDmg);
+        if (botStructHit.hit && botStructHit.structure) {
+          worldBotShipsRef.current.onStructureAttackedOrDestroyed(
+            botStructHit.structure,
+            botStructHit.destroyed,
+            islandsRef.current
+          );
+          pushPop(
+            botStructHit.structure.x,
+            botStructHit.structure.y - 20,
+            botStructHit.destroyed ? '💥 Base Pirata Destruida' : `-${botStructHit.appliedDmg} Base`,
+            botStructHit.destroyed ? '#fbbf24' : '#f97316'
+          );
+          if (botStructHit.destroyed) {
+            for (const drop of botStructHit.loot) {
+              const res = collectHarvestedResourceWithOverflow(s, drop.key, drop.amount, true, null);
+              const stored = res.addedActive + res.addedShip + res.addedWarehouse;
+              if (stored < drop.amount) {
+                spawnFloatingDrop(botStructHit.structure.x, botStructHit.structure.y, drop.key, drop.amount - stored);
+              }
+            }
+            showToast('💥 ¡Estructura pirata rival destruida por explosión! Botín recuperado');
+          }
         }
       }
       if (hitAnyEnemy) {
         const sitHit = registerCombatActionIntensity(s, { hitEnemy: true });
         if (sitHit.alert) showToast(sitHit.alert);
       }
+
+      const remotePlayersAoe = multiplayerClientRef.current?.getRemotePlayersForRender(0) || [];
+      for (const rp of remotePlayersAoe) {
+        if (Math.hypot(rp.x - x, rp.y - y) <= finalRadius + 18) {
+          if (originInSafe || isPointInSanctuaryOrSafeZone(rp.x, rp.y)) {
+            pushPop(rp.x, rp.y - 24, '🕊 Zona Segura', '#34d399');
+            continue;
+          }
+          if (isSameRoomClan(rp, s)) {
+            pushPop(rp.x, rp.y - 24, '🤝 Mismo Clan', '#34d399');
+            continue;
+          }
+          if (rp.barrierActive) {
+            pushPop(rp.x, rp.y - 26, '🤞 ¡Bloqueado!', '#34d399');
+            continue;
+          }
+          const pvpAng = Math.atan2(rp.y - y, rp.x - x);
+          const aoeBurst = buildPvpHitBurst(rp.x, rp.y, pvpAng, 'aoe');
+          slashesRef.current.push(aoeBurst.slash);
+          explosionsRef.current.push(aoeBurst.explosion);
+          timersRef.current.shake = Math.max(timersRef.current.shake, aoeBurst.shake);
+          multiplayerClientRef.current?.sendPvpHit({
+            targetId: rp.id,
+            dmg: Math.max(5, Math.round(finalDmg * 0.45)),
+            kind: 'aoe',
+            angle: pvpAng,
+            knockback: 24,
+          });
+        }
+      }
     },
-    [handleEnemyDefeated, pushPop, showToast]
+    [handleEnemyDefeated, isPointInSanctuaryOrSafeZone, isSameRoomClan, pushPop, showToast, syncRoomEnemyDamage]
   );
 
   const openChestNode = useCallback(
     (isl: IslandEntity, nodeId: string) => {
       const node = isl.nodes.find((n) => n.id === nodeId);
       if (!node || node.depleted) return;
-      node.depleted = true;
-
       const s = stateRef.current;
-      s.stats.chestsOpened += 1;
-      s.resources.oro += 2 + Math.floor(Math.random() * 3);
-      if (isl.biome === 'abisal' || Math.random() < 0.42) s.resources.tit += 1;
-      if ((isl.biome === 'chatarra' || isl.biome === 'abisal') && Math.random() < 0.55) s.resources.tec += 1;
-      if (isl.biome === 'abisal' ? Math.random() < 0.45 : Math.random() < 0.14) s.resources.cri += 1;
 
-      const unownedRares = RARE_ISLAND_WEAPONS.filter((id) => !s.ownedWeapons.includes(id));
-      const rareChance = hasDestiny(s, 'alquimia_t4') ? 0.24 : 0.12;
-      if (unownedRares.length > 0 && Math.random() < rareChance) {
-        const pickedId = unownedRares[Math.floor(Math.random() * unownedRares.length)];
-        const wDef = WEAPON_MAP[pickedId];
-        s.ownedWeapons.push(pickedId);
-        const emptyIdx = s.hotbar.indexOf('');
-        if (emptyIdx >= 0) s.hotbar[emptyIdx] = pickedId;
-        showToast(`¡Arma rara hallada: ${wDef.name}!`);
-        pushPop(node.x, node.y - 24, wDef.name, getRarityColor(wDef.rarity));
-      } else {
-        showToast('¡Cofre abierto! +Suministros');
-        pushPop(node.x, node.y - 24, '+ORO', '#fbbf24');
-      }
+      const grantChestReward = () => {
+        node.depleted = true;
+        const chestDistMult = getDistanceTierInfo(node.x, node.y).mult;
+        const chestSource = isl.isMythical
+          ? 'special_island'
+          : isl.biome === 'abisal'
+            ? 'abyssal_chest'
+            : 'chest';
 
-      if (isl.biome === 'abisal' || isl.biome === 'pirata') {
-        tryAwardRelic(isl.biome === 'abisal', node.x, node.y);
-      }
+        s.stats.chestsOpened += 1;
+        s.resources.oro += 2 + (isl.isMythical ? 2 : 0);
+        if (isl.biome === 'abisal' || isl.isMythical ? Math.random() < 0.45 : Math.random() < 0.16) {
+          s.resources.tit += 1;
+        }
+        if ((isl.biome === 'chatarra' || isl.biome === 'abisal' || isl.isMythical) && Math.random() < 0.22) {
+          s.resources.tec += 1;
+        }
+        if (isl.biome === 'abisal' || isl.isMythical ? Math.random() < 0.2 : Math.random() < 0.04) {
+          s.resources.cri += 1;
+        }
 
-      const chestDistMult = getDistanceTierInfo(node.x, node.y).mult;
-      const chestFrags = rollWeaponFragmentDrop(
-        isl.biome === 'abisal' ? 'abyssal_chest' : 'chest',
-        chestDistMult
-      );
-      chestFrags.forEach((cf, idx) => {
-        s.resources[cf.key] = (s.resources[cf.key] || 0) + cf.amount;
-        pushPop(
-          node.x + 10,
-          node.y - 36 - idx * 12,
-          `+${cf.amount} ${cf.key.replace('frag_', 'F.').toUpperCase()}`,
-          '#c084fc'
+        const unownedRares = RARE_ISLAND_WEAPONS.filter((id) => !s.ownedWeapons.includes(id));
+        const rareChance =
+          0.07 + (hasDestiny(s, 'alquimia_t4') ? DESTINY_MODIFIERS.alquimia_t4_relicLuck * 0.45 : 0);
+        if (unownedRares.length > 0 && Math.random() < rareChance) {
+          const pickedId = unownedRares[Math.floor(Math.random() * unownedRares.length)];
+          const wDef = WEAPON_MAP[pickedId];
+          s.ownedWeapons.push(pickedId);
+          const emptyIdx = s.hotbar.indexOf('');
+          if (emptyIdx >= 0) s.hotbar[emptyIdx] = pickedId;
+          showToast(`¡Arma rara hallada: ${wDef.name}!`);
+          pushPop(node.x, node.y - 24, wDef.name, getRarityColor(wDef.rarity));
+        } else {
+          showToast('¡Cofre abierto! +Suministros');
+          pushPop(node.x, node.y - 24, '+ORO', '#fbbf24');
+        }
+
+        tryAwardRelic(isl.biome === 'abisal' || Boolean(isl.isMythical), node.x, node.y);
+        if (isl.isMythical || (isl.biome === 'abisal' && chestDistMult >= 2.0)) {
+          const adanChest = resolveDropBudget(s, {
+            source: chestSource,
+            itemKey: 'mad_adan',
+            baseChance: isl.isMythical ? 0.42 : 0.14,
+            baseQty: 1,
+            distanceMult: chestDistMult,
+          });
+          if (Math.random() < adanChest.chance) {
+            s.resources.mad_adan = (s.resources.mad_adan || 0) + adanChest.quantity;
+            pushPop(node.x - 10, node.y - 38, `+${adanChest.quantity} Árbol Adán`, '#f59e0b');
+          }
+        }
+
+        const chestFrags = rollWeaponFragmentDrop(
+          isl.biome === 'abisal' ? 'abyssal_chest' : 'chest',
+          chestDistMult
         );
-      });
-      if (Math.random() < 0.06) {
-        s.resources.nuc_frag += 1;
-      }
-      if (isl.biome === 'abisal' && Math.random() < 0.08) {
-        s.resources.cel_frag += 1;
-      }
+        chestFrags.forEach((cf, idx) => {
+          const fragBudget = resolveDropBudget(s, {
+            source: chestSource,
+            itemKey: cf.key,
+            baseChance: 0.72,
+            baseQty: cf.amount,
+            distanceMult: chestDistMult,
+          });
+          if (Math.random() < fragBudget.chance) {
+            s.resources[cf.key] = (s.resources[cf.key] || 0) + fragBudget.quantity;
+            pushPop(
+              node.x + 10,
+              node.y - 36 - idx * 12,
+              `+${fragBudget.quantity} ${cf.key.replace('frag_', 'F.').toUpperCase()}`,
+              '#c084fc'
+            );
+          }
+        });
+        if (Math.random() < 0.025) {
+          s.resources.nuc_frag += 1;
+        }
+        if ((isl.biome === 'abisal' || isl.isMythical) && Math.random() < 0.04) {
+          s.resources.cel_frag += 1;
+        }
 
-      sfx.chest(s.sound);
-      grantXpAndFame(45, 55);
-      checkTitlesAndAchievements();
-      saveState(s);
-      syncUi();
+        sfx.chest(s.sound);
+        grantXpAndFame(45, 55);
+        advanceMissionGoal(['explore', 'collect'], 1, node.x, node.y);
+        checkTitlesAndAchievements();
+        saveState(s);
+        syncUi();
+      };
+
+      roomWorldSyncRef.current.requestInstantNodeClaim(multiplayerClientRef.current, {
+        id: node.id,
+        kind: 'resource_node',
+        nodeKind: 'chest',
+        islandId: isl.id,
+        x: node.x,
+        y: node.y,
+        maxHp: node.maxHp || 10,
+        updatedBy: s.playerProfile.name || 'Capitán',
+        onWin: grantChestReward,
+      });
     },
-    [checkTitlesAndAchievements, grantXpAndFame, pushPop, showToast, syncUi, tryAwardRelic]
+    [advanceMissionGoal, checkTitlesAndAchievements, grantXpAndFame, pushPop, showToast, syncUi, tryAwardRelic]
   );
 
   const discoverMysteryNode = useCallback(
     (_isl: IslandEntity, node: IslandNode) => {
       if (node.depleted) return;
       const s = stateRef.current;
+      if (node.kind === 'mystery_monolith') {
+        const hasRobina = s.survivors.some((sv) => sv.id === 'robina' && sv.unlocked);
+        if (!hasRobina) {
+          pushPop(node.x, node.y - 26, '📜 Requiere a Robina', '#fbbf24');
+          showToast(
+            '📜 Solo la arqueóloga Robina sabe descifrar Monolitos Antiguos (Acto VI: Bastión del Juicio)'
+          );
+          const hint = pollContextualLazyHint(s, { nearMonolithWithoutRobina: true });
+          if (hint) showToast(`${hint.title}: ${hint.text}`);
+          return;
+        }
+      }
       if (node.mysteryId && s.discoveredMysteries?.includes(node.mysteryId)) {
         node.depleted = true;
         showToast('✨ Este monolito/huevo de pascua ya fue descubierto anteriormente');
         return;
       }
-      node.depleted = true;
-      const mDef = node.mysteryId ? MYSTERY_MAP[node.mysteryId] : undefined;
-      if (node.mysteryId) {
-        if (!s.discoveredMysteries) s.discoveredMysteries = [];
-        if (!s.discoveredMysteries.includes(node.mysteryId)) {
-          s.discoveredMysteries.push(node.mysteryId);
-        }
-        // Mark any duplicate pre-loaded nodes across the map as depleted
-        for (const otherIsl of islandsRef.current) {
-          for (const otherNode of otherIsl.nodes) {
-            if (otherNode.mysteryId === node.mysteryId) {
-              otherNode.depleted = true;
+
+      const grantMysteryReward = () => {
+        node.depleted = true;
+        const mDef = node.mysteryId ? MYSTERY_MAP[node.mysteryId] : undefined;
+        if (node.mysteryId) {
+          if (!s.discoveredMysteries) s.discoveredMysteries = [];
+          if (!s.discoveredMysteries.includes(node.mysteryId)) {
+            s.discoveredMysteries.push(node.mysteryId);
+          }
+          for (const otherIsl of islandsRef.current) {
+            for (const otherNode of otherIsl.nodes) {
+              if (otherNode.mysteryId === node.mysteryId) {
+                otherNode.depleted = true;
+              }
             }
           }
         }
-      }
-      logWorldEvent(s, 'mystery', `Descubriste ${mDef?.title || 'un misterio antiguo'}`);
-      const rewardOro = mDef?.rewardOro ?? 3;
-      const rewardFame = mDef?.rewardFame ?? 75;
-      s.resources.oro += rewardOro;
-      if (mDef?.bonusKey && mDef?.bonusAmount) {
-        s.resources[mDef.bonusKey] = (s.resources[mDef.bonusKey] || 0) + mDef.bonusAmount;
-      }
-      grantXpAndFame(55, rewardFame);
-      sfx.levelUp(s.sound);
-      const count = s.discoveredMysteries?.length || 1;
-      const totalMyst = WORLD_MYSTERIES_CATALOG.length;
-      const title = mDef?.title || 'Misterio del Océano';
-      const lore = mDef?.lore || 'Has descifrado un vestigio antiguo del mar.';
-      pushPop(node.x, node.y - 26, `✨ ${title}`, mDef?.color || '#fde047');
-      showToast(`✨ Descubierto (${count}/${totalMyst}): ${title} · +${rewardOro} Oro`);
-      enqueuePausedDialogues([
-        {
-          id: `mystery_${node.id}_${Date.now()}`,
-          speaker: node.kind === 'easter_egg' ? '🥚 Huevo de Pascua' : '🗿 Misterio Antiguo',
-          role: `Registro ${count}/${totalMyst}`,
-          mood: 'orgullo',
-          color: mDef?.color || '#22d3ee',
-          text: `${title}: ${lore}`,
-        },
-      ]);
-      checkTitlesAndAchievements();
-      saveState(s);
-      syncUi();
+        logWorldEvent(s, 'mystery', `Descubriste ${mDef?.title || 'un misterio antiguo'}`);
+        const rewardOro = mDef?.rewardOro ?? 3;
+        const rewardFame = mDef?.rewardFame ?? 75;
+        s.resources.oro += rewardOro;
+        if (mDef?.bonusKey && mDef?.bonusAmount) {
+          s.resources[mDef.bonusKey] = (s.resources[mDef.bonusKey] || 0) + mDef.bonusAmount;
+        }
+        grantXpAndFame(55, rewardFame);
+        sfx.levelUp(s.sound);
+        const count = s.discoveredMysteries?.length || 1;
+        const totalMyst = WORLD_MYSTERIES_CATALOG.length;
+        const title = mDef?.title || 'Misterio del Océano';
+        const lore = mDef?.lore || 'Has descifrado un vestigio antiguo del mar.';
+        pushPop(node.x, node.y - 26, `✨ ${title}`, mDef?.color || '#fde047');
+        showToast(`✨ Descubierto (${count}/${totalMyst}): ${title} · +${rewardOro} Oro`);
+        enqueuePausedDialogues([
+          {
+            id: `mystery_${node.id}_${Date.now()}`,
+            speaker: node.kind === 'easter_egg' ? '🥚 Huevo de Pascua' : '🗿 Misterio Antiguo',
+            role: `Registro ${count}/${totalMyst}`,
+            mood: 'orgullo',
+            color: mDef?.color || '#22d3ee',
+            text: `${title}: ${lore}`,
+          },
+        ]);
+        advanceMissionGoal(['explore'], 1, node.x, node.y);
+        checkTitlesAndAchievements();
+        saveState(s);
+        syncUi();
+      };
+
+      roomWorldSyncRef.current.requestInstantNodeClaim(multiplayerClientRef.current, {
+        id: node.id,
+        kind: 'monolith',
+        islandId: _isl.id,
+        x: node.x,
+        y: node.y,
+        maxHp: node.maxHp || 100,
+        updatedBy: s.playerProfile.name || 'Capitán',
+        onWin: grantMysteryReward,
+      });
     },
-    [checkTitlesAndAchievements, enqueuePausedDialogues, grantXpAndFame, pushPop, showToast, syncUi]
+    [advanceMissionGoal, checkTitlesAndAchievements, enqueuePausedDialogues, grantXpAndFame, pushPop, showToast, syncUi]
   );
 
   const handleVillageAction = useCallback(
@@ -3109,6 +4418,7 @@ export default function App() {
         grantXpAndFame(30, 35);
         sfx.pickup(s.sound);
         showToast(`Comercio amistoso en ${villageNode.villageName}: +4 Oro · +2 Veg`);
+        advanceMissionGoal(['trade'], 1, villageNode.x, villageNode.y);
         pushComic(
           villageNode.villageName || 'Aldeano',
           '¡Gracias por comerciar en paz, Capitán!',
@@ -3116,44 +4426,61 @@ export default function App() {
           villageNode.y,
           '#34d399'
         );
+        saveState(s);
+        syncUi();
       } else {
-        villageNode.depleted = true;
-        s.pillagedVillages.push(villageNode.id);
-        s.stats.villagesPillaged += 1;
-        s.resources.oro += 12;
-        s.resources.mad += 10;
-        s.resources.hie += 3;
-        s.resources.tit += 1;
-        if (kd) {
-          kd.relation = Math.max(-100, kd.relation - 65);
-          kd.atWar = true;
-        }
-        const aurelio = s.acquaintances.find((a) => a.id === 'acq_aurelio');
-        if (aurelio) {
-          aurelio.affinity -= 40;
-          aurelio.status = 'enemigo';
-        }
-        const drake = s.acquaintances.find((a) => a.id === 'acq_drake');
-        if (drake) {
-          drake.affinity += 20;
-          if (drake.affinity >= 20) drake.status = 'amigo';
-        }
-        spawnEnemyNear('bandit_grunt', villageNode.x + 34, villageNode.y + 20);
-        spawnEnemyNear('bandit_gunner', villageNode.x - 34, villageNode.y - 20);
-        tryAwardRelic(true, villageNode.x, villageNode.y);
-        grantXpAndFame(75, 95);
-        sfx.explosion(s.sound);
-        showToast(`¡Saqueaste ${villageNode.villageName}! +12 Oro · El reino te declara enemigo`);
+        const islMatch = islandsRef.current.find((x) => x.nodes.some((n) => n.id === villageNode.id));
+        const applyPillageReward = () => {
+          villageNode.depleted = true;
+          s.pillagedVillages.push(villageNode.id);
+          s.stats.villagesPillaged += 1;
+          s.resources.oro += 12;
+          s.resources.mad += 10;
+          s.resources.hie += 3;
+          s.resources.tit += 1;
+          if (kd) {
+            kd.relation = Math.max(-100, kd.relation - 65);
+            kd.atWar = true;
+          }
+          const aurelio = s.acquaintances.find((a) => a.id === 'acq_aurelio');
+          if (aurelio) {
+            aurelio.affinity -= 40;
+            aurelio.status = 'enemigo';
+          }
+          const drake = s.acquaintances.find((a) => a.id === 'acq_drake');
+          if (drake) {
+            drake.affinity += 20;
+            if (drake.affinity >= 20) drake.status = 'amigo';
+          }
+          spawnEnemyNear('bandit_grunt', villageNode.x + 34, villageNode.y + 20);
+          spawnEnemyNear('bandit_gunner', villageNode.x - 34, villageNode.y - 20);
+          tryAwardRelic(true, villageNode.x, villageNode.y);
+          grantXpAndFame(75, 95);
+          sfx.explosion(s.sound);
+          showToast(`¡Saqueaste ${villageNode.villageName}! +12 Oro · El reino te declara enemigo`);
+          saveState(s);
+          syncUi();
+        };
+
+        roomWorldSyncRef.current.requestInstantNodeClaim(multiplayerClientRef.current, {
+          id: villageNode.id,
+          kind: 'resource_node',
+          nodeKind: 'village',
+          islandId: islMatch?.id || 'world',
+          x: villageNode.x,
+          y: villageNode.y,
+          maxHp: villageNode.maxHp || 100,
+          updatedBy: s.playerProfile.name || 'Capitán',
+          onWin: applyPillageReward,
+        });
       }
-      saveState(s);
-      syncUi();
     },
-    [grantXpAndFame, pushComic, showToast, spawnEnemyNear, syncUi, tryAwardRelic]
+    [advanceMissionGoal, grantXpAndFame, pushComic, showToast, spawnEnemyNear, syncUi, tryAwardRelic]
   );
 
   const doPrimaryAction = useCallback(
     (aimAngle?: number) => {
-      if (modeRef.current !== 'PLAYING' || uiPausedRef.current) return;
+      if (modeRef.current !== 'PLAYING' || uiOverlayOpenRef.current) return;
       const pl = playerRef.current;
       const s = stateRef.current;
       if (pl.cd > 0) return;
@@ -3175,6 +4502,7 @@ export default function App() {
           let forwardTarget: EnemyEntity | null = null;
           let bestDist = coneRange;
           for (const en of enemiesRef.current) {
+            if (getEnemyFaction(en) === 'revolutionary' && !en.provoked) continue;
             const d = Math.hypot(en.x - pl.x, en.y - pl.y);
             if (d >= bestDist) continue;
             const angToEn = Math.atan2(en.y - pl.y, en.x - pl.x);
@@ -3194,6 +4522,7 @@ export default function App() {
           let nearestEnemy: EnemyEntity | null = null;
           let bestDist = detectRange;
           for (const en of enemiesRef.current) {
+            if (getEnemyFaction(en) === 'revolutionary' && !en.provoked) continue;
             const d = Math.hypot(en.x - pl.x, en.y - pl.y);
             if (d < bestDist) {
               bestDist = d;
@@ -3210,7 +4539,9 @@ export default function App() {
         if (s.hp >= s.maxHp || s.st < weapon.staminaCost) return;
         pl.cd = weapon.cooldown;
         s.st -= weapon.staminaCost;
-        const mult = (hasDestiny(s, 'alquimia_t3') ? 1.35 : 1) + (getRelicTotals(s).healBonus || 0);
+        const mult =
+          (hasDestiny(s, 'alquimia_t3') ? 1 + DESTINY_MODIFIERS.alquimia_t3_heal : 1) +
+          (getRelicTotals(s).healBonus || 0);
         const heal = Math.round(weapon.healAmount * mult);
         s.hp = Math.min(s.maxHp, s.hp + heal);
         sfx.eat(s.sound);
@@ -3260,16 +4591,21 @@ export default function App() {
       const perf = computeVitalPerformanceModifiers(s);
       pl.cd =
         weapon.category === 'espada' || weapon.category === 'lanza'
-          ? weapon.cooldown * (hasDestiny(s, 'abordaje_t3') ? 0.8 : 1)
-          : weapon.cooldown * (hasDestiny(s, 'balistica_t3') ? 0.85 : 1);
+          ? weapon.cooldown * (hasDestiny(s, 'abordaje_t3') ? 1 - DESTINY_MODIFIERS.abordaje_t3_atkSpeed : 1)
+          : weapon.cooldown * (hasDestiny(s, 'balistica_t3') ? 1 - DESTINY_MODIFIERS.balistica_t3_reloadSpeed : 1);
       pl.atkT = 0.16;
       const stCost = Math.round(weapon.staminaCost * perf.staminaCostMult);
       if (s.st >= stCost) s.st -= stCost;
       else s.st = 0;
 
+      const scaledWeaponPower = getEffectiveWeaponBaseDamage(weapon);
+      const hakiB = getHakiBonuses(s);
+      const isCritHit = hakiB.unlocked && Math.random() < hakiB.critChance;
+      const hakiDmgMult = isCritHit ? 1.4 : 1;
+
       if (weapon.projSpeed) {
-        const rangedMult = computeRangedMultiplier(s) * perf.rangedMult;
-        const dmg = Math.max(1, Math.round(weapon.damage * rangedMult));
+        const rangedMult = computeRangedMultiplier(s) * perf.rangedMult * hakiDmgMult;
+        const dmg = Math.max(1, Math.round(scaledWeaponPower * rangedMult));
         const pellets = weapon.pellets || 1;
         const spread = weapon.spread || 0;
 
@@ -3301,22 +4637,28 @@ export default function App() {
             vx: Math.cos(ang) * weapon.projSpeed,
             vy: Math.sin(ang) * weapon.projSpeed,
             dmg,
+            weaponRarity: weapon.rarity,
             aoeRadius: weapon.aoeRadius,
             isNuclear: Boolean(weapon.isNuclear),
             isMagic: Boolean(weapon.isMagic),
-            life: weapon.range / weapon.projSpeed,
-            color: weapon.isNuclear ? '#a3e635' : getRarityColor(weapon.rarity),
+            life:
+              (weapon.range *
+                (hasDestiny(s, 'balistica_t4') ? 1 + DESTINY_MODIFIERS.balistica_t4_projRange : 1)) /
+              weapon.projSpeed,
+            color: weapon.isNuclear ? '#a3e635' : hakiB.armamentActive ? '#f43f5e' : getRarityColor(weapon.rarity),
           });
         }
         if (weapon.category !== 'lanza') {
+          multiplayerClientRef.current?.sendCombatEvent('shot', pl.angle, pl.x, pl.y);
           syncUi();
           return;
         }
       }
 
-      const meleeMult = computeMeleeMultiplier(s) * perf.meleeMult;
-      const dmg = Math.max(1, Math.round(weapon.damage * meleeMult));
+      const meleeMult = computeMeleeMultiplier(s) * perf.meleeMult * hakiDmgMult;
+      const dmg = Math.max(1, Math.round(scaledWeaponPower * meleeMult));
       const reach = weapon.range;
+      const slashColor = hakiB.armamentActive ? '#f43f5e' : getRarityColor(weapon.rarity);
       slashesRef.current.push({
         x: pl.x,
         y: pl.y,
@@ -3324,36 +4666,61 @@ export default function App() {
         reach,
         life: 0.16,
         maxLife: 0.16,
-        color: getRarityColor(weapon.rarity),
+        color: slashColor,
       });
+      multiplayerClientRef.current?.sendCombatEvent('slash', pl.angle, pl.x, pl.y);
       sfx.slash(s.sound);
 
       const hitX = pl.x + Math.cos(pl.angle) * (reach * 0.55);
       const hitY = pl.y + Math.sin(pl.angle) * (reach * 0.55);
 
-      const playerInSafeZone = isPointInSafeZoneIsland(pl.x, pl.y, islandsRef.current);
+      const playerInSafeZone = isPointInSanctuaryOrSafeZone(pl.x, pl.y);
+      if (playerInSafeZone) {
+        const safeIsl = islandsRef.current.find((x) => pointInIsland(pl.x, pl.y, x));
+        const distRes = registerSafeZoneDisturbance(s, safeIsl?.name || 'Zona Segura');
+        if (distRes.triggered && distRes.article) {
+          s.newspaper.articles = [distRes.article, ...s.newspaper.articles].slice(0, 8);
+          s.newspaper.unread = true;
+          pushRoomNewsArticleIfConnected(distRes.article);
+          if (distRes.toast) showToast(distRes.toast);
+        }
+      }
 
       let meleeHitEnemy = false;
       for (let i = enemiesRef.current.length - 1; i >= 0; i--) {
         const e = enemiesRef.current[i];
         if (Math.hypot(e.x - hitX, e.y - hitY) <= reach * 0.65 + e.radius) {
-          if (playerInSafeZone || isPointInSafeZoneIsland(e.x, e.y, islandsRef.current)) {
-            pushPop(pl.x, pl.y - 24, '🕊 Zona de Paz', '#34d399');
+          if (playerInSafeZone || isPointInSanctuaryOrSafeZone(e.x, e.y)) {
+            pushPop(pl.x, pl.y - 24, '🕊 Santuario en Paz', '#34d399');
             continue;
           }
           if (e.isLeviathan && !weapon.isNuclear) {
             pushPop(e.x, e.y - e.radius * 0.4, '🛡️ Inmune (Solo Nuclear)', '#38bdf8');
             continue;
           }
+          const mit = computeWeaponArmorMitigation(weapon.rarity, e);
+          const effectiveMitMult = Math.min(1, mit.mult + (1 - mit.mult) * hakiB.armorPierce);
+          const appliedDmg = Math.max(1, Math.round(dmg * effectiveMitMult));
           meleeHitEnemy = true;
-          e.hp -= dmg;
+          e.hp -= appliedDmg;
+          syncRoomEnemyDamage(e, appliedDmg);
           e.hitT = 0.12;
           e.provoked = true;
+          e.alerted = true;
           e.stealProgress = Math.max(0, e.stealProgress - 1.2);
           e.x += Math.cos(pl.angle) * 20;
           e.y += Math.sin(pl.angle) * 20;
           sfx.hit(s.sound);
-          pushPop(e.x, e.y - 18, `-${dmg}`, '#fbbf24');
+          pushPop(
+            e.x,
+            e.y - 18,
+            isCritHit
+              ? `⚡ -${appliedDmg} CRÍTICO`
+              : mit.armoredLabel && effectiveMitMult < 0.95 && Math.random() < 0.45
+                ? `-${appliedDmg} (${mit.armoredLabel})`
+                : `-${appliedDmg}`,
+            isCritHit ? '#fde047' : effectiveMitMult < 1 ? '#94a3b8' : '#fbbf24'
+          );
           if (e.hp <= 0) handleEnemyDefeated(i);
         }
       }
@@ -3365,15 +4732,120 @@ export default function App() {
         }
       }
 
+      const remotePlayersMelee = multiplayerClientRef.current?.getRemotePlayersForRender(0) || [];
+      for (const rp of remotePlayersMelee) {
+        if (Math.hypot(rp.x - hitX, rp.y - hitY) <= reach * 0.72 + 18) {
+          if (playerInSafeZone || isPointInSanctuaryOrSafeZone(rp.x, rp.y)) {
+            pushPop(rp.x, rp.y - 24, '🕊 Zona Segura', '#34d399');
+            continue;
+          }
+          if (isSameRoomClan(rp, s)) {
+            pushPop(rp.x, rp.y - 24, '🤝 Mismo Clan', '#34d399');
+            continue;
+          }
+          if (rp.barrierActive) {
+            pushPop(rp.x, rp.y - 26, '🤞 ¡Bloqueado por Barrera!', '#34d399');
+            continue;
+          }
+          sfx.hit(s.sound);
+          const meleeBurst = buildPvpHitBurst(rp.x, rp.y, pl.angle, 'melee');
+          slashesRef.current.push(meleeBurst.slash);
+          explosionsRef.current.push(meleeBurst.explosion);
+          timersRef.current.shake = Math.max(timersRef.current.shake, meleeBurst.shake);
+          multiplayerClientRef.current?.sendPvpHit({
+            targetId: rp.id,
+            dmg: Math.max(4, Math.round(dmg * 0.55)),
+            kind: 'melee',
+            angle: pl.angle,
+            knockback: 18,
+          });
+        }
+      }
+
+      for (const bShip of worldBotShipsRef.current.getShips()) {
+        if (bShip.garrisoned && !bShip.landIslandId) continue;
+        const bx =
+          (bShip.onLand || bShip.garrisoned) && bShip.landAnchorX !== undefined
+            ? bShip.landAnchorX
+            : bShip.x;
+        const by =
+          (bShip.onLand || bShip.garrisoned) && bShip.landAnchorY !== undefined
+            ? bShip.landAnchorY
+            : bShip.y;
+        const bRadius =
+          bShip.onLand || bShip.garrisoned ? 20 : getRaftHalfSize(bShip.raftLevel) * 0.68;
+        if (Math.hypot(bx - hitX, by - hitY) <= reach * 0.72 + bRadius) {
+          if (playerInSafeZone || isPointInSanctuaryOrSafeZone(bx, by)) {
+            pushPop(bx, by - 24, '🕊 Zona Segura', '#34d399');
+            continue;
+          }
+          const botHit = worldBotShipsRef.current.applyPlayerDamageToShip(
+            bShip.id,
+            dmg,
+            s,
+            islandsRef.current
+          );
+          if (botHit.blockedFriendlyFire) {
+            pushPop(bx, by - 26, '🤝 Fuego Amigo Desactivado', '#34d399');
+          } else if (botHit.protectedInFort) {
+            pushPop(bx, by - 26, '🛡️ Cubierto en Fortín', '#38bdf8');
+          } else if (botHit.hit) {
+            if (multiplayerClientRef.current?.isConnectedToRoom()) {
+              multiplayerClientRef.current.sendRoomBotHit({
+                botId: bShip.id,
+                dmg,
+                hp: bShip.hp,
+                maxHp: bShip.maxHp,
+                sunk: botHit.sunk,
+                x: bx,
+                y: by,
+              });
+            }
+            sfx.hit(s.sound);
+            pushPop(bx, by - 22, `-${dmg} ${bShip.name.split(' ')[0]}`, '#fbbf24');
+            if (botHit.sunk) {
+              s.resources.oro += botHit.rewardOro;
+              grantXpAndFame(Math.round(botHit.rewardFame * 0.6), botHit.rewardFame);
+              const lootSummaryParts: string[] = [];
+              for (const loot of botHit.lootBundle || []) {
+                const res = collectHarvestedResourceWithOverflow(s, loot.key, loot.amount, true, null);
+                const stored = res.addedActive + res.addedShip + res.addedWarehouse;
+                if (stored < loot.amount) {
+                  spawnFloatingDrop(bx, by, loot.key, loot.amount - stored);
+                }
+                lootSummaryParts.push(`+${loot.amount} ${loot.label}`);
+              }
+              const lootNote = lootSummaryParts.length > 0 ? ` · Botín: ${lootSummaryParts.join(', ')}` : '';
+              showToast(
+                `🏴‍☠️ ¡Navío rival ${botHit.shipName} derrotado! +${botHit.rewardOro} Oro · +${botHit.rewardFame} Fama${lootNote}`
+              );
+            }
+          }
+        }
+      }
+
       // Hit Wild / Farm Animals on islands
       for (let i = animalsRef.current.length - 1; i >= 0; i--) {
         const a = animalsRef.current[i];
         if (Math.hypot(a.x - hitX, a.y - hitY) <= reach * 0.65 + a.radius) {
-          a.hp -= dmg;
           a.hitT = 0.15;
           sfx.hit(s.sound);
           pushPop(a.x, a.y - 14, `-${dmg}`, '#fca5a5');
-          if (a.hp <= 0) handleAnimalDefeated(i);
+          if (a.syncId && multiplayerClientRef.current?.isConnectedToRoom()) {
+            const myId = multiplayerClientRef.current.getLocalPlayerId() || s.playerProfile.id;
+            roomWorldSyncRef.current.markAnimalHit(a.syncId);
+            a.hp = Math.max(1, a.hp - dmg);
+            multiplayerClientRef.current.sendRoomAnimalHit(
+              a.syncId,
+              dmg,
+              a.x,
+              a.y,
+              buildAnimalSyncSnapshot(a, myId)
+            );
+          } else {
+            a.hp -= dmg;
+            if (a.hp <= 0) handleAnimalDefeated(i);
+          }
         }
       }
 
@@ -3401,11 +4873,44 @@ export default function App() {
         }
       }
 
+      if (!playerInSafeZone) {
+        const botStructHit = damageEnemyBotStructure(s, hitX, hitY, reach * 0.72, dmg);
+        if (botStructHit.blockedFriendly && botStructHit.structure) {
+          pushPop(botStructHit.structure.x, botStructHit.structure.y - 22, '🤝 Estructura Aliada', '#34d399');
+        } else if (botStructHit.hit && botStructHit.structure) {
+          worldBotShipsRef.current.onStructureAttackedOrDestroyed(
+            botStructHit.structure,
+            botStructHit.destroyed,
+            islandsRef.current
+          );
+          sfx.hit(s.sound);
+          pushPop(
+            botStructHit.structure.x,
+            botStructHit.structure.y - 22,
+            botStructHit.destroyed ? '💥 Base Destruida' : `-${botStructHit.appliedDmg} Base Rival`,
+            botStructHit.destroyed ? '#fbbf24' : '#f97316'
+          );
+          if (botStructHit.destroyed) {
+            for (const drop of botStructHit.loot) {
+              const res = collectHarvestedResourceWithOverflow(s, drop.key, drop.amount, true, null);
+              const stored = res.addedActive + res.addedShip + res.addedWarehouse;
+              if (stored < drop.amount) {
+                spawnFloatingDrop(botStructHit.structure.x, botStructHit.structure.y, drop.key, drop.amount - stored);
+              }
+            }
+            sfx.explosion(s.sound);
+            showToast('💥 ¡Base pirata rival destruida! +Botín recuperado');
+          }
+        }
+      }
+
       const extraGather =
-        (hasDestiny(s, 'naval_t3') ? 1 : 0) + getRelicTotals(s).gatherBonus;
+        (hasDestiny(s, 'naval_t3') ? DESTINY_MODIFIERS.naval_t3_gather : 0) +
+        getRelicTotals(s).gatherBonus;
 
       for (const isl of islandsRef.current) {
         if (Math.hypot(isl.x - pl.x, isl.y - pl.y) > isl.radius + 95) continue;
+        if (isIslandShroudedOffline(isl, s.playerProfile.id)) continue;
         for (const node of isl.nodes) {
           if (node.depleted) continue;
           if (Math.hypot(node.x - hitX, node.y - hitY) <= reach * 0.72 + 28) {
@@ -3416,24 +4921,40 @@ export default function App() {
             } else if (node.kind === 'village') {
               handleVillageAction(node, 'pillage');
             } else if (node.kind === 'fishing_post') {
-              node.depleted = true;
-              s.resources.pez += 3;
-              s.resources.agu += 2;
-              s.resources.oro += 2;
-              sfx.pickup(s.sound);
-              pushPop(node.x, node.y - 20, '+3 Pez · +2 Agu · +2 Oro', '#38bdf8');
-              showToast('Puesto Pesquero: intercambio rápido (+3 Pez · +2 Agua · +2 Oro)');
-              grantXpAndFame(20, 20);
+              roomWorldSyncRef.current.requestInstantNodeClaim(multiplayerClientRef.current, {
+                id: node.id,
+                kind: 'resource_node',
+                nodeKind: 'fishing_post',
+                islandId: isl.id,
+                x: node.x,
+                y: node.y,
+                maxHp: node.maxHp || 10,
+                updatedBy: s.playerProfile.name || 'Capitán',
+                onWin: () => {
+                  node.depleted = true;
+                  s.resources.pez += 3;
+                  s.resources.agu += 2;
+                  s.resources.oro += 2;
+                  sfx.pickup(s.sound);
+                  pushPop(node.x, node.y - 20, '+3 Pez · +2 Agu · +2 Oro', '#38bdf8');
+                  showToast('Puesto Pesquero: intercambio rápido (+3 Pez · +2 Agua · +2 Oro)');
+                  grantXpAndFame(20, 20);
+                  syncUi();
+                },
+              });
             } else if (
               node.kind === 'abandoned_ruin' ||
               node.kind === 'abandoned_lighthouse' ||
               node.kind === 'shipwreck' ||
               node.kind === 'abandoned_bunker'
             ) {
-              node.hp -= dmg + (weapon.mineBonus || 0) * 8;
+              const ruinHitDmg = dmg + (weapon.mineBonus || 0) * 8;
+              const inRoomNode = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+              const nextRuinHp = node.hp - ruinHitDmg;
+              node.hp = inRoomNode ? Math.max(1, nextRuinHp) : nextRuinHp;
               sfx.mine(s.sound);
               pushPop(node.x, node.y - 18, `-${dmg} Explorando`, '#38bdf8');
-              if (node.hp <= 0) {
+              const awardRuinDepleted = () => {
                 node.depleted = true;
                 s.stats.ruinsExplored += 1;
                 if (node.kind === 'abandoned_lighthouse') {
@@ -3442,11 +4963,14 @@ export default function App() {
                   s.resources.tec += 1;
                   showToast('¡Faro Abandonado explorado! +2 Cristal · +3 Oro · +1 Tec');
                 } else if (node.kind === 'shipwreck') {
-                  s.resources.mad += 5;
-                  s.resources.cht += 4;
-                  s.resources.oro += 3;
+                  s.resources.mad += 4;
+                  s.resources.cht += 3;
+                  s.resources.oro += 2;
                   s.resources.tec += 1;
-                  showToast('¡Barco Encallado saqueado! +5 Mad · +4 Cht · +3 Oro · +1 Tec');
+                  if (isl.isMythical && Math.random() < 0.25) {
+                    s.resources.mad_adan = (s.resources.mad_adan || 0) + 1;
+                  }
+                  showToast('¡Barco Encallado saqueado! +4 Mad · +3 Cht · +2 Oro · +1 Tec');
                 } else if (node.kind === 'abandoned_bunker') {
                   s.resources.tec += 3;
                   s.resources.hie += 3;
@@ -3464,15 +4988,32 @@ export default function App() {
                   node.x,
                   node.y
                 );
+                advanceMissionGoal(['explore'], 1, node.x, node.y);
                 grantXpAndFame(45, 50);
                 sfx.chest(s.sound);
-              }
+                syncUi();
+              };
+              roomWorldSyncRef.current.publishNodeDamage(multiplayerClientRef.current, {
+                id: node.id,
+                kind: 'resource_node',
+                nodeKind: node.kind,
+                islandId: isl.id,
+                x: node.x,
+                y: node.y,
+                hp: Math.max(0, nextRuinHp),
+                maxHp: node.maxHp || 100,
+                dmg: ruinHitDmg,
+                updatedBy: s.playerProfile.name || 'Capitán',
+                onDepletedWin: awardRuinDepleted,
+              });
             } else if (node.kind === 'pirate_camp') {
-              node.hp -= dmg;
+              const inRoomNode = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+              const nextCampHp = node.hp - dmg;
+              node.hp = inRoomNode ? Math.max(1, nextCampHp) : nextCampHp;
               sfx.hit(s.sound);
               const rankLabel = node.pirateRank || isl.pirateRank || 'F';
               pushPop(node.x, node.y - 20, `-${dmg} Cuartel ${rankLabel}`, '#fb7185');
-              if (node.hp <= 0) {
+              const awardCampDepleted = () => {
                 node.depleted = true;
                 const rm = getPirateRankInfo(rankLabel);
                 s.resources.oro += rm.oro;
@@ -3484,14 +5025,26 @@ export default function App() {
                   tryAwardRelic(['A', 'S', 'SS', 'SSS'].includes(rankLabel), node.x, node.y);
                 }
                 if (['A', 'S', 'SS', 'SSS'].includes(rankLabel)) {
-                  s.newspaper.articles.unshift({
+                  const hqArticle: NewsArticle = {
                     id: `hq_${Date.now()}`,
                     category: 'PORTADA',
                     headline: `¡${s.playerProfile.name} arrasa Cuartel Pirata Rango ${rankLabel}!`,
                     body: `El bastión pirata en ${isl.name} cayó bajo la ofensiva de ${s.playerProfile.name}, liberando ${rm.oro} Oro y reliquias del Viejo Mundo.`,
                     day: s.dayCount,
-                  });
+                  };
+                  s.newspaper.articles.unshift(hqArticle);
                   s.newspaper.unread = true;
+                  pushRoomNewsArticleIfConnected(hqArticle);
+                }
+                advanceMissionGoal(['clear_camp'], 1, node.x, node.y);
+                const pirateContractRes = advanceAllianceContracts(s, 'pirate_camp', isl.name);
+                if (pirateContractRes.completedContracts.length > 0) {
+                  for (const art of pirateContractRes.articles) {
+                    s.newspaper.articles = [art, ...s.newspaper.articles].slice(0, 8);
+                    s.newspaper.unread = true;
+                    pushRoomNewsArticleIfConnected(art);
+                  }
+                  showToast(`📜 ¡Contrato de alianza completado! +${pirateContractRes.totalOro} Oro · +${pirateContractRes.totalFame} Fama`);
                 }
                 showToast(
                   `🏴‍☠️ ¡Cuartel Pirata Rango ${rankLabel} destruido! +${rm.oro} Oro${
@@ -3499,12 +5052,28 @@ export default function App() {
                   }${rm.cri > 0 ? ` · +${rm.cri} Cri` : ''}${rm.tec > 0 ? ` · +${rm.tec} Tec` : ''}`
                 );
                 sfx.explosion(s.sound);
-              }
+                syncUi();
+              };
+              roomWorldSyncRef.current.publishNodeDamage(multiplayerClientRef.current, {
+                id: node.id,
+                kind: 'camp',
+                nodeKind: 'pirate_camp',
+                islandId: isl.id,
+                x: node.x,
+                y: node.y,
+                hp: Math.max(0, nextCampHp),
+                maxHp: node.maxHp || 150,
+                dmg,
+                updatedBy: s.playerProfile.name || 'Capitán',
+                onDepletedWin: awardCampDepleted,
+              });
             } else if (node.kind === 'marine_checkpoint') {
-              node.hp -= dmg;
+              const inRoomNode = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+              const nextCheckHp = node.hp - dmg;
+              node.hp = inRoomNode ? Math.max(1, nextCheckHp) : nextCheckHp;
               sfx.hit(s.sound);
               pushPop(node.x, node.y - 20, `-${dmg} Puesto Marina`, '#60a5fa');
-              if (node.hp <= 0) {
+              const awardCheckpointDepleted = () => {
                 node.depleted = true;
                 s.resources.oro += 6;
                 s.resources.hie += 4;
@@ -3513,64 +5082,245 @@ export default function App() {
                 const mk = s.kingdoms.find((k) => k.id === 'marina');
                 if (mk) mk.relation = Math.max(-100, mk.relation - 18);
                 logWorldEvent(s, 'marina', `Asaltaste el puesto de control de La Marina en ${isl.name}`);
+                advanceMissionGoal(['clear_camp'], 1, node.x, node.y);
                 grantXpAndFame(75, 95);
                 showToast(`⚓ ¡Puesto de Control de La Marina en ${isl.name} derribado! +6 Oro · +4 Hie · +1 Tit`);
                 sfx.explosion(s.sound);
-              }
-            } else {
-              const toolBonus =
-                node.kind === 'tree'
-                  ? (weapon.harvestBonus || 0) * 10
-                  : (weapon.mineBonus || 0) * 10;
-              node.hp -= dmg + toolBonus;
-              sfx.mine(s.sound);
-              pushPop(node.x, node.y - 14, node.kind === 'tree' ? 'Tala' : 'Minando', '#93c5fd');
-              if (node.hp <= 0) {
+                syncUi();
+              };
+              roomWorldSyncRef.current.publishNodeDamage(multiplayerClientRef.current, {
+                id: node.id,
+                kind: 'resource_node',
+                nodeKind: 'marine_checkpoint',
+                islandId: isl.id,
+                x: node.x,
+                y: node.y,
+                hp: Math.max(0, nextCheckHp),
+                maxHp: node.maxHp || 180,
+                dmg,
+                updatedBy: s.playerProfile.name || 'Capitán',
+                onDepletedWin: awardCheckpointDepleted,
+              });
+            } else if (node.kind === 'marine_hq') {
+              const inRoomNode = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+              const nextHqHp = node.hp - dmg;
+              node.hp = inRoomNode ? Math.max(1, nextHqHp) : nextHqHp;
+              sfx.hit(s.sound);
+              pushPop(node.x, node.y - 22, `-${dmg} Cuartel Marina`, '#93c5fd');
+              const awardMarineHqDepleted = () => {
                 node.depleted = true;
+                s.stats.marineBasesCleared = (s.stats.marineBasesCleared || 0) + 1;
+                s.resources.oro += 16;
+                s.resources.hie += 10;
+                s.resources.tit += 4;
+                s.resources.tec += 3;
+                s.resources.frag_epico += 2;
+                if (Math.random() < 0.35) s.resources.mad_adan = (s.resources.mad_adan || 0) + 1;
+                s.marineThreat = Math.min(100, (s.marineThreat || 0) + 28);
+                const mk = s.kingdoms.find((k) => k.id === 'marina');
+                if (mk) mk.relation = Math.max(-100, mk.relation - 28);
+                const mhqArticle: NewsArticle = {
+                  id: `mhq_${Date.now()}`,
+                  category: 'PORTADA',
+                  headline: `¡${s.playerProfile.name} derrumba un Cuartel General de La Marina!`,
+                  body: `La fortaleza naval en ${isl.name} fue reducida a escombros por ${s.playerProfile.name}. La Marina ha declarado alerta máxima en el sector.`,
+                  day: s.dayCount,
+                };
+                s.newspaper.articles.unshift(mhqArticle);
+                s.newspaper.articles = s.newspaper.articles.slice(0, 6);
+                s.newspaper.unread = true;
+                pushRoomNewsArticleIfConnected(mhqArticle);
+                logWorldEvent(s, 'marina', `Destruiste el Cuartel General de La Marina en ${isl.name}`);
+                tryAwardRelic(true, node.x, node.y);
+                advanceMissionGoal(['clear_camp'], 1, node.x, node.y);
+                const marineContractRes = advanceAllianceContracts(s, 'marine_hq', isl.name);
+                if (marineContractRes.completedContracts.length > 0) {
+                  for (const art of marineContractRes.articles) {
+                    s.newspaper.articles = [art, ...s.newspaper.articles].slice(0, 8);
+                    s.newspaper.unread = true;
+                    pushRoomNewsArticleIfConnected(art);
+                  }
+                  showToast(`📜 ¡Contrato contra Marina completado! +${marineContractRes.totalOro} Oro · +${marineContractRes.totalFame} Fama`);
+                }
+                grantXpAndFame(150, 210);
+                checkTitlesAndAchievements();
+                showToast(`🏛️ ¡CUARTEL GENERAL DE LA MARINA DESTRUIDO! +16 Oro · +10 Hie · +4 Tit · +3 Tec · +2 F.Épico`);
+                sfx.explosion(s.sound);
+                syncUi();
+              };
+              roomWorldSyncRef.current.publishNodeDamage(multiplayerClientRef.current, {
+                id: node.id,
+                kind: 'resource_node',
+                nodeKind: 'marine_hq',
+                islandId: isl.id,
+                x: node.x,
+                y: node.y,
+                hp: Math.max(0, nextHqHp),
+                maxHp: node.maxHp || 300,
+                dmg,
+                updatedBy: s.playerProfile.name || 'Capitán',
+                onDepletedWin: awardMarineHqDepleted,
+              });
+            } else if (node.kind === 'radio_tower' && node.isEnemyAntenna) {
+              const inRoomNode = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+              const nextAntHp = node.hp - dmg;
+              node.hp = inRoomNode ? Math.max(1, nextAntHp) : nextAntHp;
+              sfx.hit(s.sound);
+              pushPop(node.x, node.y - 22, `-${dmg} Antena Enemiga`, '#f43f5e');
+              const awardAntennaDepleted = () => {
+                node.depleted = true;
+                const abortedCountdown = antennaDirectorRef.current.notifyAntennaDestroyed(
+                  isl.id,
+                  isl.name,
+                  node.x,
+                  node.y
+                );
+                s.resources.tec += 2;
+                s.resources.oro += 3;
+                grantXpAndFame(abortedCountdown ? 60 : 40, abortedCountdown ? 65 : 45);
+                explosionsRef.current.push({
+                  x: node.x,
+                  y: node.y,
+                  radius: 52,
+                  life: 0.38,
+                  maxLife: 0.38,
+                  color: 'rgba(244, 63, 94, 0.58)',
+                });
+                for (const en of enemiesRef.current) {
+                  if (!en.provoked && Math.hypot(en.x - node.x, en.y - node.y) <= 1450) {
+                    en.alerted = false;
+                    en.alertTimer = 0;
+                  }
+                }
+                logWorldEvent(s, 'combat', `Destruiste la antena de rastreo enemigo en ${isl.name}`);
+                showToast(
+                  abortedCountdown
+                    ? `📡 ¡Antena destruida antes de 4s en ${isl.name}! Refuerzos cancelados (+2 Tec · +3 Oro)`
+                    : `📡 ¡Antena enemiga en ${isl.name} destruida! Ya no transmitirá tu posición (+2 Tec · +3 Oro)`
+                );
+                sfx.explosion(s.sound);
+                syncUi();
+              };
+              roomWorldSyncRef.current.publishNodeDamage(multiplayerClientRef.current, {
+                id: node.id,
+                kind: 'antenna',
+                islandId: isl.id,
+                x: node.x,
+                y: node.y,
+                hp: Math.max(0, nextAntHp),
+                maxHp: node.maxHp || 120,
+                dmg,
+                updatedBy: s.playerProfile.name || 'Capitán',
+                onDepletedWin: awardAntennaDepleted,
+              });
+            } else {
+              const gatherEval = evaluateGatheringHit(node.kind, weapon);
+              if (!gatherEval.allowed) {
+                const nowMs = performance.now();
+                if (nowMs - lastGatherPopAtRef.current >= GATHER_POP_COOLDOWN_MS) {
+                  lastGatherPopAtRef.current = nowMs;
+                  sfx.hurt(s.sound);
+                  pushPop(node.x, node.y - 16, gatherEval.failurePop || 'Requiere herramienta', '#f59e0b');
+                }
+                if (nowMs - lastGatherWarnAtRef.current >= GATHER_WARN_COOLDOWN_MS) {
+                  lastGatherWarnAtRef.current = nowMs;
+                  showToast(
+                    gatherEval.failureToast || 'Equipa Hacha para talar o Pico para minar.'
+                  );
+                }
+                continue;
+              }
+
+              const isTree = node.kind === 'tree';
+              const gatherDmg = dmg + gatherEval.toolBonus;
+              const inRoomNode = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+              const nextNodeHp = node.hp - gatherDmg;
+              node.hp = inRoomNode ? Math.max(1, nextNodeHp) : nextNodeHp;
+              sfx.mine(s.sound);
+              pushPop(node.x, node.y - 14, isTree ? 'Tala' : 'Minando', '#93c5fd');
+              const awardGatherDepleted = () => {
+                node.depleted = true;
+                const nearShipGather =
+                  pl.onRaft ||
+                  Math.hypot(pl.x - raftRef.current.x, pl.y - raftRef.current.y) <=
+                    getRaftHalfSize(raftRef.current.level) + 125;
+                const gatherOverflow = (
+                  key: ResourceKey,
+                  amt: number,
+                  label: string,
+                  color: string
+                ) => {
+                  const res = collectHarvestedResourceWithOverflow(
+                    s,
+                    key,
+                    amt,
+                    nearShipGather,
+                    isl.id
+                  );
+                  const stored = res.addedActive + res.addedShip + res.addedWarehouse;
+                  if (stored > 0) {
+                    const suffix =
+                      res.addedWarehouse > 0
+                        ? ' (Almacén)'
+                        : res.addedShip > 0
+                          ? ' (Bodega)'
+                          : '';
+                    pushPop(node.x, node.y - 22, `+${stored} ${label}${suffix}`, color);
+                  }
+                  if (res.overflowBlocked > 0) {
+                    pushPop(node.x, node.y - 36, '📦 Mochila/Bodega llena', '#fb7185');
+                  }
+                };
                 if (node.kind === 'tree') {
-                  const amt = 2 + (weapon.harvestBonus || 0) + extraGather;
-                  s.resources.mad += amt;
-                  pushPop(node.x, node.y - 22, `+${amt} Mad`, '#e09f3e');
+                  gatherOverflow('mad', 2 + (weapon.harvestBonus || 0) + extraGather, 'Mad', '#e09f3e');
                 } else if (node.kind === 'rock') {
-                  const amt = 2 + (weapon.mineBonus || 0) + extraGather;
-                  s.resources.cht += amt;
-                  pushPop(node.x, node.y - 22, `+${amt} Cht`, '#90e0ef');
+                  gatherOverflow('cht', 2 + (weapon.mineBonus || 0) + extraGather, 'Cht', '#90e0ef');
                 } else if (node.kind === 'coal') {
-                  const amt = 2 + (weapon.mineBonus || 0) + extraGather;
-                  s.resources.car += amt;
-                  pushPop(node.x, node.y - 22, `+${amt} Car`, '#a8a29e');
+                  gatherOverflow('car', 2 + (weapon.mineBonus || 0) + extraGather, 'Car', '#a8a29e');
                 } else if (node.kind === 'iron') {
-                  const amt = 2 + (weapon.mineBonus || 0) + extraGather;
-                  s.resources.hie += amt;
-                  pushPop(node.x, node.y - 22, `+${amt} Hie`, '#e2e8f0');
+                  gatherOverflow('hie', 2 + (weapon.mineBonus || 0) + extraGather, 'Hie', '#e2e8f0');
                 } else if (node.kind === 'gold_vein') {
-                  const amt = 2 + (weapon.mineBonus ? 1 : 0);
-                  s.resources.oro += amt;
-                  pushPop(node.x, node.y - 22, `+${amt} Oro`, '#fbbf24');
+                  gatherOverflow('oro', 2 + (weapon.mineBonus ? 1 : 0), 'Oro', '#fbbf24');
                 } else if (node.kind === 'tech_wreck') {
                   const tecAmt = 1 + (weapon.mineBonus ? 1 : 0);
-                  s.resources.tec += tecAmt;
-                  s.resources.cht += 2;
-                  pushPop(node.x, node.y - 22, `+${tecAmt} Tec · +2 Cht`, '#22d3ee');
+                  gatherOverflow('tec', tecAmt, 'Tec', '#22d3ee');
+                  gatherOverflow('cht', 2, 'Cht', '#90e0ef');
                 } else if (node.kind === 'titanium') {
-                  const amt = 1 + (weapon.mineBonus ? 1 : 0) + extraGather;
-                  s.resources.tit += amt;
-                  pushPop(node.x, node.y - 22, `+${amt} Tit`, '#60a5fa');
+                  gatherOverflow('tit', 1 + (weapon.mineBonus ? 1 : 0) + extraGather, 'Tit', '#60a5fa');
                 } else if (node.kind === 'crystal') {
-                  const amt = 1 + (weapon.mineBonus ? 1 : 0);
-                  s.resources.cri += amt;
-                  pushPop(node.x, node.y - 22, `+${amt} Cri`, '#c084fc');
+                  gatherOverflow('cri', 1 + (weapon.mineBonus ? 1 : 0), 'Cri', '#c084fc');
                 }
+                advanceMissionGoal(['collect'], 1, node.x, node.y);
                 grantXpAndFame(15, 14);
-              }
+                syncUi();
+              };
+              roomWorldSyncRef.current.publishNodeDamage(multiplayerClientRef.current, {
+                id: node.id,
+                kind: 'resource_node',
+                nodeKind: node.kind as 'tree' | 'rock' | 'coal' | 'iron' | 'gold_vein' | 'tech_wreck' | 'titanium' | 'crystal',
+                islandId: isl.id,
+                x: node.x,
+                y: node.y,
+                hp: Math.max(0, nextNodeHp),
+                maxHp: node.maxHp || 30,
+                dmg: gatherDmg,
+                updatedBy: s.playerProfile.name || 'Capitán',
+                onDepletedWin: awardGatherDepleted,
+              });
             }
           }
         }
       }
 
+      if (multiplayerClientRef.current?.isConnectedToRoom()) {
+        multiplayerClientRef.current.sendPlayerState(buildRoomPlayerSnapshot(), true);
+      }
       syncUi();
     },
     [
+      advanceMissionGoal,
+      buildRoomPlayerSnapshot,
+      checkTitlesAndAchievements,
       discoverMysteryNode,
       grantXpAndFame,
       handleAnimalDefeated,
@@ -3579,13 +5329,14 @@ export default function App() {
       openChestNode,
       pushPop,
       showToast,
+      syncRoomEnemyDamage,
       syncUi,
       tryAwardRelic,
     ]
   );
 
   const doDash = useCallback(() => {
-    if (modeRef.current !== 'PLAYING' || uiPausedRef.current) return;
+    if (modeRef.current !== 'PLAYING' || uiOverlayOpenRef.current) return;
     const s = stateRef.current;
     const pl = playerRef.current;
     const perf = computeVitalPerformanceModifiers(s);
@@ -3598,11 +5349,14 @@ export default function App() {
     pl.y += Math.sin(pl.angle) * (78 * Math.min(1.2, Math.max(0.65, perf.speedMult)));
     sfx.dash(s.sound);
     pushPop(pl.x, pl.y - 18, 'Esquive', '#72efdd');
+    if (multiplayerClientRef.current?.isConnectedToRoom()) {
+      multiplayerClientRef.current.sendPlayerState(buildRoomPlayerSnapshot(), true);
+    }
     syncUi();
-  }, [pushPop, syncUi]);
+  }, [buildRoomPlayerSnapshot, pushPop, syncUi]);
 
   const doEat = useCallback(() => {
-    if (modeRef.current !== 'PLAYING' || uiPausedRef.current) return;
+    if (modeRef.current !== 'PLAYING' || uiOverlayOpenRef.current) return;
     const s = stateRef.current;
     if (
       s.resources.gui <= 0 ||
@@ -3610,7 +5364,9 @@ export default function App() {
     )
       return;
     s.resources.gui -= 1;
-    const mult = (hasDestiny(s, 'alquimia_t3') ? 1.35 : 1) + getRelicTotals(s).healBonus;
+    const mult =
+      (hasDestiny(s, 'alquimia_t3') ? 1 + DESTINY_MODIFIERS.alquimia_t3_heal : 1) +
+      getRelicTotals(s).healBonus;
     const heal = Math.round(40 * mult);
     s.hp = Math.min(s.maxHp, s.hp + heal);
     applyEatStewToVitals(s);
@@ -3636,7 +5392,7 @@ export default function App() {
   }, [pushPop, syncUi]);
 
   const handleDrinkWater = useCallback(() => {
-    if (modeRef.current !== 'PLAYING' || uiPausedRef.current) return;
+    if (modeRef.current !== 'PLAYING' || uiOverlayOpenRef.current) return;
     const s = stateRef.current;
     const res = applyDrinkWater(s);
     if (!res.ok) {
@@ -3748,10 +5504,15 @@ export default function App() {
 
   const handleCaptureAnimal = useCallback(
     (animal: AnimalEntity) => {
+      setCapturePulse(true);
+      window.setTimeout(() => setCapturePulse(false), 260);
       if (!animal.capturable) {
         showToast(`${animal.name} es un animal salvaje indomable (no capturable)`);
         return;
       }
+      const idx = animalsRef.current.findIndex((a) => a.id === animal.id);
+      if (idx < 0) return;
+
       const s = stateRef.current;
       const pl = playerRef.current;
       const onIsl = islandsRef.current.find((x) => pointInIsland(pl.x, pl.y, x));
@@ -3777,37 +5538,23 @@ export default function App() {
         showToast('Necesitas 1 Agua o 1 Cultivo para domar y capturar');
         return;
       }
-      if (s.resources.veg >= 1) s.resources.veg -= 1;
-      else s.resources.agu -= 1;
 
-      const idx = animalsRef.current.findIndex((a) => a.id === animal.id);
-      if (idx >= 0) animalsRef.current.splice(idx, 1);
+      if (animal.syncId && multiplayerClientRef.current?.isConnectedToRoom()) {
+        if (pendingAnimalCaptureIdsRef.current.has(animal.syncId)) return;
+        pendingAnimalCaptureIdsRef.current.add(animal.syncId);
+        const myId = multiplayerClientRef.current.getLocalPlayerId() || s.playerProfile.id;
+        multiplayerClientRef.current.sendRoomAnimalCapture(
+          animal.syncId,
+          buildAnimalSyncSnapshot(animal, myId)
+        );
+        return;
+      }
 
-      const info = ANIMAL_RANCH_INFO[animal.kind];
-      const putOnRaft = canPutRaft;
-
-      s.captiveAnimals.push({
-        id: `cap_${eid++}`,
-        kind: animal.kind,
-        name: animal.name,
-        location: putOnRaft ? 'raft' : 'island',
-        islandId: putOnRaft ? null : targetIslandId,
-        level: 1,
-        prodTimer: 0,
-        prodInterval: info.interval,
-      });
-
-      setNearbyAnimal(null);
-      sfx.chest(s.sound);
-      grantXpAndFame(25, 22);
-      showToast(
-        `¡Capturaste a ${animal.name}! Guardado en el corral ${putOnRaft ? 'del navío' : 'de la isla'}`
-      );
-      pushPop(animal.x, animal.y - 18, '¡Capturado!', '#4ade80');
-      saveState(s);
-      syncUi();
+      if (finalizeCapturedAnimal(animal)) {
+        animalsRef.current.splice(idx, 1);
+      }
     },
-    [grantXpAndFame, pushPop, showToast, syncUi]
+    [finalizeCapturedAnimal, showToast]
   );
 
   const handleFeedCaptiveAnimal = useCallback(
@@ -3872,7 +5619,7 @@ export default function App() {
   );
 
   const doUseStealth = useCallback(() => {
-    if (modeRef.current !== 'PLAYING' || uiPausedRef.current) return;
+    if (modeRef.current !== 'PLAYING' || uiOverlayOpenRef.current) return;
     const s = stateRef.current;
     if (s.consumables.repelente <= 0) return;
     s.consumables.repelente -= 1;
@@ -3885,7 +5632,7 @@ export default function App() {
   }, [pushPop, showToast, syncUi]);
 
   const doSleep = useCallback(() => {
-    if (modeRef.current !== 'PLAYING' || uiPausedRef.current) return;
+    if (modeRef.current !== 'PLAYING' || uiOverlayOpenRef.current) return;
     const s = stateRef.current;
     if (warRef.current.active) {
       showToast('No puedes dormir durante una Guerra');
@@ -3911,6 +5658,16 @@ export default function App() {
     shiftWorldNpcMoods(s, 'sleep');
 
     applyDailyStructureIncome(s);
+    const sleepFactionSim = simulateBackgroundWorldFactions(s, weatherRef.current);
+    if (sleepFactionSim.eventMessage) {
+      logWorldEvent(s, 'explore', sleepFactionSim.eventMessage);
+    }
+    const dirStepSleep = stepNonOmniscientFactionDirector(s);
+    if (dirStepSleep.headlineArticle) {
+      s.newspaper.articles = [dirStepSleep.headlineArticle, ...s.newspaper.articles].slice(0, 8);
+      s.newspaper.unread = true;
+      pushRoomNewsArticleIfConnected(dirStepSleep.headlineArticle);
+    }
     for (const child of s.family.children) {
       const age = s.dayCount - child.bornDay;
       if (age >= 4) child.stage = 'oficial';
@@ -3920,17 +5677,23 @@ export default function App() {
     enemiesRef.current = enemiesRef.current.filter((e) => e.isBoss || e.isLeviathan);
     timersRef.current.enemy = 12;
     warRef.current.cooldown = Math.max(40, warRef.current.cooldown);
+    const opSleepRes = evaluateOnePieceEndgame(s, leaderboardRef.current);
+    if (opSleepRes.headlineArticle) {
+      s.newspaper.articles = [opSleepRes.headlineArticle, ...s.newspaper.articles].slice(0, 8);
+      s.newspaper.unread = true;
+      pushRoomNewsArticleIfConnected(opSleepRes.headlineArticle);
+    }
     publishDailyNewspaper(s.dayCount);
     saveCheckpoint();
     sfx.chest(s.sound);
-    showToast(`Amanecer del Día ${s.dayCount} · Punto de control guardado`);
+    showToast(opSleepRes.toastText || `Amanecer del Día ${s.dayCount} · Punto de control guardado`);
     saveState(s);
     syncUi();
     syncLeaderboard(false);
-  }, [publishDailyNewspaper, saveCheckpoint, showToast, syncLeaderboard, syncUi]);
+  }, [publishDailyNewspaper, pushRoomNewsArticleIfConnected, saveCheckpoint, showToast, syncLeaderboard, syncUi]);
 
   const togglePiloting = useCallback(() => {
-    if (modeRef.current !== 'PLAYING' || uiPausedRef.current) return;
+    if (modeRef.current !== 'PLAYING' || uiOverlayOpenRef.current) return;
     const pl = playerRef.current;
     const raft = raftRef.current;
     const s = stateRef.current;
@@ -3939,6 +5702,9 @@ export default function App() {
     if (pl.piloting) {
       pl.piloting = false;
       showToast('Soltaste el timón');
+      if (multiplayerClientRef.current?.isConnectedToRoom()) {
+        multiplayerClientRef.current.sendPlayerState(buildRoomPlayerSnapshot(), true);
+      }
       return;
     }
 
@@ -3952,10 +5718,13 @@ export default function App() {
       pl.x = raft.x + Math.cos(raft.angle) * (halfRaft - 20);
       pl.y = raft.y + Math.sin(raft.angle) * (halfRaft - 20);
       showToast(`Pilotando ${getShipClassName(raft.level)} · Usa el joystick`);
+      if (multiplayerClientRef.current?.isConnectedToRoom()) {
+        multiplayerClientRef.current.sendPlayerState(buildRoomPlayerSnapshot(), true);
+      }
     } else {
       showToast('Acércate al navío para tomar el timón');
     }
-  }, [showToast]);
+  }, [buildRoomPlayerSnapshot, showToast]);
 
   const handleRepairRaft = useCallback(() => {
     const s = stateRef.current;
@@ -4004,11 +5773,19 @@ export default function App() {
       const def = WEAPON_MAP[weaponId];
       const s = stateRef.current;
       if (!def?.craftCost || s.ownedWeapons.includes(weaponId)) return;
-      const tierCheck = getWeaponUnlockStatus(weaponId, s.ownedWeapons);
-      if (!tierCheck.unlocked) {
-        showToast(`🔒 Bloqueada: debes forjar primero ${tierCheck.prereqName || 'el nivel anterior'}`);
+      const gateCheck = getWeaponGateStatus(
+        s,
+        weaponId,
+        null,
+        worldNpcsRef.current,
+        playerRef.current.x,
+        playerRef.current.y
+      );
+      if (!gateCheck.allowed) {
+        showToast(`🔒 ${gateCheck.reason || 'Arma bloqueada por progresión'}`);
         return;
       }
+      const tierCheck = getWeaponUnlockStatus(weaponId, s.ownedWeapons);
       if (!canAfford(s.resources, def.craftCost)) return;
 
       spendResources(s.resources, def.craftCost);
@@ -4110,6 +5887,7 @@ export default function App() {
         nuclear_lab: { hie: 16, tit: 8, tec: 6, cri: 3 },
         nuclear_reactor: { hie: 20, tit: 12, tec: 8, cri: 5, nuc_frag: 3 },
         settlement: { mad: 14, cht: 8, veg: 3 },
+        campfire: { mad: 4 },
       };
 
       const costs = aoeDef?.cost || extraCosts[kind] || { mad: 10, cht: 6 };
@@ -4122,7 +5900,9 @@ export default function App() {
       const wallMult = s.aoeUpgrades?.includes('ingenieria_muralla') ? 1.45 : 1;
       const baseHp =
         aoeDef?.maxHp ||
-        (kind === 'nuclear_bunker'
+        (kind === 'campfire'
+          ? 140
+          : kind === 'nuclear_bunker'
           ? 650
           : kind === 'hq'
             ? 520
@@ -4142,7 +5922,7 @@ export default function App() {
       const buildY = dI > maxLandR ? isl.y + (dyI / dI) * maxLandR : pl.y;
 
       const stId = `st_${eid++}`;
-      s.islandStructures.push({
+      const newStructure = {
         id: stId,
         islandId: isl.id,
         kind,
@@ -4153,7 +5933,16 @@ export default function App() {
         hp: finalHp,
         maxHp: finalHp,
         customName: kind === 'forge_gate' ? '⚒ PORTÓN FORJA DEL ALBA' : undefined,
-      });
+      };
+      s.islandStructures.push(newStructure);
+      if (inMultiplayerRoomRef.current) {
+        roomTeamAgentRef.current.publishStructureDelta(
+          multiplayerClientRef.current,
+          newStructure,
+          s.playerProfile.name || 'Capitán',
+          s.clan.founded ? s.clan.roomClanId || undefined : undefined
+        );
+      }
 
       if (kind === 'hq') {
         s.hqIslandId = isl.id;
@@ -4202,7 +5991,9 @@ export default function App() {
 
       sfx.build(s.sound);
       showToast(
-        kind === 'forge_gate'
+        kind === 'campfire'
+          ? `🔥 ¡Fogata de Campamento encendida en ${isl.name}! Tus tripulantes compartirán historias aquí`
+          : kind === 'forge_gate'
           ? `⚒ ¡Portón Forja del Alba construido en ${isl.name} con Forjador residente!`
           : aoeDef
             ? `🏛️ ¡${aoeDef.name} construido en ${isl.name}! (${finalHp} HP)`
@@ -4226,11 +6017,12 @@ export default function App() {
                               ? 'Torreta instalada en isla'
                               : 'Extractor instalado en isla'
       );
+      advanceMissionGoal(['build'], 1, buildX, buildY);
       checkTitlesAndAchievements();
       saveState(s);
       syncUi();
     },
-    [checkTitlesAndAchievements, saveCheckpoint, showToast, syncUi]
+    [advanceMissionGoal, checkTitlesAndAchievements, saveCheckpoint, showToast, syncUi]
   );
 
   const handleUpgradeAge = useCallback(() => {
@@ -4250,12 +6042,13 @@ export default function App() {
         st.hp = Math.min(st.maxHp, (st.hp || st.maxHp) + 60);
       }
     }
+    advanceMissionGoal(['age'], 1, playerRef.current.x, playerRef.current.y);
     grantXpAndFame(120, 150);
     sfx.levelUp(s.sound);
     showToast(`🏛️ ¡Has avanzado a ${def.name}! Nuevos edificios y tecnologías desbloqueados`);
     saveState(s);
     syncUi();
-  }, [grantXpAndFame, showToast, syncUi]);
+  }, [advanceMissionGoal, grantXpAndFame, showToast, syncUi]);
 
   const handleTrainIslandUnit = useCallback(
     (kind: 'villager' | 'farmer' | 'guard' | 'patrol_ship') => {
@@ -4383,7 +6176,7 @@ export default function App() {
 
   const handleUnlockNuclearShield = useCallback(() => {
     const s = stateRef.current;
-    const cost = { hie: 18, tit: 10, tec: 8, nuc_frag: 4 };
+    const cost = NUCLEAR_SHIELD_COST;
     if (s.warshipNuclearShield || s.raft.level < 7 || !canAfford(s.resources, cost)) return;
     spendResources(s.resources, cost);
     s.warshipNuclearShield = true;
@@ -4483,9 +6276,16 @@ export default function App() {
       const s = stateRef.current;
       const def = WEAPON_MAP[weaponId];
       if (!def?.craftCost || s.ownedWeapons.includes(weaponId)) return;
-      const tierCheck = getWeaponUnlockStatus(weaponId, s.ownedWeapons);
-      if (!tierCheck.unlocked) {
-        showToast(`🔒 Bloqueada: debes forjar primero ${tierCheck.prereqName || 'el arma anterior'}`);
+      const gateCheck = getWeaponGateStatus(
+        s,
+        weaponId,
+        activeMerchantNpc?.role || null,
+        worldNpcsRef.current,
+        playerRef.current.x,
+        playerRef.current.y
+      );
+      if (!gateCheck.allowed) {
+        showToast(`🔒 ${gateCheck.reason || 'Arma bloqueada por progresión'}`);
         return;
       }
       if (!canAfford(s.resources, def.craftCost)) return;
@@ -4513,37 +6313,39 @@ export default function App() {
     (action: WorldNpcTradeAction) => {
       const s = stateRef.current;
       const r = s.resources;
-      if (action === 'buy_mad' && r.oro >= 2) { r.oro -= 2; r.mad += 6; }
-      else if (action === 'buy_cht' && r.oro >= 2) { r.oro -= 2; r.cht += 5; }
-      else if (action === 'buy_agu' && r.oro >= 2) { r.oro -= 2; r.agu += 5; }
-      else if (action === 'buy_pez' && r.oro >= 2) { r.oro -= 2; r.pez += 4; }
-      else if (action === 'buy_gui' && r.oro >= 3) { r.oro -= 3; r.gui += 2; }
-      else if (action === 'buy_hie' && r.oro >= 4) { r.oro -= 4; r.hie += 4; }
-      else if (action === 'buy_tit' && r.oro >= 6) { r.oro -= 6; r.tit += 2; }
-      else if (action === 'buy_cri' && r.oro >= 7) { r.oro -= 7; r.cri += 2; }
-      else if (action === 'buy_tec' && r.oro >= 6) { r.oro -= 6; r.tec += 2; }
-      else if (action === 'buy_repelente' && r.oro >= 4) { r.oro -= 4; s.consumables.repelente += 1; }
-      else if (action === 'buy_hamaca' && r.oro >= 4) { r.oro -= 4; s.consumables.hamaca += 1; }
-      else if (action === 'buy_alc' && r.oro >= 3) { r.oro -= 3; r.alc += 2; }
+      const g = (baseOro: number) => getAdjustedTradeGoldCost(baseOro, s);
+      if (action === 'buy_mad' && r.oro >= g(2)) { r.oro -= g(2); r.mad += 6; }
+      else if (action === 'buy_cht' && r.oro >= g(2)) { r.oro -= g(2); r.cht += 5; }
+      else if (action === 'buy_agu' && r.oro >= g(2)) { r.oro -= g(2); r.agu += 5; }
+      else if (action === 'buy_pez' && r.oro >= g(2)) { r.oro -= g(2); r.pez += 4; }
+      else if (action === 'buy_gui' && r.oro >= g(3)) { r.oro -= g(3); r.gui += 2; }
+      else if (action === 'buy_hie' && r.oro >= g(4)) { r.oro -= g(4); r.hie += 4; }
+      else if (action === 'buy_tit' && r.oro >= g(15)) { r.oro -= g(15); r.tit += 2; }
+      else if (action === 'buy_cri' && r.oro >= g(20)) { r.oro -= g(20); r.cri += 1; }
+      else if (action === 'buy_tec' && r.oro >= g(16)) { r.oro -= g(16); r.tec += 1; }
+      else if (action === 'buy_mad_adan' && r.oro >= g(95)) { r.oro -= g(95); r.mad_adan = (r.mad_adan || 0) + 1; }
+      else if (action === 'buy_repelente' && r.oro >= g(4)) { r.oro -= g(4); s.consumables.repelente += 1; }
+      else if (action === 'buy_hamaca' && r.oro >= g(4)) { r.oro -= g(4); s.consumables.hamaca += 1; }
+      else if (action === 'buy_alc' && r.oro >= g(3)) { r.oro -= g(3); r.alc += 2; }
       else if (action === 'sell_mad' && r.mad >= 6) { r.mad -= 6; r.oro += 3; }
       else if (action === 'sell_pez' && r.pez >= 4) { r.pez -= 4; r.oro += 3; }
       else if (action === 'sell_cht' && r.cht >= 6) { r.cht -= 6; r.oro += 3; }
       else if (action === 'sell_car' && r.car >= 5) { r.car -= 5; r.oro += 4; }
-      else if (action === 'repair_hull_npc' && r.oro >= 4) {
-        r.oro -= 4;
+      else if (action === 'repair_hull_npc' && r.oro >= g(4)) {
+        r.oro -= g(4);
         s.raft.hp = s.raft.maxHp;
         s.raft.damagedMode = false;
         raftRef.current.hp = s.raft.hp;
         raftRef.current.damagedMode = false;
-      } else if (action === 'cure_ailments_npc' && r.oro >= 5) {
-        r.oro -= 5;
+      } else if (action === 'cure_ailments_npc' && r.oro >= g(5)) {
+        r.oro -= g(5);
         s.hp = s.maxHp;
         s.radiationExposure = 0;
         s.hangoverTimer = 0;
         s.vitals.mentalHealth = Math.min(100, s.vitals.mentalHealth + 35);
-      } else if ((action === 'map_forjador' || action === 'map_armero') && r.oro >= (action === 'map_forjador' ? 5 : 4)) {
+      } else if ((action === 'map_forjador' || action === 'map_armero') && r.oro >= g(action === 'map_forjador' ? 5 : 4)) {
         const role = action === 'map_forjador' ? 'forjador' : 'armero';
-        r.oro -= action === 'map_forjador' ? 5 : 4;
+        r.oro -= g(action === 'map_forjador' ? 5 : 4);
         const found = worldNpcsRef.current.find((n) => n.role === role);
         if (found) {
           if (!s.discoveredWorldNpcs.some((d) => d.id === found.id)) {
@@ -4560,55 +6362,165 @@ export default function App() {
         } else {
           showToast('🗺️ Navega a las islas del cuadrante Noreste para hallar un Portón Forja del Alba');
         }
-      } else if (action === 'map_leviathan' && r.oro >= 6) {
-        r.oro -= 6;
+      } else if (action === 'map_leviathan' && r.oro >= g(6)) {
+        r.oro -= g(6);
         const lev = enemiesRef.current.find((e) => e.isLeviathan);
         showToast(
           lev
-            ? `🐋 Leviatán detectado en (${Math.round(lev.x)}, ${Math.round(lev.y)})`
-            : '🐋 Aguas Calmas: los Leviatanes Ancianos rondan más allá de 2700m'
+            ? `🐋 Rey del Mar detectado en (${Math.round(lev.x)}, ${Math.round(lev.y)})`
+            : '🐋 Aguas Calmas: los Reyes del Mar Ancianos rondan más allá de 2700m'
         );
-      } else if (action === 'map_bounty' && r.oro >= 4) {
-        r.oro -= 4;
+      } else if (action === 'map_bounty' && r.oro >= g(4)) {
+        r.oro -= g(4);
         const pb = s.pirateBounties.find((b) => !b.claimed);
         showToast(pb ? `☠️ Cartel marcado: ${pb.name} (Recompensa ${pb.rewardOro} Oro)` : 'Todos los carteles cobrados');
-      } else if (action === 'transmute_epic_to_leg' && r.frag_epico >= 3 && r.oro >= 6) {
+      } else if (action === 'transmute_epic_to_leg' && r.frag_epico >= 3 && r.oro >= g(6)) {
         r.frag_epico -= 3;
-        r.oro -= 6;
+        r.oro -= g(6);
         r.frag_legendario += 1;
-      } else if (action === 'transmute_leg_to_div' && r.frag_legendario >= 3 && r.cri >= 2 && r.oro >= 10) {
+      } else if (action === 'transmute_leg_to_div' && r.frag_legendario >= 3 && r.oro >= g(12)) {
         r.frag_legendario -= 3;
-        r.cri -= 2;
-        r.oro -= 10;
+        r.oro -= g(12);
         r.frag_divino += 1;
+      } else if (action === 'hacker_antennas' && r.oro >= g(3)) {
+        r.oro -= g(3);
+        const plPos = playerRef.current;
+        const antennas: Array<{ x: number; y: number; islandName: string; d: number }> = [];
+        for (const isl of islandsRef.current) {
+          for (const node of isl.nodes) {
+            if (node.kind === 'radio_tower' && node.isEnemyAntenna && !node.depleted) {
+              antennas.push({
+                x: node.x,
+                y: node.y,
+                islandName: isl.name,
+                d: Math.hypot(node.x - plPos.x, node.y - plPos.y),
+              });
+            }
+          }
+        }
+        antennas.sort((a, b) => a.d - b.d);
+        const nearest = antennas[0];
+        if (nearest) {
+          s.customWaypoint = { x: nearest.x, y: nearest.y, label: `📡 Antena (${nearest.islandName})` };
+          showToast(`📡 Antena enemiga triangulada en ${nearest.islandName} (${Math.round(nearest.d)}m) — marcada en brújula`);
+        } else {
+          showToast('📡 No detecto antenas enemigas activas en los sectores explorados.');
+        }
+      } else if (action === 'hacker_pirate_camp' && r.oro >= g(4)) {
+        r.oro -= g(4);
+        const plPos = playerRef.current;
+        const camps: Array<{ x: number; y: number; islandName: string; rank: string; d: number }> = [];
+        for (const isl of islandsRef.current) {
+          for (const node of isl.nodes) {
+            if (node.kind === 'pirate_camp' && !node.depleted) {
+              camps.push({
+                x: node.x,
+                y: node.y,
+                islandName: isl.name,
+                rank: node.pirateRank || isl.pirateRank || 'D',
+                d: Math.hypot(node.x - plPos.x, node.y - plPos.y),
+              });
+            }
+          }
+        }
+        camps.sort((a, b) => a.d - b.d);
+        const nearest = camps[0];
+        if (nearest) {
+          s.customWaypoint = { x: nearest.x, y: nearest.y, label: `🏴‍☠️ Campamento ${nearest.rank}` };
+          showToast(`🏴‍☠️ Campamento Pirata (${nearest.rank}) en ${nearest.islandName} (${Math.round(nearest.d)}m) marcado`);
+        } else {
+          showToast('🏴‍☠️ Sin campamentos pirata activos en el radar local.');
+        }
+      } else if (action === 'hacker_bounty' && r.oro >= g(4)) {
+        r.oro -= g(4);
+        const activeBoss = enemiesRef.current.find((en) => en.bountyId);
+        const pb = s.pirateBounties.find((b) => !b.claimed);
+        if (activeBoss) {
+          s.customWaypoint = { x: activeBoss.x, y: activeBoss.y, label: `☠️ ${activeBoss.name}` };
+          showToast(`☠️ Señal fijada sobre ${activeBoss.name} — marcado en brújula`);
+        } else if (pb) {
+          if (typeof pb.targetX === 'number' && typeof pb.targetY === 'number') {
+            s.customWaypoint = { x: pb.targetX, y: pb.targetY, label: `☠️ ${pb.name}` };
+          }
+          showToast(`☠️ Cartel rastreado: ${pb.name} (Recompensa ${pb.rewardOro} Oro)`);
+        } else {
+          showToast('☠️ Todos los objetivos buscados ya fueron neutralizados.');
+        }
+      } else if (action === 'hacker_leviathan' && r.oro >= g(5)) {
+        r.oro -= g(5);
+        const plPos = playerRef.current;
+        const bigTarget = [...enemiesRef.current]
+          .filter((en) => en.isLeviathan || en.isBoss)
+          .sort((a, b) => Math.hypot(a.x - plPos.x, a.y - plPos.y) - Math.hypot(b.x - plPos.x, b.y - plPos.y))[0];
+        if (bigTarget) {
+          s.customWaypoint = { x: bigTarget.x, y: bigTarget.y, label: `🐋 ${bigTarget.name}` };
+          showToast(`🐋 ${bigTarget.name} localizado (${Math.round(Math.hypot(bigTarget.x - plPos.x, bigTarget.y - plPos.y))}m)`);
+        } else {
+          showToast('🐋 Aguas calmas aquí; los Reyes del Mar emergen más allá de 2400m del centro.');
+        }
+      } else if (action === 'hacker_safe_island' && r.oro >= g(2)) {
+        r.oro -= g(2);
+        const plPos = playerRef.current;
+        const safeIsl = [...islandsRef.current]
+          .filter((isl) => getIslandFactionControl(isl) === 'neutral_safe')
+          .sort((a, b) => Math.hypot(a.x - plPos.x, a.y - plPos.y) - Math.hypot(b.x - plPos.x, b.y - plPos.y))[0];
+        if (safeIsl) {
+          s.customWaypoint = { x: safeIsl.x, y: safeIsl.y, label: `🕊 ${safeIsl.name}` };
+          showToast(`🕊 Isla Segura "${safeIsl.name}" marcada en tu brújula (${Math.round(Math.hypot(safeIsl.x - plPos.x, safeIsl.y - plPos.y))}m)`);
+        } else {
+          showToast('🕊 El archipiélago cercano no registra puertos neutrales; sigue explorando.');
+        }
       } else {
         return;
       }
       sfx.pickup(s.sound);
-      showToast('Operación completada');
+      if (!action.startsWith('hacker_') && !action.startsWith('map_')) {
+        showToast('Operación completada');
+      }
       saveState(s);
       syncUi();
     },
     [showToast, syncUi]
   );
 
+  const applyCanvasQualityDpr = useCallback(() => {
+    const stage = stageRef.current;
+    const canvas = canvasRef.current;
+    if (!stage || !canvas) return;
+    const rect = stage.getBoundingClientRect();
+    const w = Math.max(320, Math.floor(rect.width));
+    const h = Math.max(240, Math.floor(rect.height));
+    const q = stateRef.current.settings?.graphicsQuality || 'medio';
+    const maxDpr = q === 'bajo' ? 1 : q === 'medio' ? 1.25 : 2;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    const ctx = canvas.getContext('2d');
+    if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    sizeRef.current = { width: w, height: h };
+  }, []);
+
   const handleChangeSettings = useCallback(
     (next: Partial<GameSettings>) => {
       const s = stateRef.current;
       s.settings = { ...DEFAULT_GAME_SETTINGS, ...(s.settings || {}), ...next };
       saveState(s);
+      if (next.graphicsQuality) {
+        applyCanvasQualityDpr();
+      }
       syncUi();
     },
-    [syncUi]
+    [applyCanvasQualityDpr, syncUi]
   );
 
   const handleResetSettings = useCallback(() => {
     const s = stateRef.current;
     s.settings = { ...DEFAULT_GAME_SETTINGS };
     saveState(s);
+    applyCanvasQualityDpr();
     syncUi();
     showToast('Configuración restaurada por defecto');
-  }, [showToast, syncUi]);
+  }, [applyCanvasQualityDpr, showToast, syncUi]);
 
   const handleChangeLanguage = useCallback(
     (lang: 'es' | 'en') => {
@@ -4654,7 +6566,7 @@ export default function App() {
         return;
       }
       spendResources(s.resources, cost);
-      const cleanName = name.trim().slice(0, 24) || 'Puerto Ceniza';
+      const cleanName = name.trim().slice(0, 24) || 'Puerto Horizonte';
       s.islandStructures.push({
         id: `st_${eid++}`,
         islandId: isl.id,
@@ -4703,20 +6615,22 @@ export default function App() {
       } else {
         grantXpAndFame(160, 220);
         sfx.levelUp(s.sound);
-        showToast(`🏛️ ¡Imperio "${sName}" proclamado! (+6 Oro/+3 Hie/+1 Tit diarios y escudo anti-Leviatán)`);
-        s.newspaper.articles.unshift({
+        showToast(`🏛️ ¡Imperio "${sName}" proclamado! (+6 Oro/+3 Hie/+1 Tit diarios y escudo anti-Rey del Mar)`);
+        const empArticle: NewsArticle = {
           id: `emp_${Date.now()}`,
           category: 'PORTADA',
-          headline: `¡Nace el Imperio de ${sName} en las Cenizas Saladas!`,
+          headline: `¡Nace el Imperio de ${sName} en One Pice!`,
           body: `${s.playerProfile.name} alzó las murallas imperiales de ${sName}, consolidando un bastión soberano capaz de frenar a piratas y proteger su isla.`,
           day: s.dayCount,
-        });
+        };
+        s.newspaper.articles.unshift(empArticle);
         s.newspaper.unread = true;
+        pushRoomNewsArticleIfConnected(empArticle);
       }
       saveState(s);
       syncUi();
     },
-    [grantXpAndFame, showToast, syncUi]
+    [grantXpAndFame, pushRoomNewsArticleIfConnected, showToast, syncUi]
   );
 
   const handleDesignateHqIsland = useCallback(
@@ -4775,6 +6689,16 @@ export default function App() {
           ? `¡Isla Cuartel establecida en ${isl.name}!`
           : `¡Cuartel General fundado en ${isl.name}!`
       );
+      if (inMultiplayerRoomRef.current) {
+        multiplayerClientRef.current?.claimRoomIsland({
+          islandId: isl.id,
+          islandName: isl.name,
+          chunkKey: isl.chunkKey,
+          x: isl.x,
+          y: isl.y,
+          radius: isl.radius,
+        });
+      }
       saveState(s);
       syncUi();
     },
@@ -4790,7 +6714,8 @@ export default function App() {
       return { kind: 'helm' as const, label: 'Soltar Timón', active: true };
     }
 
-    const isl = islandsRef.current.find((x) => pointInIsland(pl.x, pl.y, x));
+    const islRaw = islandsRef.current.find((x) => pointInIsland(pl.x, pl.y, x));
+    const isl = islRaw && !isIslandShroudedOffline(islRaw, s.playerProfile.id) ? islRaw : undefined;
     if (isl) {
       const mysteryNode = isl.nodes.find(
         (n) =>
@@ -4799,11 +6724,17 @@ export default function App() {
           Math.hypot(n.x - pl.x, n.y - pl.y) <= 78
       );
       if (mysteryNode) {
+        const hasRobina = s.survivors.some((sv) => sv.id === 'robina' && sv.unlocked);
         return {
           kind: 'mystery' as const,
           isl,
           node: mysteryNode,
-          label: mysteryNode.kind === 'easter_egg' ? 'Recoger Secreto' : 'Descifrar Misterio',
+          label:
+            mysteryNode.kind === 'easter_egg'
+              ? 'Recoger Secreto'
+              : hasRobina
+                ? 'Descifrar Monolito'
+                : 'Requiere a Robina',
           active: true,
         };
       }
@@ -4859,6 +6790,7 @@ export default function App() {
           !n.depleted &&
           n.kind !== 'pirate_camp' &&
           n.kind !== 'marine_checkpoint' &&
+          n.kind !== 'marine_hq' &&
           n.kind !== 'chest' &&
           n.kind !== 'village' &&
           n.kind !== 'fishing_post' &&
@@ -4867,12 +6799,20 @@ export default function App() {
           Math.hypot(n.x - pl.x, n.y - pl.y) <= 68
       );
       if (gatherNode) {
+        const currentWeapon = WEAPON_MAP[s.hotbar[s.equippedSlot]] || null;
+        const toolOk = isProperToolForNode(gatherNode.kind, currentWeapon);
         const lbl =
           gatherNode.kind === 'tree'
-            ? 'Talar'
+            ? toolOk
+              ? 'Talar'
+              : 'Talar (Hacha)'
             : gatherNode.kind === 'tech_wreck'
-              ? 'Reciclar'
-              : 'Minar';
+              ? toolOk
+                ? 'Reciclar'
+                : 'Reciclar (Pico)'
+              : toolOk
+                ? 'Minar'
+                : 'Minar (Pico)';
         return { kind: 'gather' as const, isl, node: gatherNode, label: lbl, active: true };
       }
     }
@@ -4938,7 +6878,7 @@ export default function App() {
   }, []);
 
   const handleInteract = useCallback(() => {
-    if (modeRef.current !== 'PLAYING' || uiPausedRef.current) return;
+    if (modeRef.current !== 'PLAYING' || uiOverlayOpenRef.current) return;
     const s = stateRef.current;
     const pl = playerRef.current;
     const target = computeInteractTarget();
@@ -4996,6 +6936,22 @@ export default function App() {
       return;
     }
     if (target.kind === 'explore' || target.kind === 'gather') {
+      if (target.kind === 'gather') {
+        const toolSwap = equipBestGatheringToolIfNeeded(s, target.node.kind);
+        if (!toolSwap.ready) {
+          const nowMs = performance.now();
+          if (nowMs - lastGatherWarnAtRef.current >= GATHER_WARN_COOLDOWN_MS) {
+            lastGatherWarnAtRef.current = nowMs;
+            sfx.hurt(s.sound);
+            showToast(toolSwap.craftHint || 'Requiere Hacha o Pico para recolectar.');
+          }
+          return;
+        }
+        if (toolSwap.swapped) {
+          syncUi();
+          showToast(`🛠️ ${toolSwap.toolName} equipada`);
+        }
+      }
       pl.angle = Math.atan2(target.node.y - pl.y, target.node.x - pl.x);
       doPrimaryAction(pl.angle);
       return;
@@ -5017,7 +6973,23 @@ export default function App() {
       return;
     }
 
-    showToast('Acércate a un cofre, misterio, NPC, Portón de Forja, aldea, recurso o al timón');
+    const nearBot = worldBotShipsRef.current.getShips().find((ship) => {
+      if (ship.garrisoned) return false;
+      const bx = ship.onLand && ship.landAnchorX !== undefined ? ship.landAnchorX : ship.x;
+      const by = ship.onLand && ship.landAnchorY !== undefined ? ship.landAnchorY : ship.y;
+      return Math.hypot(bx - pl.x, by - pl.y) <= 135;
+    });
+    if (nearBot) {
+      setBotDialogueText(buildBotDialogueLine(nearBot, s));
+      setSelectedBotId(nearBot.id);
+      return;
+    }
+
+    const nowMs = performance.now();
+    if (nowMs - lastEmptyInteractToastAtRef.current >= 2200) {
+      lastEmptyInteractToastAtRef.current = nowMs;
+      showToast('Acércate a un cofre, misterio, NPC, navío rival, Portón de Forja, aldea o al timón');
+    }
   }, [
     computeInteractTarget,
     discoverMysteryNode,
@@ -5086,19 +7058,40 @@ export default function App() {
         if (!canAfford(s.resources, { mad: 6, oro: 4, hie: 2 })) return;
         spendResources(s.resources, { mad: 6, oro: 4, hie: 2 });
         s.clan.founded = true;
+        s.clan.joinedNpcClanId = null;
+        s.clan.roomClanId = null;
         s.clan.name = (name || 'Marea Libre').trim() || 'Marea Libre';
         s.clan.tag = (tag || 'MAREA').trim().toUpperCase().slice(0, 5) || 'MAREA';
         s.clan.level = 1;
+        s.clan.ownerId = s.playerProfile.id;
+        s.clan.memberNames = [s.playerProfile.name || 'Capitán'];
+        s.clan.members = 1 + (s.clan.botMemberIds?.length || 0);
         sfx.levelUp(s.sound);
         showToast(`¡Clan fundado: [${s.clan.tag}] ${s.clan.name}!`);
+        if (inMultiplayerRoomRef.current) {
+          multiplayerClientRef.current?.createRoomClan(
+            s.clan.name,
+            s.clan.tag,
+            s.clan.level,
+            s.clan.perks,
+            s.dayCount
+          );
+        }
       } else {
         const oroCost = 6 + s.clan.level * 3;
         if (!canAfford(s.resources, { oro: oroCost, hie: 4 })) return;
         spendResources(s.resources, { oro: oroCost, hie: 4 });
         s.clan.level += 1;
-        s.clan.members += 2;
+        s.clan.members = 1 + (s.clan.botMemberIds?.length || 0);
         sfx.levelUp(s.sound);
         showToast(`Clan subió a Rango Nv.${s.clan.level}`);
+        if (inMultiplayerRoomRef.current && s.clan.roomClanId) {
+          multiplayerClientRef.current?.upgradeRoomClan(
+            s.clan.roomClanId,
+            s.clan.level,
+            s.clan.perks
+          );
+        }
       }
       saveState(s);
       syncUi();
@@ -5118,11 +7111,195 @@ export default function App() {
       if (perkId === 'perk_casco') s.raft.hp = Math.min(s.raft.maxHp, s.raft.hp + 80);
       sfx.levelUp(s.sound);
       showToast(`Ventaja de Clan activada: ${pk.name}`);
+      if (inMultiplayerRoomRef.current && s.clan.roomClanId) {
+        multiplayerClientRef.current?.upgradeRoomClan(
+          s.clan.roomClanId,
+          s.clan.level,
+          s.clan.perks
+        );
+      }
       saveState(s);
       syncUi();
     },
     [showToast, syncUi]
   );
+
+  const handleJoinRoomClan = useCallback(
+    (clanId: string) => {
+      if (!inMultiplayerRoomRef.current) return;
+      if (stateRef.current.clan.joinedNpcClanId) {
+        stateRef.current.clan.joinedNpcClanId = null;
+      }
+      multiplayerClientRef.current?.joinRoomClan(clanId);
+      sfx.pickup(stateRef.current.sound);
+      showToast('🛡️ Solicitud de ingreso al clan enviada a la sala');
+    },
+    [showToast]
+  );
+
+  const handleLeaveRoomClan = useCallback(() => {
+    const s = stateRef.current;
+    if (inMultiplayerRoomRef.current) {
+      multiplayerClientRef.current?.leaveRoomClan();
+    }
+    leaveAnyClan(s, worldBotShipsRef.current);
+    s.raft.maxHp = computeRaftMaxHp(s);
+    s.raft.hp = Math.min(s.raft.maxHp, s.raft.hp);
+    raftRef.current.maxHp = s.raft.maxHp;
+    raftRef.current.hp = s.raft.hp;
+    if (inMultiplayerRoomRef.current) {
+      multiplayerClientRef.current?.sendPlayerState(buildRoomPlayerSnapshot(), true);
+    }
+    saveState(s);
+    syncUi();
+    showToast('Saliste del clan de la sala');
+  }, [buildRoomPlayerSnapshot, showToast, syncUi]);
+
+  const handleLeaveAnyClan = useCallback(() => {
+    const s = stateRef.current;
+    if (inMultiplayerRoomRef.current && s.clan.roomClanId) {
+      multiplayerClientRef.current?.leaveRoomClan();
+    }
+    const res = leaveAnyClan(s, worldBotShipsRef.current);
+    if (!res.ok) return;
+    s.raft.maxHp = computeRaftMaxHp(s);
+    s.raft.hp = Math.min(s.raft.maxHp, s.raft.hp);
+    raftRef.current.maxHp = s.raft.maxHp;
+    raftRef.current.hp = s.raft.hp;
+    if (inMultiplayerRoomRef.current) {
+      multiplayerClientRef.current?.sendPlayerState(buildRoomPlayerSnapshot(), true);
+    }
+    sfx.pickup(s.sound);
+    saveState(s);
+    syncUi();
+    showToast(`⛵ Saliste del clan "${res.previousName}". Ahora navegas por libre`);
+  }, [buildRoomPlayerSnapshot, showToast, syncUi]);
+
+  const handleJoinRivalClan = useCallback(
+    (rivalClanId: string) => {
+      const s = stateRef.current;
+      const res = joinRivalNpcClan(s, rivalClanId);
+      showToast(res.message);
+      if (res.ok) {
+        s.raft.maxHp = computeRaftMaxHp(s);
+        raftRef.current.maxHp = s.raft.maxHp;
+        sfx.levelUp(s.sound);
+        saveState(s);
+        syncUi();
+      }
+    },
+    [showToast, syncUi]
+  );
+
+  const handleBreakBotAlliance = useCallback(
+    (botId: string) => {
+      const s = stateRef.current;
+      const res = breakBotAlliance(s, botId, worldBotShipsRef.current);
+      showToast(res.message);
+      if (selectedBotId === botId) {
+        setBotDialogueText(res.message);
+      }
+      if (res.ok) {
+        if (inMultiplayerRoomRef.current && s.clan.roomClanId) {
+          multiplayerClientRef.current?.syncRoomClanBots(
+            s.clan.roomClanId,
+            s.clan.botMemberIds || [],
+            s.clan.botMemberNames || []
+          );
+        }
+        sfx.hurt(s.sound);
+        saveState(s);
+        syncUi();
+      }
+    },
+    [selectedBotId, showToast, syncUi]
+  );
+
+  const handleBreakRivalClanAlliance = useCallback(
+    (rivalClanId: string) => {
+      const s = stateRef.current;
+      const res = breakRivalClanAlliance(s, rivalClanId, worldBotShipsRef.current);
+      showToast(res.message);
+      if (res.ok) {
+        s.raft.maxHp = computeRaftMaxHp(s);
+        s.raft.hp = Math.min(s.raft.maxHp, s.raft.hp);
+        raftRef.current.maxHp = s.raft.maxHp;
+        raftRef.current.hp = s.raft.hp;
+        sfx.hurt(s.sound);
+        saveState(s);
+        syncUi();
+      }
+    },
+    [showToast, syncUi]
+  );
+
+  const handleBreakKingdomAlliance = useCallback(
+    (kingdomId: string) => {
+      const s = stateRef.current;
+      const res = breakKingdomAlliance(s, kingdomId);
+      showToast(res.message);
+      if (res.ok) {
+        sfx.hurt(s.sound);
+        saveState(s);
+        syncUi();
+      }
+    },
+    [showToast, syncUi]
+  );
+
+  const handleToggleClanBot = useCallback(
+    (botId: string) => {
+      const s = stateRef.current;
+      const res = worldBotShipsRef.current.toggleBotClanMembership(botId, s);
+      if (!res.ok) {
+        if (res.reason) showToast(res.reason);
+        return;
+      }
+      sfx.pickup(s.sound);
+      showToast(
+        res.joined
+          ? `🤝 [${s.clan.tag}] ${res.botName} se incorporó a tu clan`
+          : `⛵ ${res.botName} salió de la lista de tu clan`
+      );
+      if (inMultiplayerRoomRef.current && s.clan.roomClanId) {
+        multiplayerClientRef.current?.syncRoomClanBots(
+          s.clan.roomClanId,
+          s.clan.botMemberIds || [],
+          s.clan.botMemberNames || []
+        );
+      }
+      saveState(s);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handlePayClanUpkeep = useCallback(() => {
+    const s = stateRef.current;
+    const res = applyClanFleetUpkeep(s);
+    showToast(res.message);
+    if (res.ok) {
+      raftRef.current.hp = s.raft.hp;
+      sfx.build(s.sound);
+      saveState(s);
+      syncUi();
+    }
+  }, [showToast, syncUi]);
+
+  const handleUpgradeClanBastion = useCallback(() => {
+    const s = stateRef.current;
+    const res = applyClanBastionUpgrade(s);
+    showToast(res.message);
+    if (res.ok) {
+      s.raft.maxHp = computeRaftMaxHp(s);
+      s.raft.hp = Math.min(s.raft.maxHp, s.raft.hp + 35);
+      raftRef.current.maxHp = s.raft.maxHp;
+      raftRef.current.hp = s.raft.hp;
+      sfx.levelUp(s.sound);
+      saveState(s);
+      syncUi();
+    }
+  }, [showToast, syncUi]);
 
   const handleClanAction = useCallback(
     (clanId: string, action: 'gift' | 'peace' | 'war') => {
@@ -5188,12 +7365,18 @@ export default function App() {
       } else if (action === 'buy_hie' && r.oro >= 4) {
         r.oro -= 4;
         r.hie += 4;
-      } else if (action === 'buy_tit' && r.oro >= 7) {
-        r.oro -= 7;
+      } else if (action === 'buy_tit' && r.oro >= 15) {
+        r.oro -= 15;
         r.tit += 2;
-      } else if (action === 'buy_tec' && r.oro >= 6) {
-        r.oro -= 6;
+      } else if (action === 'buy_cri' && r.oro >= 20) {
+        r.oro -= 20;
+        r.cri += 1;
+      } else if (action === 'buy_tec' && r.oro >= 16) {
+        r.oro -= 16;
         r.tec += 1;
+      } else if (action === 'buy_mad_adan' && r.oro >= 95) {
+        r.oro -= 95;
+        r.mad_adan = (r.mad_adan || 0) + 1;
       } else if (action === 'buy_repelente' && r.oro >= 4) {
         r.oro -= 4;
         s.consumables.repelente += 1;
@@ -5219,7 +7402,8 @@ export default function App() {
       if (idx >= 0) {
         s.equippedRelics.splice(idx, 1);
       } else {
-        if (s.equippedRelics.length >= 3) {
+        const maxSlots = getMaxRelicSlots(s);
+        while (s.equippedRelics.length >= maxSlots) {
           s.equippedRelics.shift();
         }
         s.equippedRelics.push(relicId);
@@ -5233,6 +7417,26 @@ export default function App() {
     },
     [syncUi]
   );
+
+  const handleUnlockSecondRelicSlot = useCallback(() => {
+    const s = stateRef.current;
+    const status = getSecondRelicSlotRequirementStatus(s);
+    if (status.unlocked) return;
+    if (!status.ready) {
+      showToast(status.reasons[0] || 'Aún no cumples los requisitos del 2.º espacio');
+      return;
+    }
+    if (!canAfford(s.resources, status.cost)) {
+      showToast('Recursos insuficientes para desbloquear el 2.º espacio de Reliquia');
+      return;
+    }
+    spendResources(s.resources, status.cost);
+    s.relicSecondSlotUnlocked = true;
+    sfx.levelUp(s.sound);
+    showToast('✨ ¡2.º Espacio de Reliquia desbloqueado! Ahora puedes equipar 2 Reliquias');
+    saveState(s);
+    syncUi();
+  }, [showToast, syncUi]);
 
   const handleSelectTitle = useCallback(
     (titleId: string) => {
@@ -5270,26 +7474,117 @@ export default function App() {
       if (!def || !prog || prog.status !== 'available' || s.activeStoryMissionId) return false;
 
       const pl = playerRef.current;
+      const minTravel = silentIntro
+        ? 1150
+        : Math.max(def.minTravelDist ?? 1150 + def.tier * 280, 1150);
+
+      const pickTargetIsland = () => {
+        const candidates = islandsRef.current.filter((isl) => {
+          if (s.swallowedIslands.includes(isl.id)) return false;
+          const d = Math.hypot(isl.x - pl.x, isl.y - pl.y);
+          if (d < minTravel * 0.78) return false;
+          if (def.targetFactionHint && getIslandFactionControl(isl) === def.targetFactionHint) return true;
+          if (def.targetBiomeHint && isl.biome === def.targetBiomeHint) return true;
+          return !def.targetFactionHint && !def.targetBiomeHint && !isl.isSafeZone;
+        });
+        if (candidates.length > 0) {
+          candidates.sort(
+            (a, b) =>
+              Math.hypot(a.x - pl.x, a.y - pl.y) - Math.hypot(b.x - pl.x, b.y - pl.y)
+          );
+          return candidates[0];
+        }
+        return islandsRef.current
+          .filter(
+            (isl) =>
+              !s.swallowedIslands.includes(isl.id) &&
+              !isl.isSafeZone &&
+              Math.hypot(isl.x - pl.x, isl.y - pl.y) >= minTravel * 0.78
+          )
+          .sort(
+            (a, b) =>
+              Math.hypot(a.x - pl.x, a.y - pl.y) - Math.hypot(b.x - pl.x, b.y - pl.y)
+          )[0];
+      };
+
+      let targetIsl: IslandEntity | undefined;
+      if (def.targetSpecialIslandId) {
+        targetIsl = islandsRef.current.find(
+          (isl) => isl.specialStoryIslandId === def.targetSpecialIslandId
+        );
+        if (!targetIsl) {
+          const createdSpec = createSpecialStoryIsland(
+            def.targetSpecialIslandId,
+            pl.x,
+            pl.y,
+            islandsRef.current
+          );
+          if (createdSpec) {
+            islandsRef.current.push(createdSpec);
+            compoundWallsRef.current.push(...buildIslandCompoundWalls(createdSpec));
+            const specNpcs = generateIslandWorldNpcs(createdSpec, 0, 0, activeWorldSeedRef.current);
+            for (const wn of specNpcs) {
+              if (!worldNpcsRef.current.some((x) => x.id === wn.id)) {
+                worldNpcsRef.current.push(wn);
+              }
+            }
+            if (!s.unlockedSpecialIslands) s.unlockedSpecialIslands = [];
+            if (!s.unlockedSpecialIslands.includes(def.targetSpecialIslandId)) {
+              s.unlockedSpecialIslands.push(def.targetSpecialIslandId);
+            }
+            targetIsl = createdSpec;
+          }
+        }
+      }
+
+      if (!targetIsl) {
+        targetIsl = pickTargetIsland();
+      }
       const ang = silentIntro ? -0.45 : Math.random() * Math.PI * 2;
-      const mx = pl.x + Math.cos(ang) * 260;
-      const my = pl.y + Math.sin(ang) * 260;
+      const candX = targetIsl ? targetIsl.x : pl.x + Math.cos(ang) * minTravel;
+      const candY = targetIsl ? targetIsl.y : pl.y + Math.sin(ang) * minTravel;
+      if (!targetIsl) {
+        ensureChunksAround(candX, candY);
+        targetIsl = pickTargetIsland();
+      }
+
+      const mx = targetIsl ? targetIsl.x : candX;
+      const my = targetIsl ? targetIsl.y : candY;
+      const targetRadius = targetIsl ? Math.max(260, Math.round(targetIsl.radius * 0.78)) : 240;
+      const targetZoneName = targetIsl ? targetIsl.name : `Sector ${def.title.slice(0, 20)}`;
 
       prog.status = 'active';
       prog.progress = 0;
       prog.target = def.targetCount;
       prog.markerX = mx;
       prog.markerY = my;
+      prog.targetIslandId = targetIsl?.id;
+      prog.targetZoneName = targetZoneName;
+      prog.targetRadius = targetRadius;
+      prog.arrivedAtTarget = false;
       s.activeStoryMissionId = missionId;
 
       def.enemySpawns.forEach((enemyKind, idx) => {
-        const ea = ang + (idx - 1) * 0.45;
-        const dist = 250 + idx * 45;
-        spawnEnemyNear(enemyKind, pl.x + Math.cos(ea) * dist, pl.y + Math.sin(ea) * dist, missionId);
+        const ea = (idx / Math.max(1, def.enemySpawns.length)) * Math.PI * 2 + 0.35;
+        const spawnR = targetIsl ? Math.min(targetIsl.radius * 0.68, 125 + idx * 32) : 110 + idx * 36;
+        spawnEnemyNear(
+          enemyKind,
+          mx + Math.cos(ea) * spawnR,
+          my + Math.sin(ea) * spawnR,
+          missionId,
+          1,
+          { homeX: mx, homeY: my, territoryRadius: Math.max(400, targetRadius + 140) }
+        );
       });
 
       if (def.supplyDrops) {
         def.supplyDrops.forEach((drop, idx) => {
-          spawnFloatingDrop(mx + (idx - 1) * 28, my + (idx % 2 === 0 ? -18 : 18), drop.key, drop.amount);
+          spawnFloatingDrop(
+            mx + (idx - 1) * 28,
+            my + (idx % 2 === 0 ? -18 : 18),
+            drop.key,
+            drop.amount
+          );
         });
       }
 
@@ -5297,15 +7592,15 @@ export default function App() {
         setStoryOpen(false);
         setMode('PLAYING');
         sfx.warHorn(s.sound);
-        showToast(`Misión iniciada: ${def.title}`);
+        showToast(`🧭 Misión iniciada: navega hacia ${targetZoneName} (${Math.round(Math.hypot(mx - pl.x, my - pl.y) / 10)}m)`);
         enqueuePausedDialogues([
           {
             id: `story_start_${missionId}_${Date.now()}`,
-            speaker: 'Vice-Cap. Vega',
-            role: 'Vice-Capitana',
+            speaker: 'Vega',
+            role: 'Navegante',
             mood: getNpcMoodState(s, 'vega').mood,
             color: '#38bdf8',
-            text: def.startDialog,
+            text: `${def.startDialog} (Rumbo fijado hacia ${targetZoneName}).`,
           },
         ]);
       }
@@ -5313,7 +7608,7 @@ export default function App() {
       syncUi();
       return true;
     },
-    [enqueuePausedDialogues, showToast, spawnEnemyNear, spawnFloatingDrop, syncUi]
+    [enqueuePausedDialogues, ensureChunksAround, showToast, spawnEnemyNear, spawnFloatingDrop, syncUi]
   );
 
   const handleStartStoryMission = useCallback(
@@ -5358,8 +7653,8 @@ export default function App() {
       if (typeof choice.staminaDelta === 'number') {
         s.st = Math.max(0, Math.min(s.maxSt, s.st + choice.staminaDelta));
       }
-      if (typeof choice.bountyDelta === 'number') {
-        s.bounty += choice.bountyDelta;
+      if (typeof choice.bountyDelta === 'number' && choice.bountyDelta > 0 && s.dayCount >= 3 && def.tier >= 3) {
+        s.stats.hostileBountyBonus = (s.stats.hostileBountyBonus || 0) + choice.bountyDelta;
       }
       if (typeof choice.coraliaRelationDelta === 'number') {
         const coralia = s.kingdoms.find((k) => k.id === 'coralia');
@@ -5376,34 +7671,126 @@ export default function App() {
       if (s.activeStoryMissionId === missionId) s.activeStoryMissionId = null;
       logWorldEvent(s, 'mission', `Completaste la misión "${def.title}"`);
 
-      s.newspaper.articles.unshift({
+      const storyArticle: NewsArticle = {
         id: `story_${missionId}_${s.dayCount}`,
         category: 'MUNDO',
         headline: choice.newsHeadline,
         body: choice.newsBody,
         day: s.dayCount,
-      });
+      };
+      s.newspaper.articles.unshift(storyArticle);
       s.newspaper.articles = s.newspaper.articles.slice(0, 6);
       s.newspaper.unread = true;
+      pushRoomNewsArticleIfConnected(storyArticle);
 
       const allDone = STORY_MISSIONS_CATALOG.every((m) =>
         s.storyMissions.some((sm) => sm.id === m.id && sm.status === 'completed')
       );
-      if (allDone && !s.unlockedTitles.includes('title_testigo_cenizas')) {
-        s.unlockedTitles.push('title_testigo_cenizas');
-        s.activeTitleId = 'title_testigo_cenizas';
-        showToast('¡Has completado todas las misiones! Título desbloqueado: Testigo de las Cenizas');
+
+      if (!s.unlockedSpecialIslands) s.unlockedSpecialIslands = [];
+      let spawnedSpecialName: string | null = null;
+      if (def.unlockSpecialIslandId) {
+        if (!s.unlockedSpecialIslands.includes(def.unlockSpecialIslandId)) {
+          s.unlockedSpecialIslands.push(def.unlockSpecialIslandId);
+        }
+        const specIsl = createSpecialStoryIsland(
+          def.unlockSpecialIslandId,
+          raftRef.current.x,
+          raftRef.current.y,
+          islandsRef.current
+        );
+        if (specIsl) {
+          islandsRef.current.push(specIsl);
+          compoundWallsRef.current.push(...buildIslandCompoundWalls(specIsl));
+          const specNpcs = generateIslandWorldNpcs(specIsl, 0, 0, activeWorldSeedRef.current);
+          for (const wn of specNpcs) {
+            if (!worldNpcsRef.current.some((x) => x.id === wn.id)) {
+              worldNpcsRef.current.push(wn);
+            }
+          }
+          if (!s.discoveredIslands.includes(specIsl.id)) {
+            s.discoveredIslands.push(specIsl.id);
+          }
+          if (specIsl.pirateRank) {
+            const rm = getPirateRankInfo(specIsl.pirateRank);
+            const hqNode = specIsl.nodes.find((n) => n.kind === 'pirate_camp');
+            const hx = hqNode ? hqNode.x : specIsl.x;
+            const hy = hqNode ? hqNode.y : specIsl.y;
+            for (let g = 0; g < Math.min(3, rm.guards); g++) {
+              const ga = (g / Math.max(1, Math.min(3, rm.guards))) * Math.PI * 2;
+              spawnEnemyNear(
+                g % 2 === 1 ? 'bandit_gunner' : 'bandit_grunt',
+                hx + Math.cos(ga) * 48,
+                hy + Math.sin(ga) * 48,
+                undefined,
+                rm.statMult,
+                { homeX: hx, homeY: hy, territoryRadius: 420 }
+              );
+            }
+            if (rm.hasBoss) {
+              spawnEnemyNear('bandit_boss', hx + 20, hy - 20, undefined, rm.statMult, {
+                homeX: hx,
+                homeY: hy,
+                territoryRadius: 420,
+              });
+            }
+          }
+          spawnedSpecialName = specIsl.name;
+          logWorldEvent(s, 'explore', `¡La ruta hacia la isla mítica ${specIsl.name} quedó trazada en tu Log Pose!`);
+        }
+      }
+
+      const matchingMissionCrewDef = SURVIVORS_CATALOG.find(
+        (c) => c.requiredMissionId === missionId
+      );
+      const missionCrewSv = matchingMissionCrewDef
+        ? s.survivors.find((sv) => sv.id === matchingMissionCrewDef.id && !sv.unlocked)
+        : null;
+      const fallbackCrew =
+        missionCrewSv ||
+        s.survivors.find((sv) => {
+          if (sv.id === 'vega' || sv.discovered || sv.unlocked) return false;
+          const cDef = SURVIVORS_CATALOG.find((c) => c.id === sv.id);
+          return !cDef?.requiredMissionId;
+        });
+      if (fallbackCrew) {
+        fallbackCrew.discovered = true;
+      }
+      const discoveredCrewDef = fallbackCrew
+        ? SURVIVORS_CATALOG.find((c) => c.id === fallbackCrew.id)
+        : null;
+
+      if (allDone && !s.unlockedTitles.includes('title_rey_one_pice')) {
+        unlockTitle('title_rey_one_pice', 'Completaste todas las misiones de la historia');
+      } else if (spawnedSpecialName && discoveredCrewDef) {
+        showToast(
+          `¡Misión completada! 🏝️ ${spawnedSpecialName} revelada y 🧭 ${discoveredCrewDef.name} listo para reclutar`
+        );
+      } else if (spawnedSpecialName) {
+        showToast(`¡Misión "${def.title}" completada! 🏝️ Nueva Isla Mítica revelada: ${spawnedSpecialName}`);
+      } else if (discoveredCrewDef) {
+        showToast(
+          `Misión "${def.title}" completada · 🧭 ¡${discoveredCrewDef.name} localizado para reclutar!`
+        );
       } else {
         showToast(`Misión "${def.title}" completada (+${choice.xp} XP · +${choice.fame} Fama)`);
       }
 
+      const opMissionRes = evaluateOnePieceEndgame(s, leaderboardRef.current);
+      if (opMissionRes.headlineArticle) {
+        s.newspaper.articles = [opMissionRes.headlineArticle, ...s.newspaper.articles].slice(0, 8);
+        s.newspaper.unread = true;
+        pushRoomNewsArticleIfConnected(opMissionRes.headlineArticle);
+      }
+      if (opMissionRes.toastText) showToast(opMissionRes.toastText);
+      checkTitlesAndAchievements();
       pushComic(choice.crewSpeaker, choice.crewLine, raftRef.current.x, raftRef.current.y, '#fde047');
       sfx.levelUp(s.sound);
       setPendingDilemmaId(null);
       saveState(s);
       syncUi();
     },
-    [grantXpAndFame, pushComic, showToast, syncUi]
+    [checkTitlesAndAchievements, grantXpAndFame, pushComic, pushRoomNewsArticleIfConnected, showToast, spawnEnemyNear, syncUi, unlockTitle]
   );
 
   const handleRomanceAction = useCallback(
@@ -5485,43 +7872,19 @@ export default function App() {
         showToast('Este sistema naval ya alcanzó su nivel máximo');
         return;
       }
+      const partGate = getRaftPartGateStatus(
+        s,
+        part,
+        worldNpcsRef.current,
+        playerRef.current.x,
+        playerRef.current.y
+      );
+      if (!partGate.allowed) {
+        showToast(`🔒 ${partGate.reason || 'Mejora naval bloqueada'}`);
+        return;
+      }
 
-      const costs: Partial<ResourceBag> = {
-        level: {
-          mad: 12 + r.level * 5,
-          cht: 6 + r.level * 3,
-          hie: r.level >= 3 ? r.level : 0,
-        },
-        engineLevel: {
-          mad: 9 + r.engineLevel * 4,
-          cht: 8 + r.engineLevel * 4,
-          oro: r.engineLevel + 1,
-        },
-        turretLevel: {
-          cht: 14 + r.turretLevel * 6,
-          mad: 8,
-          hie: 2 + r.turretLevel,
-          tit: r.turretLevel >= 1 ? 2 : 0,
-        },
-        missileLevel: {
-          cht: 14 + (r.missileLevel || 0) * 6,
-          hie: 6 + (r.missileLevel || 0) * 3,
-          tit: 2 + (r.missileLevel || 0) * 2,
-          car: 6,
-        },
-        shieldLevel: {
-          tit: 3 + (r.shieldLevel || 0) * 2,
-          tec: 2 + (r.shieldLevel || 0) * 2,
-          cri: 1 + (r.shieldLevel || 0),
-        },
-        droneLevel: {
-          tec: 4 + (r.droneLevel || 0) * 3,
-          tit: 3 + (r.droneLevel || 0) * 2,
-          cri: 2,
-        },
-        distillerLevel: { mad: 8 + r.distillerLevel * 3, cht: 7 + r.distillerLevel * 3 },
-        solarLevel: { cht: 10 + r.solarLevel * 4, tit: r.solarLevel >= 2 ? 1 : 0 },
-      }[part];
+      const costs = getRaftPartUpgradeCost(part, r);
 
       if (!canAfford(s.resources, costs)) return;
       spendResources(s.resources, costs);
@@ -5566,9 +7929,19 @@ export default function App() {
       const sv = s.survivors.find((x) => x.id === id);
       if (!def || !sv) return;
 
-      const cost = sv.unlocked
-        ? { mad: 10 + sv.level * 5, oro: 4 + sv.level * 2, tit: sv.level >= 3 ? 2 : 0 }
-        : def.recruitCost;
+      if (!sv.unlocked && def.requiredMissionId) {
+        const missionDone = s.storyMissions.some(
+          (m) => m.id === def.requiredMissionId && m.status === 'completed'
+        );
+        if (!missionDone) {
+          showToast(
+            `🔒 Completa primero la misión "${def.requiredMissionTitle || def.requiredMissionId}" para reclutar a ${def.name}`
+          );
+          return;
+        }
+      }
+
+      const cost = sv.unlocked ? getCrewUpgradeCost(sv.level) : def.recruitCost;
       if (!canAfford(s.resources, cost)) return;
       spendResources(s.resources, cost);
 
@@ -5586,6 +7959,341 @@ export default function App() {
     },
     [pushComic, showToast, syncUi]
   );
+
+  const handleUpgradeHaki = useCallback(
+    (branch: 'observation' | 'armament' | 'conqueror') => {
+      const s = stateRef.current;
+      if (!s.haki) s.haki = createInitialHakiState();
+      if (!s.haki.unlocked) {
+        const awakenGate = canAwakenHakiWithGates(s);
+        showToast(awakenGate.reason || `Alcanza Nivel ${HAKI_UNLOCK_REQ.minLevel} o ${HAKI_UNLOCK_REQ.minFame} Fama para despertar el Haki`);
+        return;
+      }
+      const curLv =
+        branch === 'observation'
+          ? s.haki.observationLv
+          : branch === 'armament'
+            ? s.haki.armamentLv
+            : s.haki.conquerorLv;
+      if (curLv >= 5) return;
+      const branchGate = getHakiBranchGateStatus(s, branch, curLv);
+      if (!branchGate.allowed) {
+        showToast(`🔒 ${branchGate.reason || 'Rama de Haki bloqueada'}`);
+        return;
+      }
+      const nextLv = curLv + 1;
+      const cost: Partial<ResourceBag> = getHakiUpgradeCost(branch, curLv);
+      if (!canAfford(s.resources, cost)) {
+        showToast('Recursos insuficientes para entrenar este Haki');
+        return;
+      }
+      spendResources(s.resources, cost);
+      if (branch === 'observation') s.haki.observationLv = nextLv;
+      else if (branch === 'armament') {
+        s.haki.armamentLv = nextLv;
+        s.haki.armamentActive = true;
+      } else s.haki.conquerorLv = nextLv;
+      sfx.levelUp(s.sound);
+      showToast(
+        branch === 'observation'
+          ? `👁️ Haki de Observación subió a Nv.${nextLv}`
+          : branch === 'armament'
+            ? `🖤 Haki de Armadura subió a Nv.${nextLv}`
+            : `👑 Haki del Conquistador subió a Nv.${nextLv}`
+      );
+      saveState(s);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleToggleArmamentHaki = useCallback(() => {
+    const s = stateRef.current;
+    if (!s.haki?.unlocked || s.haki.armamentLv <= 0) return;
+    s.haki.armamentActive = !s.haki.armamentActive;
+    sfx.pickup(s.sound);
+    showToast(s.haki.armamentActive ? '🖤 Haki de Armadura activado' : 'Haki de Armadura en reposo');
+    saveState(s);
+    syncUi();
+  }, [showToast, syncUi]);
+
+  const handleActivateConquerorHaki = useCallback(() => {
+    if (modeRef.current !== 'PLAYING' || uiOverlayOpenRef.current) return;
+    const s = stateRef.current;
+    const pl = playerRef.current;
+    if (!s.haki?.unlocked || s.haki.conquerorLv <= 0) {
+      showToast('Desbloquea Haki del Conquistador en Nivel 7 o 1200 Fama');
+      return;
+    }
+    if ((s.haki.conquerorCd || 0) > 0) {
+      showToast(`Haki del Conquistador recargando (${Math.ceil(s.haki.conquerorCd)}s)`);
+      return;
+    }
+    const hb = getHakiBonuses(s);
+    if (isPointInSanctuaryOrSafeZone(pl.x, pl.y)) {
+      pushPop(pl.x, pl.y - 24, '🕊 Santuario en Paz', '#34d399');
+      return;
+    }
+    s.haki.conquerorCd = 16;
+    explosionsRef.current.push({
+      x: pl.x,
+      y: pl.y,
+      radius: hb.conquerorRadius,
+      life: 0.55,
+      maxLife: 0.55,
+      color: 'rgba(250, 204, 21, 0.55)',
+    });
+    explosionsRef.current.push({
+      x: pl.x,
+      y: pl.y,
+      radius: hb.conquerorRadius * 0.62,
+      life: 0.42,
+      maxLife: 0.42,
+      color: 'rgba(244, 63, 94, 0.52)',
+    });
+    timersRef.current.shake = 0.85;
+    sfx.warHorn(s.sound);
+    multiplayerClientRef.current?.sendCombatEvent('haki', pl.angle, pl.x, pl.y);
+    let affected = 0;
+    for (let i = enemiesRef.current.length - 1; i >= 0; i--) {
+      const e = enemiesRef.current[i];
+      const d = Math.hypot(e.x - pl.x, e.y - pl.y);
+      if (d > hb.conquerorRadius + e.radius) continue;
+      if (isPointInSanctuaryOrSafeZone(e.x, e.y)) continue;
+      affected += 1;
+      if (!e.isBoss && !e.isLeviathan && e.hp <= e.maxHp * 0.35) {
+        const koDmg = Math.max(1, e.hp);
+        e.hp = 0;
+        syncRoomEnemyDamage(e, koDmg);
+        pushPop(e.x, e.y - 20, '👑 ¡Noqueado!', '#fde047');
+        handleEnemyDefeated(i);
+      } else {
+        e.hp -= hb.conquerorDmg;
+        syncRoomEnemyDamage(e, hb.conquerorDmg);
+        e.hitT = 0.22;
+        e.stunTimer = Math.max(e.stunTimer || 0, e.isBoss || e.isLeviathan ? 1.4 : hb.conquerorStunSec);
+        pushPop(e.x, e.y - 20, `👑 -${hb.conquerorDmg}`, '#fb7185');
+        if (e.hp <= 0) handleEnemyDefeated(i);
+      }
+    }
+    const remotePlayersHaki = multiplayerClientRef.current?.getRemotePlayersForRender(0) || [];
+    for (const rp of remotePlayersHaki) {
+      if (Math.hypot(rp.x - pl.x, rp.y - pl.y) > hb.conquerorRadius + 16) continue;
+      if (isPointInSanctuaryOrSafeZone(rp.x, rp.y)) continue;
+      if (isSameRoomClan(rp, s)) continue;
+      if (rp.barrierActive) {
+        pushPop(rp.x, rp.y - 26, '🤞 ¡Bloqueado por Barrera!', '#34d399');
+        continue;
+      }
+      affected += 1;
+      const hakiAng = Math.atan2(rp.y - pl.y, rp.x - pl.x);
+      const hakiBurst = buildPvpHitBurst(rp.x, rp.y, hakiAng, 'haki');
+      slashesRef.current.push(hakiBurst.slash);
+      explosionsRef.current.push(hakiBurst.explosion);
+      timersRef.current.shake = Math.max(timersRef.current.shake, hakiBurst.shake);
+      multiplayerClientRef.current?.sendPvpHit({
+        targetId: rp.id,
+        dmg: Math.max(6, Math.round(hb.conquerorDmg * 0.45)),
+        kind: 'haki',
+        angle: hakiAng,
+        knockback: 26,
+      });
+    }
+    pushComic(
+      s.playerProfile.name,
+      affected > 0 ? `¡Arrodíllense ante la ambición del Rey! (${affected})` : '¡Haki del Conquistador desatado!',
+      pl.x,
+      pl.y - 24,
+      '#fde047'
+    );
+    syncUi();
+  }, [handleEnemyDefeated, isPointInSanctuaryOrSafeZone, isSameRoomClan, pushComic, pushPop, showToast, syncRoomEnemyDamage, syncUi]);
+
+  const handleUpgradeShipModule = useCallback(
+    (slot: ShipModuleSlot) => {
+      const s = stateRef.current;
+      if (!s.shipModules) s.shipModules = createInitialShipModules();
+      const modDef = SHIP_MODULES_CATALOG.find((m) => m.slot === slot);
+      if (!modDef) return;
+      const nextRarity = getNextShipModuleRarity(s.shipModules[slot]);
+      if (!nextRarity) {
+        showToast(`${modDef.name} ya está en rareza Divino`);
+        return;
+      }
+      const modGate = getShipModuleGateStatus(
+        s,
+        slot,
+        nextRarity,
+        worldNpcsRef.current,
+        playerRef.current.x,
+        playerRef.current.y
+      );
+      if (!modGate.allowed) {
+        showToast(`🔒 ${modGate.reason || 'Módulo naval bloqueado'}`);
+        return;
+      }
+      const cost = modDef.costsByRarity[nextRarity];
+      if (!canAfford(s.resources, cost)) {
+        showToast(`Faltan materiales para mejorar ${modDef.name}`);
+        return;
+      }
+      spendResources(s.resources, cost);
+      s.shipModules[slot] = nextRarity;
+      s.raft.maxHp = computeRaftMaxHp(s);
+      s.raft.hp = Math.min(s.raft.maxHp, s.raft.hp + 95);
+      raftRef.current.maxHp = s.raft.maxHp;
+      raftRef.current.hp = s.raft.hp;
+      sfx.build(s.sound);
+      showToast(`⚓ ${modDef.name} elevado a [${nextRarity.toUpperCase()}]`);
+      logWorldEvent(s, 'forge', `Forjaste ${modDef.name} (${nextRarity.toUpperCase()}) para tu navío`);
+      checkTitlesAndAchievements();
+      saveState(s);
+      syncUi();
+    },
+    [checkTitlesAndAchievements, showToast, syncUi]
+  );
+
+  const handleDepositResource = useCallback(
+    (target: 'ship' | 'island', key: ResourceKey, amount: number) => {
+      const s = stateRef.current;
+      const isl = islandsRef.current.find((x) => pointInIsland(playerRef.current.x, playerRef.current.y, x));
+      const res = moveResourceToStorage(s, target, isl?.id || null, key, amount);
+      if (!res.ok) {
+        showToast(res.reason || 'No se pudo depositar el recurso');
+        return;
+      }
+      sfx.pickup(s.sound);
+      saveState(s);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleWithdrawResource = useCallback(
+    (source: 'ship' | 'island', key: ResourceKey, amount: number) => {
+      const s = stateRef.current;
+      const isl = islandsRef.current.find((x) => pointInIsland(playerRef.current.x, playerRef.current.y, x));
+      const res = withdrawResourceFromStorage(s, source, isl?.id || null, key, amount);
+      if (!res.ok) {
+        showToast(res.reason || 'No se pudo retirar el recurso');
+        return;
+      }
+      sfx.pickup(s.sound);
+      saveState(s);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleDepositSurplus = useCallback(
+    (target: 'ship' | 'island') => {
+      const s = stateRef.current;
+      const isl = islandsRef.current.find((x) => pointInIsland(playerRef.current.x, playerRef.current.y, x));
+      const res = depositSurplusToStorage(s, target, isl?.id || null);
+      showToast(res.message);
+      if (res.movedTotal > 0) {
+        sfx.pickup(s.sound);
+        saveState(s);
+        syncUi();
+      }
+    },
+    [showToast, syncUi]
+  );
+
+  const handleUpgradeShipHold = useCallback(() => {
+    const s = stateRef.current;
+    const res = upgradeShipHoldState(s, worldNpcsRef.current, playerRef.current.x, playerRef.current.y);
+    showToast(res.message);
+    if (res.ok) {
+      sfx.build(s.sound);
+      saveState(s);
+      syncUi();
+    }
+  }, [showToast, syncUi]);
+
+  const handleAwakenAncientWeapon = useCallback(() => {
+    const s = stateRef.current;
+    const check = canAwakenAncientWeapon(s);
+    if (!check.ready) {
+      showToast(`Aegis Solis bloqueado: ${check.reasons[0] || 'Requisitos pendientes'}`);
+      return;
+    }
+    spendResources(s.resources, ANCIENT_WEAPON_AWAKEN_COST);
+    s.ancientWeaponAwakened = true;
+    s.ancientWeaponStage = 2;
+    s.ancientWeaponCd = 0;
+    s.raft.maxHp = computeRaftMaxHp(s);
+    s.raft.hp = s.raft.maxHp;
+    raftRef.current.maxHp = s.raft.maxHp;
+    raftRef.current.hp = s.raft.hp;
+    sfx.levelUp(s.sound);
+    showToast('☀️ ¡ARMA ANCESTRAL DESPERTADA: Aegis Solis · Navío Ancestral! [Pulsa X]');
+    logWorldEvent(s, 'mystery', `${s.playerProfile.name} despertó el Arma Ancestral Aegis Solis`);
+    const aegisArticle: NewsArticle = {
+      id: `aegis_${Date.now()}`,
+      category: 'PORTADA',
+      headline: `¡DESPIERTA AEGIS SOLIS! El Navío Ancestral surca One Pice`,
+      body: `Testigos vieron al buque de ${s.playerProfile.name} desplegar alas solares y un cañón ancestral capaz de vaporizar flotas enteras.`,
+      day: s.dayCount,
+    };
+    s.newspaper.articles.unshift(aegisArticle);
+    s.newspaper.articles = s.newspaper.articles.slice(0, 6);
+    s.newspaper.unread = true;
+    pushRoomNewsArticleIfConnected(aegisArticle);
+    saveState(s);
+    syncUi();
+  }, [pushRoomNewsArticleIfConnected, showToast, syncUi]);
+
+  const handleFireAncientWeapon = useCallback(() => {
+    if (modeRef.current !== 'PLAYING' || uiOverlayOpenRef.current) return;
+    const s = stateRef.current;
+    const pl = playerRef.current;
+    const raft = raftRef.current;
+    if (!s.ancientWeaponAwakened) {
+      showToast('Despierta primero Aegis Solis en la pestaña Navío');
+      return;
+    }
+    if ((s.ancientWeaponCd || 0) > 0) {
+      showToast(`☀️ Aegis Solis recargando (${Math.ceil(s.ancientWeaponCd || 0)}s)`);
+      return;
+    }
+    if (isPointInSanctuaryOrSafeZone(raft.x, raft.y)) {
+      pushPop(pl.x, pl.y - 26, '🕊 Santuario en Paz', '#34d399');
+      return;
+    }
+    s.ancientWeaponCd = 14;
+    const aimAng = pl.angle || raft.angle;
+    for (let k = -2; k <= 2; k++) {
+      const ang = aimAng + k * 0.14;
+      projectilesRef.current.push({
+        id: eid++,
+        fromPlayer: true,
+        kind: 'nuke',
+        x: raft.x + Math.cos(ang) * 42,
+        y: raft.y + Math.sin(ang) * 42,
+        vx: Math.cos(ang) * 580,
+        vy: Math.sin(ang) * 580,
+        dmg: 260 + s.level * 18,
+        weaponRarity: 'divino',
+        aoeRadius: 155,
+        isNuclear: true,
+        life: 1.45,
+        color: '#fde047',
+      });
+    }
+    explosionsRef.current.push({
+      x: raft.x,
+      y: raft.y,
+      radius: 110,
+      life: 0.45,
+      maxLife: 0.45,
+      color: 'rgba(253, 224, 71, 0.55)',
+    });
+    timersRef.current.shake = 0.95;
+    sfx.explosion(s.sound);
+    showToast('☀️ ¡CAÑÓN ANCESTRAL AEGIS SOLIS DISPARADO!');
+    syncUi();
+  }, [isPointInSanctuaryOrSafeZone, pushPop, showToast, syncUi]);
 
   const handleUnlockDestinyNode = useCallback(
     (nodeId: string) => {
@@ -5621,7 +8329,13 @@ export default function App() {
     slashesRef.current = [];
     popsRef.current = [];
     comicsRef.current = [];
+    resetComicPaceState(comicPaceRef.current);
+    toastQueueRef.current?.clear();
     crewCooldownsRef.current = {};
+    npcLiveStatesRef.current = {};
+    worldBotShipsRef.current.reset();
+    roomWorldSyncRef.current.reset();
+    pendingAnimalCaptureIdsRef.current.clear();
 
     raftRef.current = {
       x: 0,
@@ -5665,10 +8379,25 @@ export default function App() {
 
     // Ensure starter Dawnforge Gate + Maestro Torren is anchored ON starter island isl_1_0 (never in open ocean)
     const starterIsl = islandsRef.current.find((i) => i.id === 'isl_1_0');
-    const starterNpc = getStarterBargeWorldNpc(starterIsl);
+    const starterNpc = getStarterBargeWorldNpc(starterIsl, activeWorldSeedRef.current);
     const starterIdx = worldNpcsRef.current.findIndex((x) => x.id === starterNpc.id);
     if (starterIdx >= 0) worldNpcsRef.current[starterIdx] = starterNpc;
     else worldNpcsRef.current.push(starterNpc);
+
+    // Re-hydrate unlocked special story islands from saved progress
+    for (const specId of stateRef.current.unlockedSpecialIslands || []) {
+      const specIsl = createSpecialStoryIsland(specId, 0, 0, islandsRef.current);
+      if (specIsl) {
+        islandsRef.current.push(specIsl);
+        compoundWallsRef.current.push(...buildIslandCompoundWalls(specIsl));
+        const specNpcs = generateIslandWorldNpcs(specIsl, 0, 0, activeWorldSeedRef.current);
+        for (const wn of specNpcs) {
+          if (!worldNpcsRef.current.some((x) => x.id === wn.id)) {
+            worldNpcsRef.current.push(wn);
+          }
+        }
+      }
+    }
 
     for (let i = 0; i < 6; i++) {
       const a = Math.random() * Math.PI * 2;
@@ -5702,8 +8431,8 @@ export default function App() {
     }
 
     pushComic(
-      'Vice-Cap. Vega',
-      '¡Toma el Timón [F] y sigue la flecha cian! Vamos hacia La Boya de los Nombres.',
+      'Vega',
+      '¡Toma el Timón [F] y sigue la flecha cian! Rumbo a La Boya de los Nombres y hacia la gran corona del mar.',
       raft.x,
       raft.y - 14,
       '#38bdf8'
@@ -5723,13 +8452,13 @@ export default function App() {
     if (ic.phase === 'adrift') {
       ic.phase = 'spot_raft';
       ic.phaseElapsed = 0;
-      ic.captionTitle = 'Una Balsa en la Bruma · Tu Salvación';
+      ic.captionTitle = 'Una Balsa en la Gran Travesía · Tu Salvación';
       ic.captionText =
-        'Entre las olas tóxicas distingues tablas amarradas y un farol encendido... ¡Es tu única esperanza de vivir!';
+        'Entre las olas de un mundo pirata fracturado distingues tablas amarradas y un farol encendido... ¡Tu sueño pirata apenas comienza!';
       setIntroUi({ ...ic });
       pushComic(
         s.playerProfile.name,
-        '¡Una balsa! ¡Alguien sobrevivió! ¡Tengo que nadar hacia ella!',
+        '¡Una balsa! ¡Alguien sobrevivió! ¡Voy a nadar hacia ella!',
         pl.x,
         pl.y - 14,
         '#fde047'
@@ -5738,9 +8467,9 @@ export default function App() {
     } else if (ic.phase === 'spot_raft') {
       ic.phase = 'swim_to_raft';
       ic.phaseElapsed = 0;
-      ic.captionTitle = 'Nadando Hacia la Salvación';
+      ic.captionTitle = 'Nadando Hacia Tu Primer Barco';
       ic.captionText =
-        'Cada brazada arde en el agua salada, pero la esperanza te empuja hacia la cubierta...';
+        'Cada brazada te acerca a la cubierta. Todos los reyes del mar empezaron con menos que unas tablas...';
       setIntroUi({ ...ic });
     } else if (ic.phase === 'swim_to_raft') {
       pl.x = raft.x - 16;
@@ -5752,13 +8481,13 @@ export default function App() {
       pl.angle = 0;
       ic.phase = 'meet_vega';
       ic.phaseElapsed = 0;
-      ic.captionTitle = 'Acontecimientos de la Historia · Vice-Capitana Vega';
+      ic.captionTitle = 'Acontecimientos de la Historia · Vega';
       ic.captionText =
-        '«¡Agarra mi mano, náufrago! El océano ya no pertenece a nadie, pero juntos aún podemos seguir un último rumbo.»';
+        '«¡Agarra mi mano, capitán! El Gran Archipiélago guarda el Tesoro del Horizonte, pero piratas y el Gobierno Mundial vigilan cada isla.»';
       setIntroUi({ ...ic });
       pushComic(
-        'Vice-Cap. Vega',
-        '¡Bienvenido a bordo! Soy Vega, vice-capitana. Los piratas y los leviatanes acechan todo el mar.',
+        'Vega',
+        '¡Bienvenido a bordo! Soy Vega, tu navegante. Reclutaremos una tripulación fiel e iremos por la cima del mar.',
         raft.x,
         raft.y - 16,
         '#38bdf8'
@@ -5769,10 +8498,10 @@ export default function App() {
         introCueRef.current.vegaLine2 = true;
         ic.captionTitle = 'Misión 1 · La Boya de los Nombres';
         ic.captionText =
-          '«Una vieja boya repite nombres de civiles perdidos. Toma el Timón [F] y sígueme hacia La Boya de los Nombres.»';
+          '«Una vieja boya repite cartas perdidas y pistas del archipiélago. Toma el Timón [F] y pon proa hacia ella.»';
         setIntroUi({ ...ic });
         pushComic(
-          'Vice-Cap. Vega',
+          'Vega',
           'Toma el Timón [F] y sigue la señal cian: ¡comencemos La Boya de los Nombres!',
           raft.x,
           raft.y - 16,
@@ -5810,6 +8539,11 @@ export default function App() {
     govWaveRef.current = { active: false, waveNumber: 0, waveCap: 2, spawnedInWave: 0, cooldown: 18 };
     lastAiNewsSigRef.current = '';
     prevSafeZoneIdRef.current = null;
+    barrierActiveRef.current = false;
+    setBarrierActive(false);
+    barrierCooldownUntilRef.current = 0;
+    lastCombatDamageAtRef.current = 0;
+    lastPvpAttackerRef.current = null;
     warRef.current = {
       active: false,
       title: '',
@@ -5829,48 +8563,81 @@ export default function App() {
       targetCount: 0,
       progress: 0,
     };
+    activeWorldSeedRef.current = 0;
+    roomEnemiesCoordRef.current.reset();
+    roomWorldSyncRef.current.reset();
+    pendingAnimalCaptureIdsRef.current.clear();
     resetWorldEntities();
+    antennaDirectorRef.current.reset();
+    roomTeamAgentRef.current.reset();
+    resetOnboardingHintsCache();
+    setAntennaAlert({
+      active: false,
+      islandId: null,
+      islandName: '',
+      antennaX: 0,
+      antennaY: 0,
+      countdownRemaining: 0,
+      countdownTotal: 4,
+      exposureScore: 0,
+      sourceLabel: '',
+      triggeredByHacker: false,
+    });
     activateStoryMission('boya_nombres', true);
 
-    // Start new adventure adrift in the ocean, spotting the raft and swimming toward salvation
-    playerRef.current.x = -235;
-    playerRef.current.y = 105;
-    playerRef.current.vx = 8;
-    playerRef.current.vy = -3;
-    playerRef.current.angle = -0.35;
+    const starterIsl = islandsRef.current.find((i) => i.id === 'isl_1_0');
+    const startX = starterIsl ? starterIsl.x - 45 : -24;
+    const startY = starterIsl ? starterIsl.y + 35 : 28;
+    const mooredX = starterIsl ? starterIsl.x - starterIsl.radius - 78 : -160;
+    const mooredY = starterIsl ? starterIsl.y + 12 : 0;
+
+    raftRef.current.x = mooredX;
+    raftRef.current.y = mooredY;
+    raftRef.current.vx = 0;
+    raftRef.current.vy = 0;
+    playerRef.current.x = startX;
+    playerRef.current.y = startY;
+    playerRef.current.vx = 0;
+    playerRef.current.vy = 0;
+    playerRef.current.angle = -0.25;
     playerRef.current.onRaft = false;
     playerRef.current.piloting = false;
-    playerRef.current.swimming = true;
-    playerRef.current.onIsland = false;
-    camRef.current = { x: -235, y: 105 };
+    playerRef.current.swimming = false;
+    playerRef.current.onIsland = Boolean(starterIsl);
+    camRef.current = { x: startX, y: startY };
+
+    fresh.checkpoint = {
+      x: startX,
+      y: startY,
+      raftX: mooredX,
+      raftY: mooredY,
+      islandId: starterIsl?.id || null,
+      label: starterIsl ? `Playa de ${starterIsl.name}` : 'Isla Inicial',
+      savedDay: 1,
+    };
 
     introRef.current = {
-      active: true,
+      active: false,
       phase: 'adrift',
       elapsed: 0,
       phaseElapsed: 0,
-      captionTitle: 'El Océano de las Cenizas Saladas · A la Deriva',
-      captionText:
-        'Las ciudades costeras cayeron bajo la marea mutante. Flotas agotado entre restos salados, sin barco ni refugio...',
-    };
-    introCueRef.current = {
-      spotBubble: false,
-      swimSplashT: 0,
-      vegaLine1: false,
-      vegaLine2: false,
+      captionTitle: '',
+      captionText: '',
     };
     setIntroUi({ ...introRef.current });
 
     setMode('PLAYING');
     pushComic(
-      fresh.playerProfile.name,
-      'El agua helada quema los huesos... ¿queda alguien vivo allá afuera?',
-      -235,
-      92,
-      '#7dd3fc'
+      'Vega',
+      'Despertamos en tierra firme. Tu navío Nv.1 espera fondeado en la orilla; consigue recursos o habla con Torren antes de zarpar.',
+      startX,
+      startY - 18,
+      '#38bdf8'
     );
+    showToast('🏝️ Inicio tranquilo en Isla Inicial · Misión 1 activa');
+    saveState(fresh);
     syncUi();
-  }, [activateStoryMission, fullscreen, pushComic, resetWorldEntities, syncUi]);
+  }, [activateStoryMission, fullscreen, pushComic, resetWorldEntities, showToast, syncUi]);
 
   const handleHuntBounty = useCallback(
     (bountyId: string) => {
@@ -5941,7 +8708,7 @@ export default function App() {
   const handleSaveProfile = useCallback(
     (name: string, country: string) => {
       const s = stateRef.current;
-      s.playerProfile.name = name.trim().slice(0, 22) || 'Capitán Náufrago';
+      s.playerProfile.name = name.trim().slice(0, 22) || 'Lufro D. Marea';
       s.playerProfile.country = country || 'MX';
       saveProfile(s.playerProfile);
       saveState(s);
@@ -5986,6 +8753,9 @@ export default function App() {
 
       s.deathsUsed = (s.deathsUsed || 0) + 1;
       s.lastDeathCause = buildDeathCauseRecord(causeKey, attackerName, s.dayCount, instantFacts);
+      lastPvpAttackerRef.current = null;
+      barrierActiveRef.current = false;
+      setBarrierActive(false);
       sfx.gameOver(s.sound);
       saveState(s);
       syncUi();
@@ -6044,7 +8814,7 @@ export default function App() {
   const handleRespawnAtCheckpoint = useCallback(() => {
     const s = stateRef.current;
     if (getRemainingLives(s) <= 0) {
-      showToast('💀 Límite de 5 muertes alcanzado. Paga una Vida Extra vía Bre-B o inicia Nueva Partida.');
+      showToast('💀 Límite de 5 muertes alcanzado. Solicita una Vida Extra vía Bre-B (@3155552964) o inicia Nueva Partida.');
       return;
     }
     const cp = s.checkpoint || {
@@ -6100,13 +8870,16 @@ export default function App() {
 
     setMode('PLAYING');
     sfx.chest(s.sound);
-    showToast(`Reapareciste en ${cp.label} (-1 Nv, XP → 0, -${Math.round(lossRate * 100)}% recursos)`);
+    showToast(
+      `Reapareciste en ${cp.label} (-1 Nv, XP → 0, -${Math.round(lossRate * 100)}% mochila · Bodega/Almacén a salvo)`
+    );
     saveState(s);
     syncUi();
   }, [ensureChunksAround, showToast, syncUi]);
 
   const continueGame = useCallback(() => {
-    const loaded = loadState();
+    const recovery = loadStateWithRecovery();
+    const loaded = recovery.state;
     stateRef.current = loaded;
     if (loaded.settings?.autoFullscreen) {
       void fullscreen.enter();
@@ -6122,6 +8895,10 @@ export default function App() {
     govWaveRef.current = { active: false, waveNumber: 0, waveCap: 2, spawnedInWave: 0, cooldown: 18 };
     lastAiNewsSigRef.current = '';
     prevSafeZoneIdRef.current = null;
+    barrierActiveRef.current = false;
+    setBarrierActive(false);
+    barrierCooldownUntilRef.current = 0;
+    lastCombatDamageAtRef.current = 0;
     resetWorldEntities();
     if (loaded.checkpoint) {
       raftRef.current.x = loaded.checkpoint.raftX;
@@ -6135,10 +8912,161 @@ export default function App() {
       activateStoryMission('boya_nombres', true);
     }
     setMode('PLAYING');
-    showToast(`Día ${loaded.dayCount} reanudado · Vidas restantes: ${getRemainingLives(loaded)}`);
+    showToast(
+      recovery.recoveredFromBackup
+        ? `🛡️ Partida recuperada desde respaldo automático · Día ${loaded.dayCount}`
+        : `Día ${loaded.dayCount} reanudado · Vidas restantes: ${getRemainingLives(loaded)}`
+    );
     syncUi();
     syncLeaderboard(false);
   }, [activateStoryMission, ensureChunksAround, fullscreen, resetWorldEntities, showToast, syncLeaderboard, syncUi]);
+
+  const switchActiveSaveContext = useCallback(
+    (targetRoomId: string | null) => {
+      const normalizedTarget = sanitizeRoomSaveId(targetRoomId);
+      if (normalizedTarget === getActiveSaveRoomId()) return;
+
+      const cur = stateRef.current;
+      const pl = playerRef.current;
+      const r = raftRef.current;
+      if (modeRef.current === 'PLAYING' && cur.checkpoint) {
+        cur.checkpoint = {
+          ...cur.checkpoint,
+          x: pl.x,
+          y: pl.y,
+          raftX: r.x,
+          raftY: r.y,
+          savedDay: cur.dayCount,
+        };
+      }
+      saveState(cur);
+
+      setActiveSaveRoomId(targetRoomId);
+      const hadSave = hasSavedProgress(targetRoomId);
+      const recovery = hadSave ? loadStateWithRecovery(targetRoomId) : null;
+      const nextState = recovery
+        ? recovery.state
+        : targetRoomId
+          ? initFreshRoomState(cur)
+          : initState();
+
+      stateRef.current = nextState;
+      if (!hadSave && targetRoomId) {
+        saveState(nextState, targetRoomId);
+      }
+
+      introRef.current.active = false;
+      setIntroUi({ ...introRef.current });
+      weatherRef.current = 'despejado';
+      setWeather('despejado');
+      timersRef.current.calmNotified = nextState.elapsedSeconds >= 180;
+      timersRef.current.playerThought = 7;
+      timersRef.current.vegaProtectCd = 10;
+      timersRef.current.marinePatrolCd = 24;
+      timersRef.current.factionSkirmishLogCd = 0;
+      timersRef.current.islandDefenseCd = 0;
+      govWaveRef.current = { active: false, waveNumber: 0, waveCap: 2, spawnedInWave: 0, cooldown: 18 };
+      warRef.current = {
+        active: false,
+        title: '',
+        wave: 0,
+        remaining: 0,
+        total: 0,
+        cooldown: 130,
+        targetKingdomId: null,
+        targetClanId: null,
+        isIslandWar: false,
+      };
+      randomEventRef.current = {
+        active: false,
+        kind: null,
+        title: '',
+        timer: 0,
+        targetCount: 0,
+        progress: 0,
+      };
+      lastAiNewsSigRef.current = '';
+      prevSafeZoneIdRef.current = null;
+      barrierActiveRef.current = false;
+      setBarrierActive(false);
+      barrierCooldownUntilRef.current = 0;
+      lastCombatDamageAtRef.current = 0;
+      lastPvpAttackerRef.current = null;
+
+      if (!targetRoomId) {
+        activeWorldSeedRef.current = 0;
+      }
+      roomEnemiesCoordRef.current.reset();
+      roomWorldSyncRef.current.reset();
+      pendingAnimalCaptureIdsRef.current.clear();
+      resetWorldEntities();
+      antennaDirectorRef.current.reset();
+      roomTeamAgentRef.current.reset();
+      setAntennaAlert({
+        active: false,
+        islandId: null,
+        islandName: '',
+        antennaX: 0,
+        antennaY: 0,
+        countdownRemaining: 0,
+        countdownTotal: 4,
+        exposureScore: 0,
+        sourceLabel: '',
+        triggeredByHacker: false,
+      });
+
+      if (hadSave && nextState.checkpoint) {
+        raftRef.current.x = nextState.checkpoint.raftX;
+        raftRef.current.y = nextState.checkpoint.raftY;
+        playerRef.current.x = nextState.checkpoint.x;
+        playerRef.current.y = nextState.checkpoint.y;
+        camRef.current = { x: nextState.checkpoint.x, y: nextState.checkpoint.y };
+        ensureChunksAround(nextState.checkpoint.x, nextState.checkpoint.y);
+      } else if (!hadSave && targetRoomId) {
+        const starterIsl = islandsRef.current.find((i) => i.id === 'isl_1_0');
+        const startX = starterIsl ? starterIsl.x - 45 : -24;
+        const startY = starterIsl ? starterIsl.y + 35 : 28;
+        const mooredX = starterIsl ? starterIsl.x - starterIsl.radius - 78 : -160;
+        const mooredY = starterIsl ? starterIsl.y + 12 : 0;
+        raftRef.current.x = mooredX;
+        raftRef.current.y = mooredY;
+        playerRef.current.x = startX;
+        playerRef.current.y = startY;
+        playerRef.current.onRaft = false;
+        playerRef.current.onIsland = Boolean(starterIsl);
+        playerRef.current.swimming = false;
+        camRef.current = { x: startX, y: startY };
+        nextState.checkpoint = {
+          x: startX,
+          y: startY,
+          raftX: mooredX,
+          raftY: mooredY,
+          islandId: starterIsl?.id || null,
+          label: starterIsl ? `Playa de ${starterIsl.name}` : 'Isla Inicial',
+          savedDay: 1,
+        };
+      }
+      if (!hadSave && targetRoomId && !nextState.activeStoryMissionId) {
+        activateStoryMission('boya_nombres', true);
+      }
+      if (targetRoomId && modeRef.current === 'TITLE_MENU') {
+        setMode('PLAYING');
+      }
+      setHasSave(hasSavedProgress(targetRoomId));
+      syncUi();
+
+      if (targetRoomId) {
+        showToast(
+          hadSave
+            ? `🏠 Sala ${targetRoomId}: progreso propio cargado (Nv.${nextState.level} · Día ${nextState.dayCount})`
+            : `🆕 Sala ${targetRoomId}: progreso nuevo iniciado desde cero`
+        );
+      } else {
+        showToast('🧭 Regresaste a Un Jugador · Progreso independiente restaurado');
+      }
+    },
+    [activateStoryMission, ensureChunksAround, resetWorldEntities, showToast, syncUi]
+  );
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -6146,16 +9074,9 @@ export default function App() {
     if (!stage || !canvas) return;
 
     const updateSize = () => {
-      const rect = stage.getBoundingClientRect();
-      const w = Math.max(320, Math.floor(rect.width));
-      const h = Math.max(240, Math.floor(rect.height));
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
-      const ctx = canvas.getContext('2d');
-      if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      sizeRef.current = { width: w, height: h };
-
+      applyCanvasQualityDpr();
+      const w = sizeRef.current.width;
+      const h = sizeRef.current.height;
       const vw = window.innerWidth || w;
       const vh = window.innerHeight || h;
       const nextOrientation: 'portrait' | 'landscape' = vw >= vh ? 'landscape' : 'portrait';
@@ -6181,11 +9102,37 @@ export default function App() {
       window.removeEventListener('resize', updateSize);
       window.removeEventListener('orientationchange', updateSize);
     };
-  }, [resetWorldEntities]);
+  }, [applyCanvasQualityDpr, resetWorldEntities]);
+
+  useEffect(() => {
+    const el = rightClusterRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      if (w <= 0 || h <= 0) return;
+      setRightClusterSize((prev) =>
+        Math.abs(prev.width - w) >= 2 || Math.abs(prev.height - h) >= 2 ? { width: w, height: h } : prev
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [
+    uiState.haki?.unlocked,
+    uiState.haki?.conquerorLv,
+    uiState.ancientWeaponAwakened,
+    viewport.width,
+    viewport.height,
+    viewport.orientation,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.activeElement?.tagName === 'INPUT') return;
+      if (!bootSequenceDoneRef.current) return;
       const k = e.key.toLowerCase();
       if (dialogueQueue.length > 0) {
         if (k === ' ' || k === 'enter') {
@@ -6208,7 +9155,7 @@ export default function App() {
         }
         return;
       }
-      if (introRef.current.active && modeRef.current === 'PLAYING' && !uiPausedRef.current) {
+      if (introRef.current.active && modeRef.current === 'PLAYING' && !uiOverlayOpenRef.current) {
         if (k === ' ' || k === 'enter') {
           e.preventDefault();
           advanceIntroStep();
@@ -6223,17 +9170,17 @@ export default function App() {
       else if (k === 'a' || k === 'arrowleft') keyInputRef.current.left = true;
       else if (k === 'd' || k === 'arrowright') keyInputRef.current.right = true;
       else if (k === ' ' || k === 'j') {
-        if (modeRef.current === 'PLAYING' && !uiPausedRef.current) {
+        if (modeRef.current === 'PLAYING' && !uiOverlayOpenRef.current) {
           e.preventDefault();
           doPrimaryAction();
         }
       } else if (k === 'f') {
-        if (modeRef.current === 'PLAYING' && !uiPausedRef.current) {
+        if (modeRef.current === 'PLAYING' && !uiOverlayOpenRef.current) {
           e.preventDefault();
           togglePiloting();
         }
       } else if (k === 'g') {
-        if (modeRef.current === 'PLAYING' && !uiPausedRef.current) {
+        if (modeRef.current === 'PLAYING' && !uiOverlayOpenRef.current) {
           e.preventDefault();
           handleInteract();
         }
@@ -6243,20 +9190,32 @@ export default function App() {
           setWorldMapOpen((p) => !p);
         }
       } else if (k === 'shift' || k === 'k') {
-        if (modeRef.current === 'PLAYING' && !uiPausedRef.current) {
+        if (modeRef.current === 'PLAYING' && !uiOverlayOpenRef.current) {
           e.preventDefault();
           doDash();
         }
       } else if (k === 'e') {
-        if (modeRef.current === 'PLAYING' && !uiPausedRef.current) {
+        if (modeRef.current === 'PLAYING' && !uiOverlayOpenRef.current) {
           e.preventDefault();
           doEat();
+        }
+      } else if (k === 'h') {
+        if (modeRef.current === 'PLAYING' && !uiOverlayOpenRef.current) {
+          e.preventDefault();
+          handleActivateConquerorHaki();
+        }
+      } else if (k === 'x') {
+        if (modeRef.current === 'PLAYING' && !uiOverlayOpenRef.current) {
+          e.preventDefault();
+          handleFireAncientWeapon();
         }
       } else if (k === 'tab') {
         e.preventDefault();
         setDrawerOpen((p) => !p);
       } else if (k === 'p' || k === 'escape') {
-        if (pendingDilemmaId) {
+        if (selectedBotId) {
+          setSelectedBotId(null);
+        } else if (pendingDilemmaId) {
           setPendingDilemmaId(null);
         } else if (worldMapOpen) {
           setWorldMapOpen(false);
@@ -6304,6 +9263,11 @@ export default function App() {
       keyInputRef.current = { up: false, down: false, left: false, right: false };
       joyInputRef.current = { x: 0, y: 0 };
       aimJoyInputRef.current = { x: 0, y: 0, active: false };
+      if (attackHoldTimerRef.current !== null) {
+        window.clearInterval(attackHoldTimerRef.current);
+        attackHoldTimerRef.current = null;
+      }
+      attackPointerIdRef.current = null;
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -6313,6 +9277,10 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      if (attackHoldTimerRef.current !== null) {
+        window.clearInterval(attackHoldTimerRef.current);
+        attackHoldTimerRef.current = null;
+      }
     };
   }, [
     accountOpen,
@@ -6323,6 +9291,8 @@ export default function App() {
     dialogueQueue.length,
     donationOpen,
     drawerOpen,
+    handleActivateConquerorHaki,
+    handleFireAncientWeapon,
     handleNextNpcStep,
     handleNextPausedDialogue,
     newspaperOpen,
@@ -6386,12 +9356,651 @@ export default function App() {
     };
   }, [getWorldDialogueCtx, showToast, syncLeaderboard]);
 
+  roomCallbacksRef.current = {
+    switchActiveSaveContext,
+    buildRoomPlayerSnapshot,
+    triggerPlayerDeath,
+    emitBarrierBlockFeedback,
+    showToast,
+    pushPop,
+    syncUi,
+    ensureChunksAround,
+    spawnEnemyNear,
+    advanceMissionGoal,
+    grantXpAndFame,
+    applyFloatingDropReward,
+    awardDefeatedAnimalLoot,
+    finalizeCapturedAnimal,
+  };
+
+  useEffect(() => {
+    const voiceManager = new ProximityVoiceManager({
+      getLocalPlayerId: () => multiplayerClientRef.current?.getLocalPlayerId() || null,
+      isRoomConnected: () => Boolean(multiplayerClientRef.current?.isConnectedToRoom()),
+      getRemotePlayerMeta: (id) => multiplayerClientRef.current?.getRemotePlayerById(id),
+      sendVoiceState: (micOn, speaking) => {
+        multiplayerClientRef.current?.sendVoiceState(micOn, speaking);
+      },
+      sendVoiceSignal: (targetId, signalType, payload) => {
+        multiplayerClientRef.current?.sendVoiceSignal(targetId, signalType, payload);
+      },
+      sendVoiceAudio: (targetIds, payload) => {
+        multiplayerClientRef.current?.sendVoiceAudio(targetIds, payload);
+      },
+      onSnapshot: (snap) => {
+        setVoiceUi(snap);
+      },
+      onNotice: (msg) => {
+        roomCallbacksRef.current?.showToast(msg);
+      },
+    });
+    proximityVoiceRef.current = voiceManager;
+
+    const client = new RoomMultiplayerClient({
+      onStateChange: (snapshot) => {
+        setRoomUi(snapshot);
+        if (snapshot.mode !== 'room' || snapshot.status === 'offline' || snapshot.status === 'fallback_solo') {
+          voiceManager.handleRoomDisconnected();
+        }
+        if (
+          snapshot.mode === 'room' &&
+          snapshot.status === 'connected' &&
+          pendingRoomHqReclaimRef.current
+        ) {
+          pendingRoomHqReclaimRef.current = false;
+          const sCurr = stateRef.current;
+          if (sCurr.hqIslandId) {
+            const isl = islandsRef.current.find((x) => x.id === sCurr.hqIslandId);
+            if (isl) {
+              client.claimRoomIsland({
+                islandId: isl.id,
+                islandName: isl.name,
+                chunkKey: isl.chunkKey,
+                x: isl.x,
+                y: isl.y,
+                radius: isl.radius,
+              });
+            }
+          }
+        }
+      },
+      onRemoteCombatFx: (ev) => {
+        slashesRef.current.push({
+          x: ev.x,
+          y: ev.y,
+          angle: ev.angle,
+          reach: ev.kind === 'haki' ? 120 : 58,
+          life: 0.2,
+          maxLife: 0.2,
+          color: ev.kind === 'haki' ? '#fde047' : ev.kind === 'shot' ? '#fb923c' : '#38bdf8',
+        });
+        if (ev.kind === 'haki') {
+          explosionsRef.current.push({
+            x: ev.x,
+            y: ev.y,
+            radius: 95,
+            life: 0.4,
+            maxLife: 0.4,
+            color: 'rgba(250, 204, 21, 0.35)',
+          });
+        }
+      },
+      onPvpHit: (hit) => {
+        const cb = roomCallbacksRef.current;
+        if (!cb || modeRef.current !== 'PLAYING') return;
+        const s = stateRef.current;
+        const pl = playerRef.current;
+        if (barrierActiveRef.current) {
+          cb.emitBarrierBlockFeedback(pl.x, pl.y);
+          return;
+        }
+        if (isPointInSafeZoneIsland(pl.x, pl.y, islandsRef.current)) {
+          cb.pushPop(pl.x, pl.y - 24, '🕊 Santuario', '#34d399');
+          return;
+        }
+        const hakiDef = getHakiBonuses(s);
+        const relicStats = getRelicTotals(s);
+        const perf = computeVitalPerformanceModifiers(s);
+        const defRed = computeSoftCappedDefenseReduction(
+          hakiDef.damageReduction + relicStats.damageReduction * 0.5
+        );
+        const appliedDmg = Math.max(2, Math.round(hit.dmg * (1 - defRed) * perf.defenseMult));
+
+        lastCombatDamageAtRef.current = Date.now();
+        lastPvpAttackerRef.current = { id: hit.attackerId, name: hit.attackerName };
+        s.hp = Math.max(0, s.hp - appliedDmg);
+
+        const kb = Math.min(34, Math.max(6, hit.knockback || 14));
+        const nextX = pl.x + Math.cos(hit.angle) * kb;
+        const nextY = pl.y + Math.sin(hit.angle) * kb;
+        const wallSt = resolveSolidStructureCollision(
+          nextX,
+          nextY,
+          13,
+          s.islandStructures,
+          s.ageTier || 1
+        );
+        pl.x = wallSt.collided ? wallSt.x : nextX;
+        pl.y = wallSt.collided ? wallSt.y : nextY;
+
+        sfx.hurt(s.sound);
+        const hitBurst = buildPvpHitBurst(
+          pl.x,
+          pl.y,
+          hit.angle,
+          hit.kind === 'haki' || hit.kind === 'aoe' || hit.kind === 'projectile'
+            ? hit.kind
+            : 'melee'
+        );
+        slashesRef.current.push(hitBurst.slash);
+        explosionsRef.current.push(hitBurst.explosion);
+        timersRef.current.shake = Math.max(timersRef.current.shake, hitBurst.shake);
+        cb.pushPop(
+          pl.x,
+          pl.y - 24,
+          `⚔️ -${appliedDmg} (${hit.attackerName.split(' ')[0]})`,
+          '#fb7185'
+        );
+        multiplayerClientRef.current?.sendPlayerState(cb.buildRoomPlayerSnapshot(), true);
+
+        if (s.hp <= 0) {
+          const pvpChest = createPvpChestDropPayload(
+            eid++,
+            s.playerProfile.id,
+            s.playerProfile.name || 'Capitán',
+            pl.x,
+            pl.y,
+            islandsRef.current
+          );
+          dropsRef.current.push(pvpChest);
+          multiplayerClientRef.current?.spawnRoomDrop(pvpChest);
+          roomTeamAgentRef.current.syncImportantDrops(
+            multiplayerClientRef.current,
+            dropsRef.current,
+            s.playerProfile.id,
+            true
+          );
+          multiplayerClientRef.current?.sendPvpDefeated(
+            hit.attackerId,
+            hit.attackerName,
+            s.dayCount
+          );
+          cb.triggerPlayerDeath('pirate', `Capitán ${hit.attackerName} (PvP)`);
+        } else {
+          cb.syncUi();
+        }
+      },
+      onPvpBlocked: (info) => {
+        roomCallbacksRef.current?.pushPop(
+          info.x,
+          info.y - 26,
+          `🤞 ¡${info.targetName.split(' ')[0]} bloqueó con Barrera!`,
+          '#34d399'
+        );
+      },
+      onPvpFx: (fx) => {
+        const myId = stateRef.current.playerProfile.id;
+        if (fx.targetId === myId || fx.attackerId === myId) return;
+        roomCallbacksRef.current?.pushPop(fx.x, fx.y - 22, `⚔️ -${fx.dmg}`, '#fb7185');
+        const fxBurst = buildPvpHitBurst(fx.x, fx.y, 0, 'melee');
+        slashesRef.current.push(fxBurst.slash);
+        explosionsRef.current.push(fxBurst.explosion);
+        timersRef.current.shake = Math.max(timersRef.current.shake, fxBurst.shake * 0.65);
+      },
+      onPvpDefeated: (info) => {
+        const cb = roomCallbacksRef.current;
+        if (!cb) return;
+        const s = stateRef.current;
+        if (info.killerId === s.playerProfile.id) {
+          s.stats.kills += 1;
+          s.stats.hostileBountyBonus = (s.stats.hostileBountyBonus || 0) + 1500000;
+          s.fame += 120;
+          s.resources.oro += 5;
+          sfx.levelUp(s.sound);
+          cb.showToast(`⚔️ ¡Venciste a ${info.victimName} en duelo PvP! +5 Oro · +120 Fama`);
+          cb.syncUi();
+        } else if (info.victimId !== s.playerProfile.id) {
+          cb.showToast(`🏴‍☠️ ${info.killerName} derrotó a ${info.victimName} en la sala`);
+        }
+      },
+      onRoomNewspaper: (roomNews) => {
+        const s = stateRef.current;
+        const validCats = new Set<NewsArticle['category']>([
+          'PORTADA',
+          'MUNDO',
+          'RECOMPENSA',
+          'CLIMA',
+          'ECONOMÍA',
+          'CRÓNICA',
+          'PELIGRO',
+          'GUERRA',
+          'DUELO PVP',
+          'CLANES',
+          'SALA',
+        ]);
+        const normalizeRoomArticle = (a: RoomNewsArticle): NewsArticle => ({
+          id: a.id,
+          category: validCats.has(a.category as NewsArticle['category'])
+            ? (a.category as NewsArticle['category'])
+            : 'SALA',
+          headline: a.headline,
+          body: a.body,
+          day: a.day,
+          viaAi: a.viaAi,
+        });
+        const existingIds = new Set(s.newspaper.articles.map((a) => a.id));
+        const incoming = (roomNews.articles || []).map(normalizeRoomArticle);
+        const hasNew = incoming.some((a) => !existingIds.has(a.id));
+        const mergedArticles: NewsArticle[] = [...incoming];
+        for (const oldA of s.newspaper.articles) {
+          if (!mergedArticles.some((x) => x.id === oldA.id)) {
+            mergedArticles.push(oldA);
+          }
+        }
+        s.newspaper = {
+          ...s.newspaper,
+          edition: Math.max(s.newspaper.edition || 1, roomNews.edition || 1),
+          articles: mergedArticles.slice(0, 8),
+          aiSummary: roomNews.aiSummary || s.newspaper.aiSummary,
+          unread: s.newspaper.unread || hasNew,
+        };
+        saveState(s);
+        uiDirtyRef.current = true;
+      },
+      onRoomClans: (clans) => {
+        const cb = roomCallbacksRef.current;
+        const s = stateRef.current;
+        const syncRes = applyRoomClanSnapshotToPlayerState(s, clans, worldBotShipsRef.current);
+        if (syncRes.changed) {
+          s.raft.maxHp = computeRaftMaxHp(s);
+          s.raft.hp = Math.min(s.raft.maxHp, s.raft.hp);
+          raftRef.current.maxHp = s.raft.maxHp;
+          raftRef.current.hp = s.raft.hp;
+          if (cb && inMultiplayerRoomRef.current && (syncRes.joinedClanName || syncRes.leftRoomClan)) {
+            multiplayerClientRef.current?.sendPlayerState(cb.buildRoomPlayerSnapshot(), true);
+          }
+          saveState(s);
+          uiDirtyRef.current = true;
+          cb?.syncUi();
+        }
+      },
+      onRoomDropsSync: (remoteDrops) => {
+        roomTeamAgentRef.current.reconcileRemoteDrops(
+          dropsRef.current,
+          remoteDrops,
+          () => eid++
+        );
+      },
+      onRoomDropClaimed: (info) => {
+        roomTeamAgentRef.current.markDropClaimed(dropsRef.current, info.syncId);
+        const myId =
+          multiplayerClientRef.current?.getLocalPlayerId() || stateRef.current.playerProfile.id;
+        const wonDrop = roomWorldSyncRef.current.resolveDropClaimed(
+          info.syncId,
+          info.claimedById,
+          myId
+        );
+        if (wonDrop) {
+          roomCallbacksRef.current?.applyFloatingDropReward(wonDrop);
+          roomCallbacksRef.current?.syncUi();
+        }
+      },
+      onRoomDropClaimRejected: (info) => {
+        const lost = roomWorldSyncRef.current.resolveDropClaimRejected(info.syncId);
+        if (lost && (lost.kind === 'devil_fruit' || lost.kind === 'pvp_chest' || lost.kind === 'weapon')) {
+          roomCallbacksRef.current?.showToast('⚠️ Otro capitán recogió ese botín antes');
+        }
+      },
+      onWorldEntityDelta: (delta) => {
+        roomTeamAgentRef.current.applyWorldEntityDeltas(
+          islandsRef.current,
+          [delta],
+          stateRef.current
+        );
+        const myId =
+          multiplayerClientRef.current?.getLocalPlayerId() || stateRef.current.playerProfile.id;
+        const outcome = roomWorldSyncRef.current.handleWorldEntityDeltaOutcome(
+          delta,
+          myId,
+          islandsRef.current
+        );
+        if (outcome.rejectedPendingClaim) {
+          roomCallbacksRef.current?.showToast('⚠️ Otro capitán reclamó ese nodo antes');
+        }
+      },
+      onRoomSeed: (seed) => {
+        if (activeWorldSeedRef.current === seed) return;
+        activeWorldSeedRef.current = seed;
+        roomEnemiesCoordRef.current.reset();
+        roomWorldSyncRef.current.reset();
+        pendingAnimalCaptureIdsRef.current.clear();
+        const prevPx = playerRef.current.x;
+        const prevPy = playerRef.current.y;
+        const prevRx = raftRef.current.x;
+        const prevRy = raftRef.current.y;
+        const prevOnRaft = playerRef.current.onRaft;
+        const prevOnIsland = playerRef.current.onIsland;
+        const prevSwimming = playerRef.current.swimming;
+        const prevPiloting = playerRef.current.piloting;
+
+        loadedChunksRef.current.clear();
+        islandsRef.current = [];
+        worldNpcsRef.current = [];
+        compoundWallsRef.current = [];
+        animalsRef.current = [];
+        enemiesRef.current = [];
+        rescueBoatsRef.current = [];
+
+        const cb = roomCallbacksRef.current;
+        cb?.ensureChunksAround(0, 0);
+        cb?.ensureChunksAround(prevPx, prevPy);
+
+        const starterIsl = islandsRef.current.find((i) => i.id === 'isl_1_0');
+        const starterNpc = getStarterBargeWorldNpc(starterIsl, seed);
+        const starterIdx = worldNpcsRef.current.findIndex((x) => x.id === starterNpc.id);
+        if (starterIdx >= 0) worldNpcsRef.current[starterIdx] = starterNpc;
+        else worldNpcsRef.current.push(starterNpc);
+
+        for (const specId of stateRef.current.unlockedSpecialIslands || []) {
+          const specIsl = createSpecialStoryIsland(specId, 0, 0, islandsRef.current);
+          if (specIsl) {
+            islandsRef.current.push(specIsl);
+            compoundWallsRef.current.push(...buildIslandCompoundWalls(specIsl));
+            const specNpcs = generateIslandWorldNpcs(specIsl, 0, 0, seed);
+            for (const wn of specNpcs) {
+              if (!worldNpcsRef.current.some((x) => x.id === wn.id)) {
+                worldNpcsRef.current.push(wn);
+              }
+            }
+          }
+        }
+
+        const existingDeltas = client.getWorldEntityDeltas();
+        if (existingDeltas.length > 0) {
+          roomTeamAgentRef.current.applyWorldEntityDeltas(
+            islandsRef.current,
+            existingDeltas,
+            stateRef.current
+          );
+        }
+
+        playerRef.current.x = prevPx;
+        playerRef.current.y = prevPy;
+        playerRef.current.onRaft = prevOnRaft;
+        playerRef.current.onIsland = prevOnIsland;
+        playerRef.current.swimming = prevSwimming;
+        playerRef.current.piloting = prevPiloting;
+        raftRef.current.x = prevRx;
+        raftRef.current.y = prevRy;
+        lastRoomEnemySyncCheckAtRef.current = 0;
+      },
+      onRoomEnemiesSync: (records) => {
+        const cb = roomCallbacksRef.current;
+        if (!cb) return;
+        const spawnFromRecord = (rec: RoomEnemySyncRecord): EnemyEntity | null => {
+          const created = cb.spawnEnemyNear(
+            rec.kind,
+            rec.x,
+            rec.y,
+            undefined,
+            rec.rankMult || 1,
+            {
+              homeX: rec.homeX,
+              homeY: rec.homeY,
+              territoryRadius: rec.territoryRadius,
+              noTerritory: rec.homeX === undefined,
+              syncId: rec.syncId,
+              forceLocal: true,
+              skipPush: true,
+            }
+          );
+          if (created) {
+            created.maxHp = Math.max(1, rec.maxHp);
+            created.dmg = Math.max(0, rec.dmg);
+            created.speed = Math.max(10, rec.speed);
+            created.fameReward = Math.max(0, rec.fameReward);
+          }
+          return created;
+        };
+        roomEnemiesCoordRef.current.reconcileServerEnemies(
+          enemiesRef.current,
+          records,
+          spawnFromRecord
+        );
+      },
+      onRoomEnemyDelta: (delta) => {
+        const res = roomEnemiesCoordRef.current.applyEnemyDelta(enemiesRef.current, delta);
+        if (res.killedRemotely && res.removedEnemy) {
+          const dead = res.removedEnemy;
+          const cb = roomCallbacksRef.current;
+          cb?.pushPop(dead.x, dead.y - 20, '💀 Derrotado', '#fbbf24');
+          const pl = playerRef.current;
+          if (Math.hypot(dead.x - pl.x, dead.y - pl.y) <= 950) {
+            cb?.advanceMissionGoal(['kill'], 1, dead.x, dead.y, dead.storyMissionId);
+            const assistXp = Math.max(6, Math.round((dead.fameReward || 18) * 0.45));
+            cb?.grantXpAndFame(assistXp, Math.round(assistXp * 0.6));
+          }
+        }
+      },
+      onRoomEnemiesPos: (updates) => {
+        roomEnemiesCoordRef.current.applyPositionUpdates(
+          updates,
+          multiplayerClientRef.current?.getLocalPlayerId() || stateRef.current.playerProfile.id
+        );
+      },
+      onRoomAnimalsSync: (records) => {
+        roomWorldSyncRef.current.reconcileServerAnimals(
+          animalsRef.current,
+          records,
+          () => eid++
+        );
+      },
+      onRoomAnimalDelta: (delta) => {
+        const res = roomWorldSyncRef.current.applyAnimalDelta(animalsRef.current, delta);
+        const myId =
+          multiplayerClientRef.current?.getLocalPlayerId() || stateRef.current.playerProfile.id;
+        if (res.killedRemotely && res.removedAnimal) {
+          const deadAn = res.removedAnimal;
+          const cb = roomCallbacksRef.current;
+          if (delta.capturedBy) {
+            const hadPending = pendingAnimalCaptureIdsRef.current.delete(delta.syncId);
+            if (delta.winnerId === myId || delta.capturedBy === myId) {
+              cb?.finalizeCapturedAnimal(deadAn);
+            } else {
+              cb?.pushPop(deadAn.x, deadAn.y - 18, '🐾 Capturado', '#4ade80');
+              if (hadPending) cb?.showToast('⚠️ Otro capitán capturó ese animal primero');
+            }
+          } else if (delta.winnerId === myId) {
+            cb?.awardDefeatedAnimalLoot(deadAn);
+          } else {
+            cb?.pushPop(deadAn.x, deadAn.y - 18, '🐾 Cazado', '#fca5a5');
+          }
+        } else if (delta.capturedBy) {
+          pendingAnimalCaptureIdsRef.current.delete(delta.syncId);
+        }
+      },
+      onRoomAnimalsPos: (updates) => {
+        roomWorldSyncRef.current.applyAnimalPositionUpdates(
+          updates,
+          multiplayerClientRef.current?.getLocalPlayerId() || stateRef.current.playerProfile.id
+        );
+      },
+      onRoomBotsSync: (bots) => {
+        worldBotShipsRef.current.applyRemoteBotSync(
+          bots,
+          multiplayerClientRef.current?.isRoomBotLeader() !== false,
+          stateRef.current,
+          roomWorldSyncRef.current
+        );
+      },
+      onRoomBotHit: (hit) => {
+        const hitShip = worldBotShipsRef.current.applyRemoteBotHit(hit, roomWorldSyncRef.current);
+        if (hitShip && typeof hit.x === 'number' && typeof hit.y === 'number') {
+          roomCallbacksRef.current?.pushPop(
+            hit.x,
+            hit.y - 22,
+            `-${hit.dmg}`,
+            hit.sunk ? '#fbbf24' : '#fde047'
+          );
+        }
+      },
+      onVoicePeersSync: (peers) => {
+        voiceManager.handleVoicePeersSync(peers);
+      },
+      onVoiceState: (info) => {
+        voiceManager.handleRemoteVoiceState(info);
+      },
+      onVoiceSignal: (info) => {
+        void voiceManager.handleVoiceSignal(info);
+      },
+      onVoiceAudio: (packet) => {
+        voiceManager.handleVoiceAudio(packet);
+      },
+      onFallbackToSolo: (reason) => {
+        voiceManager.handleRoomDisconnected();
+        activeWorldSeedRef.current = 0;
+        roomEnemiesCoordRef.current.reset();
+        roomWorldSyncRef.current.reset();
+        pendingAnimalCaptureIdsRef.current.clear();
+        const cb = roomCallbacksRef.current;
+        cb?.switchActiveSaveContext(null);
+        cb?.showToast(`🔄 ${reason} — Volviste a Un Jugador sin perder progreso`);
+      },
+    });
+    multiplayerClientRef.current = client;
+    return () => {
+      voiceManager.destroy();
+      proximityVoiceRef.current = null;
+      client.destroy();
+      multiplayerClientRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    proximityVoiceRef.current?.handleVisibilityOrPause(mode === 'PAUSED');
+  }, [mode]);
+
+  // Bartolomé Acuña Impenetrable Barrier when opening panels in live gameplay (with anti-abuse lockout/cooldown)
+  useEffect(() => {
+    const pushRoomBarrierSync = (activeFlag: boolean) => {
+      const sCurr = stateRef.current;
+      const plCurr = playerRef.current;
+      const rCurr = raftRef.current;
+      const activeTitle = sCurr.activeTitleId ? TITLE_MAP[sCurr.activeTitleId]?.name || '' : '';
+      multiplayerClientRef.current?.sendPlayerState(
+        {
+          id: sCurr.playerProfile.id,
+          name: sCurr.playerProfile.name || 'Lufro D. Marea',
+          country: sCurr.playerProfile.country || 'CO',
+          clanId: sCurr.clan.founded ? sCurr.clan.roomClanId || '' : '',
+          clanTag: sCurr.clan.founded ? sCurr.clan.tag : '',
+          titleName: activeTitle,
+          shipClass: getShipClassName(rCurr.level),
+          level: sCurr.level,
+          bounty: sCurr.bounty,
+          x: plCurr.x,
+          y: plCurr.y,
+          angle: plCurr.angle,
+          raftX: rCurr.x,
+          raftY: rCurr.y,
+          raftLevel: rCurr.level,
+          raftAngle: rCurr.angle,
+          onRaft: plCurr.onRaft,
+          swimming: plCurr.swimming,
+          piloting: plCurr.piloting,
+          donorSkin: Boolean(sCurr.donorUnlocked && sCurr.donorSkinEnabled),
+          hpPct: Math.round((sCurr.hp / Math.max(1, sCurr.maxHp)) * 100),
+          barrierActive: activeFlag,
+        },
+        true
+      );
+    };
+
+    if (mode !== 'PLAYING' || introRef.current.active) {
+      if (barrierActiveRef.current) {
+        barrierActiveRef.current = false;
+        setBarrierActive(false);
+        pushRoomBarrierSync(false);
+      }
+      prevUiOverlayOpenRef.current = uiOverlayOpen;
+      prevDialogueOverlayActiveRef.current = dialogueOverlayActive;
+      return;
+    }
+
+    const wasOpen = prevUiOverlayOpenRef.current;
+    const wasDialogueOpen = prevDialogueOverlayActiveRef.current;
+    prevUiOverlayOpenRef.current = uiOverlayOpen;
+    prevDialogueOverlayActiveRef.current = dialogueOverlayActive;
+
+    const dialogueJustStarted = dialogueOverlayActive && !wasDialogueOpen;
+
+    if ((uiOverlayOpen && !wasOpen) || (dialogueJustStarted && !barrierActiveRef.current)) {
+      const nowMs = Date.now();
+      const outsideSafeOrInCombat =
+        !isPointInSanctuaryOrSafeZone(playerRef.current.x, playerRef.current.y) ||
+        nowMs - lastCombatDamageAtRef.current < 8000 ||
+        enemiesRef.current.some(
+          (en) => en.hp > 0 && Math.hypot(en.x - playerRef.current.x, en.y - playerRef.current.y) < 420
+        );
+      const bypassLockout = dialogueOverlayActive && outsideSafeOrInCombat;
+
+      if (!bypassLockout && nowMs - lastCombatDamageAtRef.current < 3000) {
+        if (inMultiplayerRoom && nowMs - lastBarrierToastAtRef.current > 4000) {
+          lastBarrierToastAtRef.current = nowMs;
+          showToast('🤞 Bartolomé Acuña: «¡Aguanta 3s tras recibir golpe para levantar la barrera!»');
+        }
+        return;
+      }
+      if (!bypassLockout && nowMs < barrierCooldownUntilRef.current) {
+        const waitSec = Math.max(1, Math.ceil((barrierCooldownUntilRef.current - nowMs) / 1000));
+        if (inMultiplayerRoom && nowMs - lastBarrierToastAtRef.current > 4000) {
+          lastBarrierToastAtRef.current = nowMs;
+          showToast(`⏳ Barrera de Bartolomé enfriándose (${waitSec}s)`);
+        }
+        return;
+      }
+
+      barrierActiveRef.current = true;
+      setBarrierActive(true);
+      sfx.pickup(stateRef.current.sound);
+      pushRoomBarrierSync(true);
+
+      if (bypassLockout || nowMs - lastBarrierToastAtRef.current > 10000) {
+        lastBarrierToastAtRef.current = nowMs;
+        const capName = stateRef.current.playerProfile.name || 'Lufro-sempai';
+        const lines = [
+          `🤞 Bartolomé Acuña: «¡Bari-Bari! ¡Nadie toca a ${capName}-sempai mientras escucha a su tripulación!»`,
+          `🤞 Bartolomé Acuña: «¡Barrera desplegada! Revisa tranquilo, ¡soy tu fan #1!»`,
+          `🤞 Bartolomé Acuña: «¡Mi barrera es irrompible, sempai! Nada interrumpirá el aviso.»`,
+          `🤞 Bartolomé Acuña: «¡Que ni una bala ni un Rey del Mar te moleste ahora!»`,
+        ];
+        const line = lines[Math.floor(Math.random() * lines.length)];
+        showToast(line);
+        pushComic(
+          'Bartolomé Acuña',
+          '¡Aquí estoy, sempai! ¡Bari-Bari no Mi cubriéndote las espaldas!',
+          playerRef.current.x,
+          playerRef.current.y - 28,
+          '#34d399'
+        );
+      }
+    } else if (!uiOverlayOpen && wasOpen) {
+      if (barrierActiveRef.current) {
+        barrierActiveRef.current = false;
+        setBarrierActive(false);
+        barrierCooldownUntilRef.current = Date.now() + 5000;
+        pushRoomBarrierSync(false);
+      }
+    }
+  }, [dialogueOverlayActive, inMultiplayerRoom, isPointInSanctuaryOrSafeZone, mode, pushComic, showToast, uiOverlayOpen]);
+
   // Main 60FPS Simulation Loop
   useEffect(() => {
     let rafId = 0;
     let lastTs = performance.now();
 
     const step = (now: number) => {
+      const frameStartMs = performance.now();
       const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
       const dt = isGamePausedRef.current ? 0 : rawDt;
@@ -6419,6 +10028,12 @@ export default function App() {
           comicsRef.current[i].life -= dt;
           if (comicsRef.current[i].life <= 0) comicsRef.current.splice(i, 1);
         }
+        stepComicPaceQueue(
+          comicPaceRef.current,
+          comicsRef.current,
+          performance.now(),
+          () => eid++
+        );
 
         if (ic.phase === 'adrift') {
           pl.swimming = true;
@@ -6497,15 +10112,15 @@ export default function App() {
             });
             ic.phase = 'meet_vega';
             ic.phaseElapsed = 0;
-            ic.captionTitle = 'Acontecimientos de la Historia · Vice-Capitana Vega';
+            ic.captionTitle = 'Acontecimientos de la Historia · Vega';
             ic.captionText =
-              '«¡Agarra mi mano, náufrago! El océano ya no pertenece a nadie, pero juntos aún podemos seguir un último rumbo.»';
+              '«¡Agarra mi mano, capitán! El Gran Archipiélago guarda el Tesoro del Horizonte, pero piratas y el Gobierno Mundial vigilan cada isla.»';
             setIntroUi({ ...ic });
             if (!introCueRef.current.vegaLine1) {
               introCueRef.current.vegaLine1 = true;
               pushComic(
-                'Vice-Cap. Vega',
-                '¡Bienvenido a bordo! Soy Vega, vice-capitana. Los piratas y los leviatanes acechan todo el mar.',
+                'Vega',
+                '¡Bienvenido a bordo! Soy Vega, tu navegante. Reclutaremos una tripulación fiel e iremos por la cima del mar.',
                 raft.x,
                 raft.y - 16,
                 '#38bdf8'
@@ -6519,14 +10134,15 @@ export default function App() {
           if (!introCueRef.current.vegaLine1 && ic.phaseElapsed >= 0.2) {
             introCueRef.current.vegaLine1 = true;
             pushComic(
-              'Vice-Cap. Vega',
-              '¡Bienvenido a bordo! Soy Vega, vice-capitana. Los piratas y los leviatanes acechan todo el mar.',
+              'Vega',
+              '¡Bienvenido a bordo! Soy Vega, tu navegante. Reclutaremos una tripulación fiel e iremos por la cima del mar.',
               raft.x,
               raft.y - 16,
               '#38bdf8'
             );
           }
         }
+        camZoomRef.current += (1 - camZoomRef.current) * Math.min(1, rawDt * 4.5);
       } else if (!isGamePausedRef.current) {
         t.world += dt;
         s.elapsedSeconds += dt;
@@ -6535,13 +10151,46 @@ export default function App() {
           s.worldGovDecree = WORLD_GOV_DECREES[s.dayCount % WORLD_GOV_DECREES.length];
           s.marineThreat = Math.max(0, (s.marineThreat || 0) - 2);
           applyDailyStructureIncome(s);
+          const bgFactionSim = simulateBackgroundWorldFactions(s, weatherRef.current);
+          if (bgFactionSim.eventMessage) {
+            logWorldEvent(s, 'explore', bgFactionSim.eventMessage);
+          }
+          const dirStep = stepNonOmniscientFactionDirector(s);
+          if (dirStep.headlineArticle) {
+            s.newspaper.articles = [dirStep.headlineArticle, ...s.newspaper.articles].slice(0, 8);
+            s.newspaper.unread = true;
+            pushRoomNewsArticleIfConnected(dirStep.headlineArticle);
+          }
+          const myRankIdx = leaderboardRef.current.findIndex((p) => p.id === s.playerProfile.id);
+          const hemoRes = evaluateHemoNetwork(s, {
+            playerRank: myRankIdx >= 0 ? myRankIdx + 1 : null,
+            inSafeZone: isPointInSanctuaryOrSafeZone(pl.x, pl.y),
+          });
+          if (hemoRes.newsArticle) {
+            s.newspaper.articles = [hemoRes.newsArticle, ...s.newspaper.articles].slice(0, 8);
+            s.newspaper.unread = true;
+            pushRoomNewsArticleIfConnected(hemoRes.newsArticle);
+          }
+          const opDayRes = evaluateOnePieceEndgame(s, leaderboardRef.current);
+          if (opDayRes.headlineArticle) {
+            s.newspaper.articles = [opDayRes.headlineArticle, ...s.newspaper.articles].slice(0, 8);
+            s.newspaper.unread = true;
+            pushRoomNewsArticleIfConnected(opDayRes.headlineArticle);
+          }
           for (const child of s.family.children) {
             const age = s.dayCount - child.bornDay;
             if (age >= 4) child.stage = 'oficial';
             else if (age >= 2) child.stage = 'grumete';
           }
           publishDailyNewspaper(s.dayCount);
-          showToast(`Día ${s.dayCount}: ¡Nueva edición de El Correo del Horizonte!`);
+          showToast(
+            opDayRes.toastText ||
+              hemoRes.toastText ||
+              dirStep.toastText ||
+              bgFactionSim.eventMessage ||
+              `Día ${s.dayCount}: ¡Nueva edición de El Correo del Horizonte!`
+          );
+          uiDirtyRef.current = true;
         }
         if (s.elapsedSeconds >= 180 && !t.calmNotified) {
           t.calmNotified = true;
@@ -6584,7 +10233,7 @@ export default function App() {
         // Nano-repair Tech Module & Warship Purifier hull repair
         const hullRepairRate =
           (s.craftedTech.includes('tech_nanorep') ? 2.5 : 0) +
-          (hasWarshipPassive(s, 'wp_anti_radiacion') ? 1.5 : 0);
+          (hasWarshipPassive(s, 'wp_anti_radiacion') ? 1.0 : 0);
         if (hullRepairRate > 0 && s.raft.hp < s.raft.maxHp) {
           s.raft.hp = Math.min(s.raft.maxHp, s.raft.hp + hullRepairRate * dt);
           if (s.raft.hp >= 25 && s.raft.damagedMode) {
@@ -6594,9 +10243,18 @@ export default function App() {
           raft.hp = s.raft.hp;
         }
 
-        // Timers for hangover, EMP jamming, nuclear radiation, and child missions
+        // Timers for hangover, EMP jamming, nuclear radiation, Devil Fruit curse, Haki & Ancient Weapon
         if ((s.hangoverTimer || 0) > 0) {
           s.hangoverTimer = Math.max(0, (s.hangoverTimer || 0) - dt);
+        }
+        if ((s.devilFruitCurseTimer || 0) > 0) {
+          s.devilFruitCurseTimer = Math.max(0, (s.devilFruitCurseTimer || 0) - dt);
+        }
+        if (s.haki && (s.haki.conquerorCd || 0) > 0) {
+          s.haki.conquerorCd = Math.max(0, s.haki.conquerorCd - dt);
+        }
+        if ((s.ancientWeaponCd || 0) > 0) {
+          s.ancientWeaponCd = Math.max(0, (s.ancientWeaponCd || 0) - dt);
         }
         if ((s.jammedTimer || 0) > 0) {
           s.jammedTimer = s.shipRadioBuilt ? 0 : Math.max(0, (s.jammedTimer || 0) - dt);
@@ -6606,14 +10264,14 @@ export default function App() {
         );
         const radResist =
           (s.radiationSuitCrafted ? 0.9 : 0) +
-          (hasWarshipPassive(s, 'wp_anti_radiacion') ? 0.5 : 0);
+          (hasWarshipPassive(s, 'wp_anti_radiacion') ? 0.45 : 0);
         if (nearReactor && radResist < 0.85) {
           s.radiationExposure = Math.min(100, (s.radiationExposure || 0) + dt * 5.2 * (1 - radResist));
         } else if ((s.radiationExposure || 0) > 0) {
           const decay = s.radiationSuitCrafted ? 4.2 : 1.5;
           s.radiationExposure = Math.max(0, (s.radiationExposure || 0) - dt * decay);
         }
-        if ((s.radiationExposure || 0) >= 70 && !s.radiationSuitCrafted) {
+        if ((s.radiationExposure || 0) >= 70 && !s.radiationSuitCrafted && !barrierActiveRef.current) {
           s.hp = Math.max(0, s.hp - dt * 1.4);
           if (s.hp <= 0) {
             triggerPlayerDeath('radiation');
@@ -6625,24 +10283,33 @@ export default function App() {
           if (child.activeMission.remainingSec <= 0) {
             const mKind = child.activeMission.kind;
             const mTarget = child.activeMission.targetName;
+            const childMult = child.stage === 'oficial' ? 1.35 : 1;
+            const officerTag = child.stage === 'oficial' ? ' (Oficial)' : '';
             child.activeMission = null;
             if (mKind === 'explore') {
-              s.resources.mad += 4;
-              s.resources.cri += 1;
-              grantXpAndFame(45, 55);
-              showToast(`🧭 ${child.name} regresó de explorar ${mTarget}: +4 Mad · +1 Cristal`);
+              const madGain = Math.round(4 * childMult);
+              const criGain = child.stage === 'oficial' ? 2 : 1;
+              s.resources.mad += madGain;
+              s.resources.cri += criGain;
+              grantXpAndFame(Math.round(45 * childMult), Math.round(55 * childMult));
+              showToast(`🧭 ${child.name}${officerTag} regresó de explorar ${mTarget}: +${madGain} Mad · +${criGain} Cristal`);
             } else if (mKind === 'trade') {
-              s.resources.oro += 6;
-              s.resources.veg += 3;
-              s.resources.agu += 3;
-              grantXpAndFame(35, 45);
-              showToast(`⛵ ${child.name} completó comercio en ${mTarget}: +6 Oro · +3 Veg · +3 Agu`);
+              const oroGain = Math.round(6 * childMult);
+              const vegGain = Math.round(3 * childMult);
+              const aguGain = Math.round(3 * childMult);
+              s.resources.oro += oroGain;
+              s.resources.veg += vegGain;
+              s.resources.agu += aguGain;
+              grantXpAndFame(Math.round(35 * childMult), Math.round(45 * childMult));
+              showToast(`⛵ ${child.name}${officerTag} completó comercio en ${mTarget}: +${oroGain} Oro · +${vegGain} Veg · +${aguGain} Agu`);
             } else {
-              s.resources.oro += 6;
-              s.resources.hie += 3;
-              if (Math.random() < 0.05) s.resources.frag_epico += 1;
-              grantXpAndFame(70, 90);
-              showToast(`⚔️ ${child.name} volvió del saqueo a ${mTarget}: +6 Oro · +3 Hierro`);
+              const oroGain = Math.round(6 * childMult);
+              const hieGain = Math.round(3 * childMult);
+              s.resources.oro += oroGain;
+              s.resources.hie += hieGain;
+              if (Math.random() < (child.stage === 'oficial' ? 0.12 : 0.05)) s.resources.frag_epico += 1;
+              grantXpAndFame(Math.round(70 * childMult), Math.round(90 * childMult));
+              showToast(`⚔️ ${child.name}${officerTag} volvió del saqueo a ${mTarget}: +${oroGain} Oro · +${hieGain} Hierro`);
             }
             sfx.pickup(s.sound);
           }
@@ -6704,30 +10371,34 @@ export default function App() {
         if (gp.connected) {
           if (gp.pausePressed) setMode((p) => (p === 'PLAYING' ? 'PAUSED' : 'PLAYING'));
           if (gp.drawerPressed) setDrawerOpen((p) => !p);
-          if (gp.dashPressed) doDash();
-          if (gp.interactPressed) handleInteract();
-          if (gp.helmPressed) togglePiloting();
-          if (gp.nextSlotPressed || gp.prevSlotPressed) {
-            const stepDir = gp.nextSlotPressed ? 1 : -1;
-            s.equippedSlot = (s.equippedSlot + stepDir + s.hotbar.length) % s.hotbar.length;
-            syncUi();
+          if (!uiOverlayOpenRef.current) {
+            if (gp.dashPressed) doDash();
+            if (gp.interactPressed) handleInteract();
+            if (gp.helmPressed) togglePiloting();
+            if (gp.nextSlotPressed || gp.prevSlotPressed) {
+              const stepDir = gp.nextSlotPressed ? 1 : -1;
+              s.equippedSlot = (s.equippedSlot + stepDir + s.hotbar.length) % s.hotbar.length;
+              syncUi();
+            }
           }
         }
 
-        let ix = joyInputRef.current.x;
-        let iy = joyInputRef.current.y;
+        let ix = uiOverlayOpenRef.current ? 0 : joyInputRef.current.x;
+        let iy = uiOverlayOpenRef.current ? 0 : joyInputRef.current.y;
         if (Math.hypot(ix, iy) > 0.05) {
           pointerWorldRef.current.active = false;
         }
-        if (gp.connected && Math.hypot(gp.moveX, gp.moveY) > 0.1) {
-          ix += gp.moveX;
-          iy += gp.moveY;
-          pointerWorldRef.current.active = false;
+        if (!uiOverlayOpenRef.current) {
+          if (gp.connected && Math.hypot(gp.moveX, gp.moveY) > 0.1) {
+            ix += gp.moveX;
+            iy += gp.moveY;
+            pointerWorldRef.current.active = false;
+          }
+          if (keyInputRef.current.left) ix -= 1;
+          if (keyInputRef.current.right) ix += 1;
+          if (keyInputRef.current.up) iy -= 1;
+          if (keyInputRef.current.down) iy += 1;
         }
-        if (keyInputRef.current.left) ix -= 1;
-        if (keyInputRef.current.right) ix += 1;
-        if (keyInputRef.current.up) iy -= 1;
-        if (keyInputRef.current.down) iy += 1;
         const mag = Math.hypot(ix, iy);
         if (mag > 1) {
           ix /= mag;
@@ -6737,6 +10408,7 @@ export default function App() {
         const halfRaft = getRaftHalfSize(raft.level);
         const relicStats = getRelicTotals(s);
         const perf = computeVitalPerformanceModifiers(s);
+        const wasOnRaft = pl.onRaft;
         const wasSwimming = pl.swimming;
 
         const weatherSpdMult =
@@ -6750,10 +10422,18 @@ export default function App() {
 
         if (pl.piloting) {
           const raftSpd = computeRaftSpeed(s) * weatherSpdMult * perf.speedMult;
+          const shipMods = getShipModuleBonusTotals(s);
+          const oceanDrift = getOceanDriftAt(raft.x, raft.y, t.world);
+          const driftFactor = 1 - shipMods.currentResistance;
           raft.vx = raft.vx * 0.88 + ix * raftSpd * 0.12;
           raft.vy = raft.vy * 0.88 + iy * raftSpd * 0.12;
-          raft.x += raft.vx * dt;
-          raft.y += raft.vy * dt;
+          raft.x += (raft.vx + oceanDrift.vx * driftFactor) * dt;
+          raft.y += (raft.vy + oceanDrift.vy * driftFactor) * dt;
+          if (oceanDrift.inMaelstrom && performance.now() - lastMaelstromWarnRef.current > 8500) {
+            lastMaelstromWarnRef.current = performance.now();
+            pushPop(raft.x, raft.y - 26, '🌀 Remolino Oceánico', '#38bdf8');
+            showToast('🌀 ¡Corriente y remolino fuerte! Mejora el Timón del navío para estabilizar.');
+          }
 
           const bounded = resolveIslandBoundary(raft.x, raft.y, halfRaft * 0.85, islandsRef.current);
           if (bounded.collided) {
@@ -6761,6 +10441,38 @@ export default function App() {
             raft.y = bounded.y;
             raft.vx *= 0.2;
             raft.vy *= 0.2;
+          }
+          const shroudedClaimsPilot = multiplayerClientRef.current?.getClaimedIslands() || [];
+          for (const c of shroudedClaimsPilot) {
+            if (c.online || c.ownerId === s.playerProfile.id) continue;
+            const dxC = raft.x - c.x;
+            const dyC = raft.y - c.y;
+            const dC = Math.hypot(dxC, dyC) || 1;
+            const minR = c.radius + halfRaft * 0.85 + 22;
+            if (dC < minR) {
+              raft.x = c.x + (dxC / dC) * (minR + 2);
+              raft.y = c.y + (dyC / dC) * (minR + 2);
+              raft.vx *= 0.15;
+              raft.vy *= 0.15;
+              if (now - lastFogToastRef.current > 3500) {
+                lastFogToastRef.current = now;
+                pushPop(raft.x, raft.y - 26, '🌫️ Escudo de Niebla', '#94a3b8');
+                showToast(`🌫️ "${c.islandName}" está elevada bajo Escudo de Niebla (${c.ownerName} desconectado)`);
+              }
+            }
+          }
+
+          const remoteVesselsPilot = multiplayerClientRef.current?.getRemotePlayersForRender(0) || [];
+          const sepPilot = separateIntersectingVessels(
+            raft,
+            Boolean(s.raft.damagedMode && s.raft.level < 7),
+            remoteVesselsPilot,
+            enemiesRef.current
+          );
+          if (sepPilot.collided) {
+            const postSepBound = resolveIslandBoundary(raft.x, raft.y, halfRaft * 0.85, islandsRef.current);
+            raft.x = postSepBound.x;
+            raft.y = postSepBound.y;
           }
 
           if (Math.hypot(raft.vx, raft.vy) > 10) {
@@ -6788,6 +10500,36 @@ export default function App() {
           );
           raft.x = boundedRaft.x;
           raft.y = boundedRaft.y;
+          const shroudedClaimsDrift = multiplayerClientRef.current?.getClaimedIslands() || [];
+          for (const c of shroudedClaimsDrift) {
+            if (c.online || c.ownerId === s.playerProfile.id) continue;
+            const dxC = raft.x - c.x;
+            const dyC = raft.y - c.y;
+            const dC = Math.hypot(dxC, dyC) || 1;
+            const minR = c.radius + halfRaft * 0.85 + 22;
+            if (dC < minR) {
+              raft.x = c.x + (dxC / dC) * (minR + 2);
+              raft.y = c.y + (dyC / dC) * (minR + 2);
+            }
+          }
+
+          const remoteVesselsDrift = multiplayerClientRef.current?.getRemotePlayersForRender(0) || [];
+          const sepDrift = separateIntersectingVessels(
+            raft,
+            Boolean(s.raft.damagedMode && s.raft.level < 7),
+            remoteVesselsDrift,
+            enemiesRef.current
+          );
+          if (sepDrift.collided) {
+            const postSepBoundDrift = resolveIslandBoundary(
+              raft.x,
+              raft.y,
+              halfRaft * 0.85,
+              islandsRef.current
+            );
+            raft.x = postSepBoundDrift.x;
+            raft.y = postSepBoundDrift.y;
+          }
 
           const onRaftNow =
             !(s.raft.damagedMode && s.raft.level < 7) &&
@@ -6817,8 +10559,17 @@ export default function App() {
             sfx.dash(s.sound);
           }
 
+          if (
+            (wasOnRaft !== pl.onRaft || wasSwimming !== pl.swimming) &&
+            multiplayerClientRef.current?.isConnectedToRoom()
+          ) {
+            multiplayerClientRef.current.sendPlayerState(buildRoomPlayerSnapshot(), true);
+          }
+
           pl.inShelter = s.islandStructures.some(
             (st) =>
+              isBotStructureFriendly(st, s) &&
+              (st.hp === undefined || st.hp > 0) &&
               (st.kind === 'shelter' ||
                 st.kind === 'hq' ||
                 st.kind === 'nuclear_bunker' ||
@@ -6842,8 +10593,64 @@ export default function App() {
                   ? `¡Isla Peligrosa: ${currentIsland.name}!`
                   : `¡Isla descubierta: ${currentIsland.name}!`
               );
+              // Discover stranded crewmates when exploring new islands beyond the starting sector
+              const undiscoveredCrew = s.survivors.find(
+                (sv) => sv.id !== 'vega' && !sv.discovered && !sv.unlocked
+              );
+              if (undiscoveredCrew && (currentIsland.chunkKey !== '0,0' || s.discoveredIslands.length >= 2)) {
+                undiscoveredCrew.discovered = true;
+                const crewDef = SURVIVORS_CATALOG.find((c) => c.id === undiscoveredCrew.id);
+                if (crewDef) {
+                  logWorldEvent(
+                    s,
+                    'explore',
+                    `Encontraste a ${crewDef.name} (${crewDef.role}) varado en ${currentIsland.name}`
+                  );
+                  showToast(
+                    `🧭 ¡Superviviente hallado en ${currentIsland.name}: ${crewDef.name} (${crewDef.role})! Ya puedes reclutarlo.`
+                  );
+                  pushComic(
+                    crewDef.name,
+                    `¡Por fin una vela amiga en ${currentIsland.name}! Si tienes hueco en tu tripulación, me uno a la travesía.`,
+                    pl.x,
+                    pl.y - 26,
+                    crewDef.color
+                  );
+                }
+              }
               sfx.chest(s.sound);
               checkTitlesAndAchievements();
+            }
+          }
+
+          if (s.activeStoryMissionId) {
+            const activeSm = s.storyMissions.find((m) => m.id === s.activeStoryMissionId);
+            const activeDef = activeSm ? STORY_MISSION_MAP[activeSm.id] : undefined;
+            if (activeSm && activeDef && activeSm.status === 'active') {
+              const onTargetIsl = Boolean(
+                activeSm.targetIslandId && currentIsland?.id === activeSm.targetIslandId
+              );
+              const inMissionZone =
+                onTargetIsl ||
+                (typeof activeSm.markerX === 'number' &&
+                  typeof activeSm.markerY === 'number' &&
+                  Math.hypot(pl.x - activeSm.markerX, pl.y - activeSm.markerY) <=
+                    (activeSm.targetRadius || 240));
+              if (inMissionZone && !activeSm.arrivedAtTarget) {
+                activeSm.arrivedAtTarget = true;
+                showToast(`⚓ ¡Llegaste a la zona de misión: ${activeSm.targetZoneName || activeDef.title}!`);
+                sfx.pickup(s.sound);
+                uiDirtyRef.current = true;
+              }
+              if (inMissionZone && activeDef.goalType === 'visit') {
+                advanceMissionGoal(['visit'], 1, pl.x, pl.y);
+              } else if (
+                inMissionZone &&
+                activeDef.goalType === 'age' &&
+                (s.ageTier || 1) >= activeSm.target
+              ) {
+                advanceMissionGoal(['age'], activeSm.target, pl.x, pl.y);
+              }
             }
           }
 
@@ -6858,7 +10665,20 @@ export default function App() {
             prevSafeZoneIdRef.current = null;
           }
 
-          const baseSpd = pl.swimming ? 124 : pl.speed;
+          const dfCursedWater = pl.swimming && (s.devilFruitCurseTimer || 0) > 0;
+          if (dfCursedWater && !barrierActiveRef.current) {
+            s.hp = Math.max(0, s.hp - dt * 7.5);
+            if (performance.now() - lastDrownWarnRef.current > 3800) {
+              lastDrownWarnRef.current = performance.now();
+              pushPop(pl.x, pl.y - 26, '🌊 ¡Maldición Fruta del Demonio!', '#c084fc');
+              showToast('🌊 ¡Te hundes por la maldición de Fruta del Demonio! Un tripulante sin fruta acude a rescatarte.');
+            }
+            if (s.hp <= 0) {
+              triggerPlayerDeath('unknown', 'Maldición de Fruta del Demonio en el agua');
+            }
+          }
+
+          const baseSpd = pl.swimming ? (dfCursedWater ? 56 : 124) : pl.speed;
           const hangoverMult = (s.hangoverTimer || 0) > 0 ? 0.88 : 1;
           const moveSpd = baseSpd * (1 + relicStats.speedBonus) * perf.speedMult * hangoverMult;
           pl.vx = ix * moveSpd;
@@ -6866,51 +10686,81 @@ export default function App() {
           pl.x += pl.vx * dt;
           pl.y += pl.vy * dt;
 
-          // Island Access Control: Marina/Gov islands block interior entry & trigger immediate coastal defense if checkpoint is active
+          const shroudedClaimsWalk = multiplayerClientRef.current?.getClaimedIslands() || [];
+          for (const c of shroudedClaimsWalk) {
+            if (c.online || c.ownerId === s.playerProfile.id) continue;
+            const dxC = pl.x - c.x;
+            const dyC = pl.y - c.y;
+            const dC = Math.hypot(dxC, dyC) || 1;
+            const minR = c.radius + 16;
+            if (dC < minR) {
+              pl.x = c.x + (dxC / dC) * (minR + 2);
+              pl.y = c.y + (dyC / dC) * (minR + 2);
+              if (now - lastFogToastRef.current > 3500) {
+                lastFogToastRef.current = now;
+                pushPop(pl.x, pl.y - 26, '🌫️ Escudo de Niebla', '#94a3b8');
+                showToast(`🌫️ "${c.islandName}" está protegida por Escudo de Niebla hasta que regrese ${c.ownerName}`);
+              }
+            }
+          }
+
+          // Island Access Control: Marina/Gov HQ & Checkpoints block restricted interior & fire when hostile/wanted
           if (currentIsland && currentControl === 'marina_gov') {
             const marinaRel = s.kingdoms.find((k) => k.id === 'marina')?.relation ?? 0;
-            const activeCheckpoint = currentIsland.nodes.find(
-              (n) => n.kind === 'marine_checkpoint' && !n.depleted
-            );
-            if (activeCheckpoint && marinaRel < 25) {
-              const dxIsl = pl.x - currentIsland.x;
-              const dyIsl = pl.y - currentIsland.y;
-              const distIsl = Math.hypot(dxIsl, dyIsl) || 1;
-              const restrictR = currentIsland.radius * 0.66;
-              if (distIsl < restrictR) {
-                pl.x = currentIsland.x + (dxIsl / distIsl) * restrictR;
-                pl.y = currentIsland.y + (dyIsl / distIsl) * restrictR;
+            const wantedNow = getMarineWantedLevel(s);
+            const activeMarineBase =
+              currentIsland.nodes.find((n) => n.kind === 'marine_hq' && !n.depleted) ||
+              currentIsland.nodes.find((n) => n.kind === 'marine_checkpoint' && !n.depleted);
+            if (activeMarineBase && (marinaRel < 20 || wantedNow.stars >= 1)) {
+              const dxIsl = pl.x - activeMarineBase.x;
+              const dyIsl = pl.y - activeMarineBase.y;
+              const distBase = Math.hypot(dxIsl, dyIsl) || 1;
+              const restrictR = activeMarineBase.kind === 'marine_hq' ? 88 : Math.round(currentIsland.radius * 0.56);
+              if (distBase < restrictR) {
+                pl.x = activeMarineBase.x + (dxIsl / distBase) * restrictR;
+                pl.y = activeMarineBase.y + (dyIsl / distBase) * restrictR;
                 if (t.islandDefenseCd <= 0) {
                   t.islandDefenseCd = 3.5;
-                  pushPop(pl.x, pl.y - 26, '⚓ ¡Acceso Denegado!', '#60a5fa');
-                  showToast('⚓ Isla controlada por La Marina: destruye el Puesto de Control costero para entrar');
+                  pushPop(pl.x, pl.y - 26, '⚓ ¡Acceso Restringido!', '#60a5fa');
+                  showToast(
+                    activeMarineBase.kind === 'marine_hq'
+                      ? '🏛️ Zona Militar de La Marina: derrumba sus muros o el Cuartel General para capturarla'
+                      : '⚓ Isla controlada por La Marina: destruye el Puesto de Control costero para entrar'
+                  );
                 }
               }
-              if (t.islandDefenseCd <= 0) {
-                t.islandDefenseCd = 7.5;
+              if (t.islandDefenseCd <= 0 && (distBase < restrictR + 75 || wantedNow.stars >= 1)) {
+                t.islandDefenseCd = 6.5;
                 const nearbyMarina = enemiesRef.current.filter(
                   (en) =>
                     getEnemyFaction(en) === 'marina_gov' &&
-                    Math.hypot(en.x - activeCheckpoint.x, en.y - activeCheckpoint.y) < 320
+                    Math.hypot(en.x - activeMarineBase.x, en.y - activeMarineBase.y) < 340
                 ).length;
-                if (nearbyMarina < 2) {
-                  spawnEnemyNear('marine_patrol', activeCheckpoint.x + 26, activeCheckpoint.y + 18, undefined, 1, { noTerritory: true });
+                if (nearbyMarina < 3) {
+                  spawnEnemyNear(
+                    activeMarineBase.kind === 'marine_hq' && nearbyMarina === 0 ? 'marine_captain' : 'marine_patrol',
+                    activeMarineBase.x + 26,
+                    activeMarineBase.y + 18,
+                    undefined,
+                    1,
+                    { homeX: activeMarineBase.x, homeY: activeMarineBase.y, territoryRadius: 340 }
+                  );
                 }
-                const angShot = Math.atan2(pl.y - activeCheckpoint.y, pl.x - activeCheckpoint.x);
+                const angShot = Math.atan2(pl.y - activeMarineBase.y, pl.x - activeMarineBase.x);
                 projectilesRef.current.push({
                   id: eid++,
                   fromPlayer: false,
                   faction: 'marina_gov',
                   kind: 'enemy_shot',
-                  x: activeCheckpoint.x,
-                  y: activeCheckpoint.y,
-                  vx: Math.cos(angShot) * 280,
-                  vy: Math.sin(angShot) * 280,
-                  dmg: 14,
-                  life: 1.4,
+                  x: activeMarineBase.x,
+                  y: activeMarineBase.y,
+                  vx: Math.cos(angShot) * 290,
+                  vy: Math.sin(angShot) * 290,
+                  dmg: activeMarineBase.kind === 'marine_hq' ? 18 : 14,
+                  life: 1.45,
                   color: '#60a5fa',
                 });
-                logWorldEvent(s, 'marina', `Defensas de La Marina repelieron tu intento de entrada en ${currentIsland.name}`);
+                logWorldEvent(s, 'marina', `Defensas de La Marina repelieron tu intrusión en ${currentIsland.name}`);
               }
             }
           }
@@ -6965,19 +10815,44 @@ export default function App() {
 
         camRef.current.x += (pl.x - camRef.current.x) * Math.min(1, dt * 8);
         camRef.current.y += (pl.y - camRef.current.y) * Math.min(1, dt * 8);
+        const targetCamZoom = pl.piloting
+          ? raft.level >= 7
+            ? 0.5
+            : raft.level >= 5
+              ? 0.58
+              : raft.level >= 3
+                ? 0.66
+                : 0.76
+          : 1.0;
+        camZoomRef.current += (targetCamZoom - camZoomRef.current) * Math.min(1, dt * 4.2);
 
         const stRegen =
           (pl.onRaft || pl.inShelter ? 24 : 12) *
-          (hasDestiny(s, 'alquimia_t2') ? 1.3 : 1) *
+          (hasDestiny(s, 'alquimia_t2') ? 1 + DESTINY_MODIFIERS.alquimia_t2_staminaRegen : 1) *
           perf.staminaRegenMult;
         if (s.st < s.maxSt) s.st = Math.min(s.maxSt, s.st + stRegen * dt);
 
-        const passiveHpRegen =
-          (hasDestiny(s, 'alquimia_master') ? 2.2 : 0) +
+        const rawPassiveHpRegen =
+          (hasDestiny(s, 'alquimia_master') ? DESTINY_MODIFIERS.alquimia_master_hpRegen : 0) +
           relicStats.hpRegen +
           (pl.inShelter ? 4.5 : 0);
+        const passiveHpRegen = pl.inShelter
+          ? rawPassiveHpRegen
+          : computeSoftCappedRegen(rawPassiveHpRegen);
         if (passiveHpRegen > 0 && s.hp < s.maxHp) {
           s.hp = Math.min(s.maxHp, s.hp + passiveHpRegen * dt);
+        }
+
+        if (isCursedFogOceanAt(pl.x, pl.y) && !pl.inShelter) {
+          const nowMs = performance.now();
+          if (nowMs - lastCursedFogWarnRef.current > 15000) {
+            lastCursedFogWarnRef.current = nowMs;
+            pushPop(pl.x, pl.y - 26, '🌫️ Niebla Maldita', '#a3e635');
+            showToast('🌫️ ¡Atraviesas un banco de Niebla Maldita! Acechan almas errantes.');
+            if (!isPointInSanctuaryOrSafeZone(pl.x, pl.y) && enemiesRef.current.length < 7) {
+              spawnEnemyNear(Math.random() < 0.6 ? 'zombie_walker' : 'zombie_spitter');
+            }
+          }
         }
 
         // Tick Player Vital Needs, Situational Combat States & Psychological State
@@ -7014,7 +10889,7 @@ export default function App() {
             '#e879f9'
           );
         }
-        if (needsOutcome.hpDrain > 0) {
+        if (needsOutcome.hpDrain > 0 && !barrierActiveRef.current) {
           s.hp = Math.max(0, s.hp - needsOutcome.hpDrain);
           if (s.hp <= 0) {
             triggerPlayerDeath('needs');
@@ -7037,8 +10912,8 @@ export default function App() {
         if (s.vegaMarried) {
           t.vegaProtectCd -= dt;
           if (t.vegaProtectCd <= 0) {
-            t.vegaProtectCd = 10.0;
-            const vegaDmg = 180 + s.level * 26;
+            t.vegaProtectCd = 14.0;
+            const vegaDmg = 110 + s.level * 14;
             const vegaRange = 1150;
             let hitByVega = 0;
             for (let ei = enemiesRef.current.length - 1; ei >= 0; ei--) {
@@ -7046,6 +10921,7 @@ export default function App() {
               if (Math.hypot(en.x - pl.x, en.y - pl.y) > vegaRange) continue;
               const dmgDealt = en.isLeviathan ? Math.round(vegaDmg * 0.35) : vegaDmg;
               en.hp -= dmgDealt;
+              syncRoomEnemyDamage(en, dmgDealt);
               en.hitT = 0.28;
               en.provoked = true;
               hitByVega += 1;
@@ -7072,7 +10948,7 @@ export default function App() {
             if (hitByVega > 0) {
               timersRef.current.shake = 0.65;
               pushComic(
-                'Vice-Cap. Vega',
+                'Vega',
                 `¡Nadie toca a mi Amorcito Hermoso! (${hitByVega} enemigos barridos)`,
                 pl.x,
                 pl.y - 28,
@@ -7085,10 +10961,11 @@ export default function App() {
           }
         }
 
-        // Island Structures (Extractors, AoE Mills, Markets, Watchtowers, Turrets)
+        // Island Structures (Extractors, AoE Mills, Markets, Watchtowers, Turrets - friendly only)
         const harvestBonusMult = s.aoeUpgrades?.includes('cosecha_imperial') ? 1.5 : 1;
         for (const st of s.islandStructures) {
           if (st.hp !== undefined && st.hp <= 0) continue;
+          if (!isBotStructureFriendly(st, s)) continue;
           st.timer += dt;
           if (st.kind === 'extractor' && st.timer >= 14) {
             st.timer = 0;
@@ -7151,28 +11028,38 @@ export default function App() {
           }
         }
 
-        // Balanced Island Renewal: each island periodically regrows at most 1 depleted wood/iron/coal node
-        for (const isl of islandsRef.current) {
-          isl.regenTimer = (isl.regenTimer || 0) + dt;
-          if (isl.regenTimer >= 45) {
-            isl.regenTimer = 0;
-            const renewable = isl.nodes.filter(
-              (n) =>
-                n.depleted &&
-                (n.kind === 'tree' || n.kind === 'iron' || n.kind === 'coal')
-            );
-            if (renewable.length > 0) {
-              const pickNode = renewable[Math.floor(Math.random() * renewable.length)];
-              pickNode.depleted = false;
-              pickNode.hp = pickNode.maxHp;
-              if (Math.hypot(pickNode.x - pl.x, pickNode.y - pl.y) < 900) {
-                const label =
-                  pickNode.kind === 'tree'
-                    ? '🌱 +1 Árbol renovado'
-                    : pickNode.kind === 'iron'
-                      ? '⛏️ +1 Hierro renovado'
-                      : '🪨 +1 Carbón renovado';
-                pushPop(pickNode.x, pickNode.y - 18, label, '#34d399');
+        // Finite Minerals + Slow Botanical Renewal: mineral veins are finite; only trees slowly regrow on non-barren islands
+        const isBotLeaderForRegrow =
+          !multiplayerClientRef.current?.isConnectedToRoom() ||
+          multiplayerClientRef.current.isRoomBotLeader() !== false;
+        if (isBotLeaderForRegrow) {
+          for (const isl of islandsRef.current) {
+            if (isl.biome === 'desierto' || isl.biome === 'volcanica' || isl.biome === 'chatarra') continue;
+            isl.regenTimer = (isl.regenTimer || 0) + dt;
+            if (isl.regenTimer >= 135) {
+              isl.regenTimer = 0;
+              const renewable = isl.nodes.filter((n) => n.depleted && n.kind === 'tree');
+              if (renewable.length > 0) {
+                const pickNode = renewable[Math.floor(Math.random() * renewable.length)];
+                pickNode.depleted = false;
+                pickNode.hp = pickNode.maxHp;
+                if (multiplayerClientRef.current?.isConnectedToRoom()) {
+                  roomTeamAgentRef.current.publishWorldDelta(multiplayerClientRef.current, {
+                    id: pickNode.id,
+                    kind: 'resource_node',
+                    nodeKind: 'tree',
+                    islandId: isl.id,
+                    x: pickNode.x,
+                    y: pickNode.y,
+                    hp: pickNode.maxHp,
+                    maxHp: pickNode.maxHp,
+                    depleted: false,
+                    updatedBy: s.playerProfile.name || 'Capitán',
+                  });
+                }
+                if (Math.hypot(pickNode.x - pl.x, pickNode.y - pl.y) < 900) {
+                  pushPop(pickNode.x, pickNode.y - 18, '🌱 +1 Brote de Madera', '#34d399');
+                }
               }
             }
           }
@@ -7281,6 +11168,7 @@ export default function App() {
                 const eIdx = enemiesRef.current.indexOf(nearEnemy);
                 const dmg = Math.round(16 * guardDmgBoost);
                 nearEnemy.hp -= dmg;
+                syncRoomEnemyDamage(nearEnemy, dmg);
                 nearEnemy.hitT = 0.12;
                 pushPop(nearEnemy.x, nearEnemy.y - 16, `-${dmg} Guardia`, '#60a5fa');
                 if (nearEnemy.hp <= 0 && eIdx >= 0) handleEnemyDefeated(eIdx);
@@ -7372,22 +11260,46 @@ export default function App() {
           pushPop(raft.x, raft.y - 26, '+1 Agua', '#38bdf8');
         }
 
-        // Beto passive stew
+        // Sanjo & Choppo passives
         const betoLv = getSurvivorLevel(s, 'beto');
-        if (betoLv > 0) {
+        const choppoLv = getSurvivorLevel(s, 'choppo');
+        if (betoLv > 0 || choppoLv > 0) {
           t.beto += dt;
-          if (t.beto >= Math.max(14, 28 - betoLv * 2)) {
+          if (t.beto >= Math.max(18, 34 - Math.max(betoLv, choppoLv) * 2)) {
             t.beto = 0;
-            s.resources.gui += 1;
-            if (s.hp < s.maxHp) s.hp = Math.min(s.maxHp, s.hp + 8 + betoLv * 3);
-            pushComic('Beto', '¡Salió guiso fresco de la olla!', raft.x, raft.y, '#34d399');
+            if (betoLv > 0) {
+              s.resources.gui += 1;
+              if (s.hp < s.maxHp) s.hp = Math.min(s.maxHp, s.hp + 5 + betoLv * 2);
+              pushComic('Sanjo', '¡Salió guiso fresco de la olla!', raft.x, raft.y, '#34d399');
+            }
+            if (choppoLv > 0) {
+              if (s.hp < s.maxHp) s.hp = Math.min(s.maxHp, s.hp + 4 + Math.round(choppoLv * 2.5));
+              s.vitals.fatigue = Math.min(100, s.vitals.fatigue + 4 + choppoLv * 1.5);
+              s.radiationExposure = Math.max(0, (s.radiationExposure || 0) - (3 + choppoLv * 1.5));
+              if (betoLv === 0) {
+                pushComic('Choppo', '¡Tónico herbal listo para la tripulación!', raft.x, raft.y, '#fda4af');
+              }
+            }
           }
         }
 
         // Island Wildlife & Monster AI (pack wolves, charging boars, skittish farm fauna)
+        const isRoomAnimalSyncActive = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+        const localAnimalAuthId =
+          multiplayerClientRef.current?.getLocalPlayerId() || s.playerProfile.id;
+        const remotePlsForAnimalAuth = isRoomAnimalSyncActive
+          ? multiplayerClientRef.current!.getRemotePlayersForRender(0)
+          : [];
         for (const a of animalsRef.current) {
           a.hitT = Math.max(0, a.hitT - dt);
           a.cd = Math.max(0, a.cd - dt);
+          if (
+            isRoomAnimalSyncActive &&
+            a.syncId &&
+            !isLocalAuthorityForAnimal(a, localAnimalAuthId, pl.x, pl.y, remotePlsForAnimalAuth)
+          ) {
+            continue;
+          }
           const isl = islandsRef.current.find((x) => x.id === a.islandId);
           if (!isl || Math.abs(a.x - pl.x) > 1200 || Math.abs(a.y - pl.y) > 1200) continue;
 
@@ -7409,20 +11321,26 @@ export default function App() {
             pl.invT <= 0 &&
             !isPointInSafeZoneIsland(pl.x, pl.y, islandsRef.current)
           ) {
-            a.cd = 1.25;
-            pl.invT = 0.45;
-            const wildDmg = Math.max(1, Math.round(a.dmg * perf.defenseMult));
-            s.hp = Math.max(0, s.hp - wildDmg);
-            const wildRatio = wildDmg / Math.max(1, s.maxHp);
-            const dmgMood = registerPlayerDamageMood(s, wildRatio);
-            if (dmgMood.newMoodAlert) showToast(dmgMood.newMoodAlert);
-            const sitDmgWild = registerCombatActionIntensity(s, { tookDamageRatio: wildRatio });
-            if (sitDmgWild.alert) showToast(sitDmgWild.alert);
-            sfx.hurt(s.sound);
-            pushPop(pl.x, pl.y - 18, `-${wildDmg} (${a.name.split(' ')[0]})`, '#fb7185');
-            if (s.hp <= 0) {
-              triggerPlayerDeath('animal', a.name);
-              break;
+            if (barrierActiveRef.current) {
+              a.cd = 1.05;
+              emitBarrierBlockFeedback(pl.x, pl.y);
+            } else {
+              a.cd = 1.25;
+              pl.invT = 0.45;
+              lastCombatDamageAtRef.current = Date.now();
+              const wildDmg = Math.max(1, Math.round(a.dmg * perf.defenseMult));
+              s.hp = Math.max(0, s.hp - wildDmg);
+              const wildRatio = wildDmg / Math.max(1, s.maxHp);
+              const dmgMood = registerPlayerDamageMood(s, wildRatio);
+              if (dmgMood.newMoodAlert) showToast(dmgMood.newMoodAlert);
+              const sitDmgWild = registerCombatActionIntensity(s, { tookDamageRatio: wildRatio });
+              if (sitDmgWild.alert) showToast(sitDmgWild.alert);
+              sfx.hurt(s.sound);
+              pushPop(pl.x, pl.y - 18, `-${wildDmg} (${a.name.split(' ')[0]})`, '#fb7185');
+              if (s.hp <= 0) {
+                triggerPlayerDeath('animal', a.name);
+                break;
+              }
             }
           }
 
@@ -7441,80 +11359,282 @@ export default function App() {
           }
         }
 
-        // Human Crew AI (mood-driven fire cadence, smart threat priority, tactical callouts)
-        const crewPassiveMult = hasWarshipPassive(s, 'wp_cubierta_tripulacion') ? 1.22 : 1;
-        for (const sv of s.survivors) {
-          if (!sv.unlocked) continue;
+        if (isRoomAnimalSyncActive) {
+          const isAnimalAuthFn = (an: AnimalEntity) =>
+            isLocalAuthorityForAnimal(an, localAnimalAuthId, pl.x, pl.y, remotePlsForAnimalAuth);
+          roomWorldSyncRef.current.stepNonAuthorityAnimalInterpolation(
+            animalsRef.current,
+            dt,
+            isAnimalAuthFn
+          );
+          const animalPosUpdates = roomWorldSyncRef.current.collectOwnedAnimalPositionUpdates(
+            animalsRef.current,
+            localAnimalAuthId,
+            pl.x,
+            pl.y,
+            isAnimalAuthFn
+          );
+          if (animalPosUpdates) {
+            multiplayerClientRef.current?.sendRoomAnimalPositions(animalPosUpdates);
+          }
+          const nowAnMs = performance.now();
+          if (nowAnMs - lastRoomAnimalSyncCheckAtRef.current >= 950) {
+            lastRoomAnimalSyncCheckAtRef.current = nowAnMs;
+            const toRegAnimals = roomWorldSyncRef.current.collectUnsyncedNearbyAnimals(
+              animalsRef.current,
+              localAnimalAuthId,
+              pl.x,
+              pl.y
+            );
+            if (toRegAnimals.length > 0) {
+              multiplayerClientRef.current?.syncRoomAnimals(toRegAnimals);
+            }
+          }
+        }
+
+        // Human Crew AI (progressive level scale, mood-driven cadence, island personalities, rescue & strict no-swim)
+        const dockIsl =
+          islandsRef.current.find(
+            (isl) => Math.hypot(raft.x - isl.x, raft.y - isl.y) < isl.radius + 130
+          ) || null;
+        const enemyNearTeam = enemiesRef.current.some(
+          (e) =>
+            !e.isLeviathan &&
+            (Math.hypot(e.x - raft.x, e.y - raft.y) < 380 ||
+              Math.hypot(e.x - pl.x, e.y - pl.y) < 340)
+        );
+        const needsRescue = pl.swimming && (s.devilFruitCurseTimer || 0) > 0 && s.hp > 0;
+        let rescuerSvId: SurvivorId | null = null;
+        if (needsRescue) {
+          let bestDist = Infinity;
+          for (const sv of s.survivors) {
+            if (!sv.unlocked) continue;
+            const cDef = SURVIVORS_CATALOG.find((c) => c.id === sv.id);
+            if (!cDef || cDef.hasDevilFruit) continue;
+            const prevLive = npcLiveStatesRef.current[sv.id];
+            const lx = prevLive ? prevLive.x : raft.x;
+            const ly = prevLive ? prevLive.y : raft.y;
+            const d = Math.hypot(pl.x - lx, pl.y - ly);
+            if (d < bestDist) {
+              bestDist = d;
+              rescuerSvId = sv.id;
+            }
+          }
+        }
+
+        const unlockedForVisual = s.survivors.filter((sv) => sv.unlocked);
+        unlockedForVisual.forEach((sv, idx) => {
           const def = SURVIVORS_CATALOG.find((c) => c.id === sv.id);
-          if (!def) continue;
+          if (!def) return;
+
+          const npcMood = getNpcMoodState(s, sv.id);
+          const existing = npcLiveStatesRef.current[sv.id];
+          const live: NpcLiveVisualState = existing || {
+            animState: 'walking',
+            mood: npcMood.mood,
+            activityLabel: 'A bordo',
+            speakingUntil: 0,
+            viaAi: false,
+            x: raft.x,
+            y: raft.y,
+            foragingIsland: false,
+            rescuingPlayer: false,
+            onLand: false,
+          };
+          live.mood = npcMood.mood;
 
           crewCooldownsRef.current[sv.id] = Math.max(0, (crewCooldownsRef.current[sv.id] || 0) - dt);
           if (crewCooldownsRef.current[sv.id] <= 0 && enemiesRef.current.length > 0) {
-            const npcMood = getNpcMoodState(s, sv.id);
             const aiDecision = evaluateCrewHumanAi(
               sv,
               def,
               npcMood,
               enemiesRef.current,
               raft,
-              halfRaft
+              halfRaft,
+              s
             );
             if (aiDecision.targetIndex >= 0) {
               const target = enemiesRef.current[aiDecision.targetIndex];
-              crewCooldownsRef.current[sv.id] = Math.max(
-                0.35,
-                ((def.attackCd - sv.level * 0.06) * aiDecision.cdMult) / crewPassiveMult
-              );
-              const dmg = Math.round(
-                def.attackDmg * (1 + (sv.level - 1) * 0.25) * aiDecision.dmgMult * crewPassiveMult
-              );
-              const ang = Math.atan2(target.y - raft.y, target.x - raft.x);
+              if (!isPointInSanctuaryOrSafeZone(target.x, target.y) && !isPointInSanctuaryOrSafeZone(raft.x, raft.y)) {
+                crewCooldownsRef.current[sv.id] = Math.max(0.35, def.attackCd * aiDecision.cdMult);
+                const dmg = Math.round(def.attackDmg * aiDecision.dmgMult);
+                const originX = live.foragingIsland ? live.x : raft.x;
+                const originY = live.foragingIsland ? live.y : raft.y;
+                const ang = Math.atan2(target.y - originY, target.x - originX);
 
-              if (aiDecision.tacticalCallout) {
-                pushComic(def.name, aiDecision.tacticalCallout, raft.x, raft.y - 12, def.color);
-              }
+                if (aiDecision.tacticalCallout) {
+                  pushComic(def.name, aiDecision.tacticalCallout, originX, originY - 12, def.color);
+                }
 
-              if (def.isRanged) {
-                projectilesRef.current.push({
-                  id: eid++,
-                  fromPlayer: true,
-                  kind: sv.id === 'nerea' ? 'harpoon' : 'bullet',
-                  x: raft.x + Math.cos(ang) * 16,
-                  y: raft.y + Math.sin(ang) * 16,
-                  vx: Math.cos(ang) * 500,
-                  vy: Math.sin(ang) * 500,
-                  dmg,
-                  life: 0.95,
-                  color: def.color,
-                });
-              } else {
-                slashesRef.current.push({
-                  x: raft.x + Math.cos(ang) * (halfRaft * 0.6),
-                  y: raft.y + Math.sin(ang) * (halfRaft * 0.6),
-                  angle: ang,
-                  reach: 45,
-                  life: 0.16,
-                  maxLife: 0.16,
-                  color: def.color,
-                });
-                target.hp -= dmg;
-                target.hitT = 0.12;
-                target.provoked = true;
-                target.stealProgress = Math.max(0, target.stealProgress - 1.5);
-                target.x += Math.cos(ang) * 26;
-                target.y += Math.sin(ang) * 26;
-                sfx.hit(s.sound);
-                pushPop(target.x, target.y - 16, `-${dmg} (${def.name.split(' ')[0]})`, def.color);
-                if (target.hp <= 0) handleEnemyDefeated(aiDecision.targetIndex);
+                if (def.isRanged) {
+                  projectilesRef.current.push({
+                    id: eid++,
+                    fromPlayer: true,
+                    kind: sv.id === 'nerea' ? 'harpoon' : 'bullet',
+                    x: originX + Math.cos(ang) * 16,
+                    y: originY + Math.sin(ang) * 16,
+                    vx: Math.cos(ang) * 500,
+                    vy: Math.sin(ang) * 500,
+                    dmg,
+                    life: 0.95,
+                    color: def.color,
+                  });
+                } else {
+                  slashesRef.current.push({
+                    x: originX + Math.cos(ang) * (halfRaft * 0.6),
+                    y: originY + Math.sin(ang) * (halfRaft * 0.6),
+                    angle: ang,
+                    reach: 45,
+                    life: 0.16,
+                    maxLife: 0.16,
+                    color: def.color,
+                  });
+                  target.hp -= dmg;
+                  syncRoomEnemyDamage(target, dmg);
+                  target.hitT = 0.12;
+                  target.provoked = true;
+                  target.stealProgress = Math.max(0, target.stealProgress - 1.5);
+                  target.x += Math.cos(ang) * 26;
+                  target.y += Math.sin(ang) * 26;
+                  sfx.hit(s.sound);
+                  pushPop(target.x, target.y - 16, `-${dmg} (${def.name.split(' ')[0]})`, def.color);
+                  if (target.hp <= 0) handleEnemyDefeated(aiDecision.targetIndex);
+                }
               }
             }
           }
+
+          // Strictly No-Swim Rule (unless raft.damagedMode OR non-DF crewmate rescuing cursed captain)
+          if (rescuerSvId === sv.id && needsRescue) {
+            live.rescuingPlayer = true;
+            live.foragingIsland = false;
+            live.onLand = false;
+            live.animState = 'swimming';
+            live.activityLabel = 'Rescatando';
+            const rdx = pl.x - live.x;
+            const rdy = pl.y - live.y;
+            const rDist = Math.hypot(rdx, rdy);
+            if (rDist > 26) {
+              live.x += (rdx / rDist) * 230 * dt;
+              live.y += (rdy / rDist) * 230 * dt;
+            } else {
+              if (!s.raft.damagedMode || s.raft.level >= 7) {
+                pl.x = raft.x;
+                pl.y = raft.y;
+                pl.swimming = false;
+                pl.onRaft = true;
+              } else if (dockIsl) {
+                const angBack = Math.atan2(pl.y - dockIsl.y, pl.x - dockIsl.x);
+                pl.x = dockIsl.x + Math.cos(angBack) * Math.max(20, dockIsl.radius * 0.45);
+                pl.y = dockIsl.y + Math.sin(angBack) * Math.max(20, dockIsl.radius * 0.45);
+                pl.swimming = false;
+                pl.onIsland = true;
+              } else {
+                pl.x = raft.x;
+                pl.y = raft.y;
+              }
+              s.hp = Math.min(s.maxHp, s.hp + 14);
+              live.rescuingPlayer = false;
+              live.animState = 'walking';
+              live.x = raft.x;
+              live.y = raft.y;
+              sfx.pickup(s.sound);
+              pushPop(pl.x, pl.y - 26, `🛟 ¡Rescatado por ${def.name.split(' ')[0]}!`, '#34d399');
+              pushComic(
+                def.name,
+                '¡Te saqué a salvo del agua, capitán! ¡Cuidado con esa maldición!',
+                raft.x,
+                raft.y - 16,
+                def.color
+              );
+            }
+          } else if (s.raft.damagedMode && idx === 0) {
+            live.rescuingPlayer = false;
+            live.foragingIsland = false;
+            live.onLand = false;
+            live.animState = 'swimming';
+            live.activityLabel = 'A flote';
+            live.x = raft.x;
+            live.y = raft.y;
+          } else if (
+            dockIsl &&
+            !pl.piloting &&
+            !enemyNearTeam &&
+            (crewCooldownsRef.current[sv.id] || 0) <= 0.05 &&
+            (pl.onIsland || Math.hypot(raft.x - dockIsl.x, raft.y - dockIsl.y) < dockIsl.radius + 95)
+          ) {
+            const angToRaft = Math.atan2(raft.y - dockIsl.y, raft.x - dockIsl.x);
+            const shoreAng = angToRaft + (idx - 2) * 0.42;
+            const shoreR = Math.max(24, Math.min(dockIsl.radius * 0.65, dockIsl.radius * 0.48));
+            const targetShoreX =
+              dockIsl.x + Math.cos(shoreAng) * shoreR + Math.sin(t.world * 0.55 + idx) * 12;
+            const targetShoreY =
+              dockIsl.y + Math.sin(shoreAng) * shoreR + Math.cos(t.world * 0.48 + idx) * 12;
+            if (!live.foragingIsland) {
+              live.x = targetShoreX;
+              live.y = targetShoreY;
+            } else {
+              live.x += (targetShoreX - live.x) * Math.min(1, dt * 3.5);
+              live.y += (targetShoreY - live.y) * Math.min(1, dt * 3.5);
+            }
+            live.foragingIsland = true;
+            live.rescuingPlayer = false;
+            live.onLand = true;
+            const actPool = def.islandActivityPool || ['Explorando isla'];
+            const actIdx = Math.floor((t.world * 0.16 + idx * 1.3) % actPool.length);
+            live.activityLabel = actPool[actIdx] || 'Explorando';
+            live.animState = (t.world + idx * 1.5) % 4.5 > 2.4 ? 'interacting' : 'walking';
+            if (def.islandQuips && def.islandQuips.length > 0 && Math.random() < dt * 0.045 && live.speakingUntil < t.world) {
+              const q = def.islandQuips[Math.floor(Math.random() * def.islandQuips.length)];
+              live.speakingUntil = t.world + 4.5;
+              live.lastSpeech = q;
+              pushComic(def.name, q, live.x, live.y - 16, def.color);
+            }
+          } else {
+            live.foragingIsland = false;
+            live.rescuingPlayer = false;
+            live.onLand = false;
+            live.x = raft.x;
+            live.y = raft.y;
+            live.animState = (t.world + idx * 1.7) % 6 > 4.2 ? 'interacting' : 'walking';
+            live.activityLabel = (crewCooldownsRef.current[sv.id] || 0) > 0.1 ? 'Combate' : 'A bordo';
+          }
+
+          npcLiveStatesRef.current[sv.id] = live;
+        });
+
+        const playerIslandForStories =
+          islandsRef.current.find((x) => pointInIsland(pl.x, pl.y, x)) || dockIsl;
+        const campfireStory = stepCrewCampfireStories({
+          state: s,
+          island: playerIslandForStories,
+          playerX: pl.x,
+          playerY: pl.y,
+          playerOnIsland: pl.onIsland,
+          enemyNearTeam,
+          worldTime: t.world,
+          npcLiveStates: npcLiveStatesRef.current,
+        });
+        if (campfireStory) {
+          pushComic(
+            campfireStory.speaker,
+            campfireStory.text,
+            campfireStory.x,
+            campfireStory.y,
+            campfireStory.color
+          );
         }
 
         // Raft Auto-Turrets (up to 8 railgun/cannon turrets)
         const solarBoost = 1 + (s.raft.solarLevel - 1) * 0.14;
-        const warshipTurretMult = hasWarshipPassive(s, 'wp_torretas_dobles') ? 1.3 : 1;
-        const navalBoost = ((hasDestiny(s, 'naval_t4') ? 1.35 : 1) + relicStats.turretBonus) * warshipTurretMult;
+        const warshipTurretMult = hasWarshipPassive(s, 'wp_torretas_dobles') ? 1.24 : 1;
+        const navalBoost =
+          (1 +
+            (hasDestiny(s, 'naval_t4') ? DESTINY_MODIFIERS.naval_t4_turret : 0) +
+            (hasDestiny(s, 'naval_master') ? DESTINY_MODIFIERS.naval_master_turret : 0) +
+            relicStats.turretBonus) *
+          warshipTurretMult;
         const kikoLv = getSurvivorLevel(s, 'kiko');
 
         if (s.raft.turretLevel > 0 && enemiesRef.current.length > 0) {
@@ -7538,7 +11658,7 @@ export default function App() {
                 y: raft.y,
                 vx: Math.cos(ang) * 540,
                 vy: Math.sin(ang) * 540,
-                dmg: Math.round((13 + s.raft.turretLevel * 4) * (1 + kikoLv * 0.12) * warshipTurretMult),
+                dmg: Math.round((16 + s.raft.turretLevel * 7) * (1 + kikoLv * 0.08) * warshipTurretMult),
                 life: 1.0,
                 color: s.raft.level >= 7 ? '#38bdf8' : '#fde047',
               });
@@ -7552,9 +11672,9 @@ export default function App() {
         if (missileLv > 0 && enemiesRef.current.length > 0) {
           t.missileCd -= dt;
           if (t.missileCd <= 0) {
-            t.missileCd = Math.max(2.0, (5.0 - missileLv * 0.65) / solarBoost);
+            t.missileCd = Math.max(1.7, (4.8 - missileLv * 0.72) / solarBoost);
             const targets = enemiesRef.current
-              .filter((e) => !e.isLeviathan && Math.hypot(e.x - raft.x, e.y - raft.y) <= 580)
+              .filter((e) => !e.isLeviathan && Math.hypot(e.x - raft.x, e.y - raft.y) <= 600)
               .sort((a, b) => Math.hypot(a.x - raft.x, a.y - raft.y) - Math.hypot(b.x - raft.x, b.y - raft.y));
             if (targets.length > 0) {
               const salvoCount = Math.min(missileLv, 4);
@@ -7567,10 +11687,10 @@ export default function App() {
                   kind: 'missile',
                   x: raft.x + Math.cos(raft.angle) * (halfRaft * 0.45),
                   y: raft.y + Math.sin(raft.angle) * (halfRaft * 0.45),
-                  vx: Math.cos(ang) * 410,
-                  vy: Math.sin(ang) * 410,
-                  dmg: Math.round((32 + missileLv * 14) * (1 + kikoLv * 0.12)),
-                  aoeRadius: 68 + missileLv * 12,
+                  vx: Math.cos(ang) * 425,
+                  vy: Math.sin(ang) * 425,
+                  dmg: Math.round((42 + missileLv * 22) * (1 + kikoLv * 0.08)),
+                  aoeRadius: 74 + missileLv * 14,
                   life: 1.5,
                   color: '#fb923c',
                 });
@@ -7585,9 +11705,9 @@ export default function App() {
         if (droneLv > 0 && enemiesRef.current.length > 0) {
           t.droneCd -= dt;
           if (t.droneCd <= 0) {
-            t.droneCd = Math.max(0.45, (1.35 - droneLv * 0.24) / solarBoost);
+            t.droneCd = Math.max(0.4, (1.3 - droneLv * 0.25) / solarBoost);
             const nearDrones = enemiesRef.current
-              .filter((e) => !e.isLeviathan && Math.hypot(e.x - raft.x, e.y - raft.y) <= 440)
+              .filter((e) => !e.isLeviathan && Math.hypot(e.x - raft.x, e.y - raft.y) <= 460)
               .sort((a, b) => Math.hypot(a.x - raft.x, a.y - raft.y) - Math.hypot(b.x - raft.x, b.y - raft.y));
             if (nearDrones.length > 0) {
               for (let d = 0; d < Math.min(3, droneLv); d++) {
@@ -7603,9 +11723,9 @@ export default function App() {
                   kind: 'plasma',
                   x: dx,
                   y: dy,
-                  vx: Math.cos(ang) * 560,
-                  vy: Math.sin(ang) * 560,
-                  dmg: Math.round(14 + droneLv * 5),
+                  vx: Math.cos(ang) * 580,
+                  vy: Math.sin(ang) * 580,
+                  dmg: Math.round(18 + droneLv * 9),
                   life: 0.85,
                   color: '#22d3ee',
                 });
@@ -7617,14 +11737,14 @@ export default function App() {
         // Deflector Shield Passive Slow Hull Regeneration
         const shieldLv = s.raft.shieldLevel || 0;
         if (shieldLv > 0 && !s.raft.damagedMode && s.raft.hp < s.raft.maxHp) {
-          s.raft.hp = Math.min(s.raft.maxHp, s.raft.hp + (1.2 + shieldLv * 0.9) * dt);
+          s.raft.hp = Math.min(s.raft.maxHp, s.raft.hp + (1.4 + shieldLv * 1.15) * dt);
           raft.hp = s.raft.hp;
         }
 
         // Living NPC Dialogues, AI Ambient Banter & Old World Facts
         t.comic -= dt;
         if (t.comic <= 0) {
-          t.comic = 9 + Math.random() * 6;
+          t.comic = 18 + Math.random() * 10;
           const aiLine = aiBanterQueueRef.current.shift();
           if (aiLine) {
             const matched = SURVIVORS_CATALOG.find(
@@ -7664,7 +11784,7 @@ export default function App() {
         // Player Character Situational Comments, Dreams, Fears & Joys
         t.playerThought -= dt;
         if (t.playerThought <= 0) {
-          t.playerThought = 13 + Math.random() * 7;
+          t.playerThought = 24 + Math.random() * 12;
           const nearLeviathan = enemiesRef.current.some(
             (e) => e.isLeviathan && Math.hypot(e.x - pl.x, e.y - pl.y) < 900
           );
@@ -7749,7 +11869,7 @@ export default function App() {
 
         // Scarce ambient ocean drops
         t.drop += dt;
-        if (t.drop >= 8.5 && dropsRef.current.length < 8) {
+        if (t.drop >= 14.5 && dropsRef.current.length < 5) {
           t.drop = 0;
           const ang = Math.random() * Math.PI * 2;
           const dist = 170 + Math.random() * 220;
@@ -7762,9 +11882,20 @@ export default function App() {
           );
         }
 
-        // Collect drops (with magnetic attraction for Devil Fruit fragments + auto-blast wave clear)
+        // Collect drops (atomic server claim in multiplayer room + magnetic attraction for Devil Fruit fragments)
+        roomWorldSyncRef.current.pruneStaleClaims();
         for (let i = dropsRef.current.length - 1; i >= 0; i--) {
           const d = dropsRef.current[i];
+          if (d.kind !== 'devil_fruit') {
+            const maxAge = d.maxAge ?? 52;
+            const ageStep = barrierActiveRef.current ? rawDt * 11 : dt;
+            d.age = (d.age || 0) + ageStep;
+            d.maxAge = maxAge;
+            if (d.age >= maxAge) {
+              dropsRef.current.splice(i, 1);
+              continue;
+            }
+          }
           if (d.kind === 'devil_fruit') {
             const dxP = pl.x - d.x;
             const dyP = pl.y - d.y;
@@ -7779,180 +11910,17 @@ export default function App() {
           d.vx *= 0.96;
           d.vy *= 0.96;
           if (Math.hypot(d.x - pl.x, d.y - pl.y) < 34) {
-            if (d.kind === 'devil_fruit') {
-              const dfKind = d.devilFruitKind || 'onda';
-              const dfRadius = dfKind === 'gravedad' ? 355 : 330;
-              // Minimal direct damage: Devil Fruits are tactical mass Crowd-Control (CC) tools!
-              const dfDmg =
-                dfKind === 'gravedad'
-                  ? 16 + Math.floor(s.level * 1.4)
-                  : dfKind === 'onda'
-                    ? 14 + Math.floor(s.level * 1.2)
-                    : 10 + s.level;
-              s.st = Math.min(s.maxSt, s.st + 24);
-              s.hp = Math.min(s.maxHp, s.hp + 10);
-
-              if (dfKind === 'hielo') {
-                explosionsRef.current.push({
-                  x: pl.x,
-                  y: pl.y,
-                  radius: dfRadius,
-                  life: 0.65,
-                  maxLife: 0.65,
-                  color: 'rgba(56, 189, 248, 0.56)',
-                });
-                explosionsRef.current.push({
-                  x: pl.x,
-                  y: pl.y,
-                  radius: 190,
-                  life: 0.45,
-                  maxLife: 0.45,
-                  color: 'rgba(224, 242, 254, 0.6)',
-                });
-                timersRef.current.shake = 0.7;
-                sfx.hit(s.sound);
-                pushPop(pl.x, pl.y - 32, '❄️ ¡FRUTA HIELO!', '#38bdf8');
-                showToast('❄️ ¡Fruta del Demonio Hielo! Oleada congelada y ralentizada en masa');
-              } else if (dfKind === 'gravedad') {
-                explosionsRef.current.push({
-                  x: pl.x,
-                  y: pl.y,
-                  radius: dfRadius,
-                  life: 0.6,
-                  maxLife: 0.6,
-                  color: 'rgba(168, 85, 247, 0.56)',
-                });
-                explosionsRef.current.push({
-                  x: pl.x,
-                  y: pl.y,
-                  radius: 165,
-                  life: 0.42,
-                  maxLife: 0.42,
-                  color: 'rgba(216, 180, 254, 0.55)',
-                });
-                timersRef.current.shake = 0.85;
-                sfx.explosion(s.sound);
-                pushPop(pl.x, pl.y - 32, '🌀 ¡FRUTA GRAVEDAD!', '#c084fc');
-                showToast('🌀 ¡Fruta del Demonio Gravedad! Enemigos agrupados al centro y aplastados');
-              } else {
-                explosionsRef.current.push({
-                  x: pl.x,
-                  y: pl.y,
-                  radius: dfRadius,
-                  life: 0.55,
-                  maxLife: 0.55,
-                  color: 'rgba(251, 146, 60, 0.6)',
-                });
-                explosionsRef.current.push({
-                  x: pl.x,
-                  y: pl.y,
-                  radius: 175,
-                  life: 0.4,
-                  maxLife: 0.4,
-                  color: 'rgba(250, 204, 21, 0.55)',
-                });
-                // Clear hostile enemy projectiles near player!
-                for (let pi = projectilesRef.current.length - 1; pi >= 0; pi--) {
-                  const pr = projectilesRef.current[pi];
-                  if (!pr.fromPlayer && Math.hypot(pr.x - pl.x, pr.y - pl.y) <= dfRadius) {
-                    projectilesRef.current.splice(pi, 1);
-                  }
-                }
-                timersRef.current.shake = 0.9;
-                sfx.explosion(s.sound);
-                pushPop(pl.x, pl.y - 32, '🍊 ¡FRUTA ONDA!', '#fb923c');
-                showToast('🍊 ¡Fruta del Demonio Onda! Mega empuje radial y aturdimiento masivo');
-              }
-
-              const vortexCenterX = pl.x + Math.cos(pl.angle) * 95;
-              const vortexCenterY = pl.y + Math.sin(pl.angle) * 95;
-
-              for (let ei = enemiesRef.current.length - 1; ei >= 0; ei--) {
-                const en = enemiesRef.current[ei];
-                const distEn = Math.hypot(en.x - pl.x, en.y - pl.y);
-                if (distEn <= dfRadius + en.radius) {
-                  if (dfKind === 'hielo') {
-                    en.freezeTimer = Math.max(en.freezeTimer || 0, en.isBoss || en.isLeviathan ? 1.8 : 3.8);
-                    en.slowTimer = Math.max(en.slowTimer || 0, 5.5);
-                    if (!en.isLeviathan) {
-                      en.hp -= dfDmg;
-                      en.hitT = 0.24;
-                      en.provoked = true;
-                      pushPop(en.x, en.y - 20, `❄️ Congelado -${dfDmg}`, '#67e8f9');
-                      if (en.hp <= 0) handleEnemyDefeated(ei);
-                    } else {
-                      pushPop(en.x, en.y - en.radius * 0.4, '❄️ Escarcha', '#67e8f9');
-                    }
-                  } else if (dfKind === 'gravedad') {
-                    if (!en.isLeviathan) {
-                      const pullAng = Math.atan2(vortexCenterY - en.y, vortexCenterX - en.x);
-                      const dVortex = Math.hypot(vortexCenterX - en.x, vortexCenterY - en.y);
-                      const pullStep = Math.max(0, dVortex - 34) * 0.72;
-                      en.x += Math.cos(pullAng) * pullStep;
-                      en.y += Math.sin(pullAng) * pullStep;
-                      en.stunTimer = Math.max(en.stunTimer || 0, en.isBoss ? 0.9 : 1.7);
-                      en.slowTimer = Math.max(en.slowTimer || 0, 6.2);
-                      en.hp -= dfDmg;
-                      en.hitT = 0.24;
-                      en.provoked = true;
-                      pushPop(en.x, en.y - 20, `🌀 Vórtice -${dfDmg}`, '#d8b4fe');
-                      if (en.hp <= 0) handleEnemyDefeated(ei);
-                    } else {
-                      en.slowTimer = Math.max(en.slowTimer || 0, 4.0);
-                      pushPop(en.x, en.y - en.radius * 0.4, '🌀 Gravedad', '#c084fc');
-                    }
-                  } else {
-                    const pushAng = Math.atan2(en.y - pl.y, en.x - pl.x);
-                    const pushDist = en.isLeviathan ? 50 : 175;
-                    en.x += Math.cos(pushAng) * pushDist;
-                    en.y += Math.sin(pushAng) * pushDist;
-                    en.stunTimer = Math.max(en.stunTimer || 0, en.isLeviathan || en.isBoss ? 1.1 : 2.4);
-                    if (!en.isLeviathan) {
-                      en.hp -= dfDmg;
-                      en.hitT = 0.24;
-                      en.provoked = true;
-                      pushPop(en.x, en.y - 20, `🍊 Aturdido -${dfDmg}`, '#fdba74');
-                      if (en.hp <= 0) handleEnemyDefeated(ei);
-                    } else {
-                      pushPop(en.x, en.y - en.radius * 0.4, '💨 Repelido', '#fb923c');
-                    }
-                  }
-                }
-              }
-            } else if (d.kind === 'resource' && d.resourceKey && d.amount) {
-              s.resources[d.resourceKey] += d.amount;
-              pushPop(d.x, d.y - 12, d.label, d.color);
-              sfx.pickup(s.sound);
-              if (
-                d.resourceKey === 'pez' &&
-                randomEventRef.current.active &&
-                randomEventRef.current.kind === 'fish_frenzy' &&
-                randomEventRef.current.targetCount > 0
-              ) {
-                randomEventRef.current.progress += d.amount;
-                if (randomEventRef.current.progress >= randomEventRef.current.targetCount) {
-                  randomEventRef.current.active = false;
-                  s.resources.oro += 4;
-                  s.resources.veg += 2;
-                  grantXpAndFame(45, 55);
-                  sfx.chest(s.sound);
-                  showToast('¡Pesca a Torrentes completada! +4 Oro · +2 Veg');
-                  const crew = s.survivors.filter((sv) => sv.unlocked);
-                  const sp =
-                    crew.length > 0 ? crew[Math.floor(Math.random() * crew.length)] : null;
-                  const spDef = sp ? SURVIVORS_CATALOG.find((c) => c.id === sp.id) : null;
-                  pushComic(
-                    spDef?.name || 'Tripulación',
-                    '¡Bodega repleta de pescado fresco! ¡Excelente pesca, Capitán!',
-                    raft.x,
-                    raft.y,
-                    '#22d3ee'
-                  );
-                }
-              }
+            if (d.syncId && multiplayerClientRef.current?.isConnectedToRoom()) {
+              roomWorldSyncRef.current.requestDropClaim(
+                d,
+                multiplayerClientRef.current,
+                dropsRef.current
+              );
+            } else {
+              applyFloatingDropReward(d);
+              dropsRef.current.splice(i, 1);
             }
-            dropsRef.current.splice(i, 1);
-            syncUi();
+            uiDirtyRef.current = true;
           }
         }
 
@@ -7960,11 +11928,20 @@ export default function App() {
         // Safe Islands protect EVERY player regardless of rank (even #1 Rey de los Piratas!) or wanted stars
         const diffMod = getDifficultyModifiers(s.difficulty);
         const distTierInfo = getDistanceTierInfo(pl.x, pl.y);
-        const playerInSafeZone = Boolean(isPointInSafeZoneIsland(pl.x, pl.y, islandsRef.current));
+        const playerInSafeZone = isPointInSanctuaryOrSafeZone(pl.x, pl.y);
         const protectedNow = s.stealthTimer > 0 || pl.inShelter || playerInSafeZone;
         const earlyGracePhase = s.dayCount <= diffMod.graceDays && s.elapsedSeconds < Math.max(70, diffMod.graceDays * 55);
         const anyKingdomOrClanWar =
           s.kingdoms.some((k) => k.atWar) || s.clan.rivals.some((c) => c.atWar);
+
+        const isRoomConnSpawns = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+        const remotePlSpawns = isRoomConnSpawns
+          ? multiplayerClientRef.current!.getRemotePlayersForRender(0)
+          : [];
+        const localRoomCapId = multiplayerClientRef.current?.getLocalPlayerId() || s.playerProfile.id;
+        const canSpawnSharedRandomHere =
+          !isRoomConnSpawns ||
+          isLocalRandomSpawnOwner(pl.x, pl.y, localRoomCapId, remotePlSpawns);
 
         if (!warRef.current.active && !protectedNow && !earlyGracePhase) {
           if (inDangerousWater || anyKingdomOrClanWar || distTierInfo.tier >= 3) {
@@ -7976,20 +11953,20 @@ export default function App() {
             t.enemy -= dt;
             const maxConcurrent = Math.max(
               1,
-              (inDangerousWater ? 5 : anyKingdomOrClanWar ? 3 : 2) + diffMod.maxConcurrentBonus + Math.floor(distTierInfo.tier / 2)
+              (inDangerousWater ? 4 : anyKingdomOrClanWar ? 2 : 2) + diffMod.maxConcurrentBonus + Math.floor(distTierInfo.tier / 2)
             );
             const spawnInterval = Math.max(
-              2.6,
-              (inDangerousWater ? 6.5 : anyKingdomOrClanWar ? 11 : 18) / diffMod.spawnRateMult
+              5.5,
+              (inDangerousWater ? 11 : anyKingdomOrClanWar ? 15 : 24) / diffMod.spawnRateMult
             );
 
-            if (t.enemy <= 0 && enemiesRef.current.length < maxConcurrent) {
+            if (t.enemy <= 0 && enemiesRef.current.length < maxConcurrent && canSpawnSharedRandomHere) {
               t.enemy = spawnInterval;
-              if (inDangerousWater || distTierInfo.tier >= 3) {
+              if (inDangerousWater || distTierInfo.tier >= 2) {
                 const hasLeviathan = enemiesRef.current.some((e) => e.isLeviathan);
                 const roll = Math.random();
                 let kind: EnemyKind = 'shark';
-                if (!hasLeviathan && roll > 0.88) {
+                if (!hasLeviathan && roll > 0.82) {
                   kind =
                     distTierInfo.tier >= 5
                       ? 'leviathan_elder'
@@ -8036,13 +12013,119 @@ export default function App() {
           }
         }
 
-        // La Marina Naval & El Gobierno Mundial Pursuit Spawning (with Gov Agent Wave Cap)
+        // La Marina Naval Escalation & Active Marina HQ / Hostile Island Garrisons
         t.factionSkirmishLogCd = Math.max(0, t.factionSkirmishLogCd - dt);
         t.islandDefenseCd = Math.max(0, t.islandDefenseCd - dt);
+        t.missionHintCd = Math.max(0, t.missionHintCd - dt);
+        t.baseGarrisonCd -= dt;
         t.marinePatrolCd -= dt;
         const wanted = getMarineWantedLevel(s);
+        const marinaRelGlobal = s.kingdoms.find((k) => k.id === 'marina')?.relation ?? 0;
         const marinaWar = Boolean(s.kingdoms.find((k) => k.id === 'marina')?.atWar);
         const govWar = Boolean(s.kingdoms.find((k) => k.id === 'gobierno_mundial')?.atWar);
+        const marinaHostileToPlayer = wanted.stars >= 1 || marinaWar || govWar || marinaRelGlobal < 0;
+
+        if (t.baseGarrisonCd <= 0) {
+          t.baseGarrisonCd = 4.2;
+          for (const isl of islandsRef.current) {
+            if (Math.hypot(isl.x - pl.x, isl.y - pl.y) > 1250) continue;
+            const hqNode = isl.nodes.find((n) => n.kind === 'marine_hq' && !n.depleted);
+            const cpNode = isl.nodes.find((n) => n.kind === 'marine_checkpoint' && !n.depleted);
+            const activeMarinaNode = hqNode || cpNode;
+            if (activeMarinaNode) {
+              const nearDefenders = enemiesRef.current.filter(
+                (en) =>
+                  getEnemyFaction(en) === 'marina_gov' &&
+                  Math.hypot(en.x - activeMarinaNode.x, en.y - activeMarinaNode.y) < 380
+              ).length;
+              const desiredCap = hqNode ? 3 : 2;
+              if (
+                nearDefenders < desiredCap &&
+                enemiesRef.current.length < 18 &&
+                (!isRoomConnSpawns ||
+                  isLocalRandomSpawnOwner(
+                    activeMarinaNode.x,
+                    activeMarinaNode.y,
+                    localRoomCapId,
+                    remotePlSpawns
+                  ))
+              ) {
+                const spawnK: EnemyKind =
+                  hqNode && nearDefenders === 0 ? 'marine_captain' : 'marine_patrol';
+                const sa = Math.random() * Math.PI * 2;
+                spawnEnemyNear(
+                  spawnK,
+                  activeMarinaNode.x + Math.cos(sa) * 34,
+                  activeMarinaNode.y + Math.sin(sa) * 34,
+                  undefined,
+                  1,
+                  {
+                    homeX: activeMarinaNode.x,
+                    homeY: activeMarinaNode.y,
+                    territoryRadius: Math.max(320, isl.radius * 0.88),
+                    syncId: isRoomConnSpawns
+                      ? makeDynamicEnemySyncId(`garr_${isl.id}`, localRoomCapId, eid)
+                      : undefined,
+                  }
+                );
+              }
+              const cannonTarget = enemiesRef.current.find((en) => {
+                if (en.hp <= 0 || en.isLeviathan) return false;
+                const f = getEnemyFaction(en);
+                if (!areFactionsHostile('marina_gov', f, undefined, en.kind)) return false;
+                return Math.hypot(en.x - activeMarinaNode.x, en.y - activeMarinaNode.y) <= (hqNode ? 440 : 340);
+              });
+              if (cannonTarget) {
+                const angC = Math.atan2(cannonTarget.y - activeMarinaNode.y, cannonTarget.x - activeMarinaNode.x);
+                projectilesRef.current.push({
+                  id: eid++,
+                  fromPlayer: false,
+                  faction: 'marina_gov',
+                  sourceEnemyId: -99,
+                  kind: 'enemy_shot',
+                  x: activeMarinaNode.x,
+                  y: activeMarinaNode.y,
+                  vx: Math.cos(angC) * 320,
+                  vy: Math.sin(angC) * 320,
+                  dmg: hqNode ? 22 : 15,
+                  life: 1.5,
+                  color: '#60a5fa',
+                });
+              }
+            }
+
+            const pCamp = isl.nodes.find((n) => n.kind === 'pirate_camp' && !n.depleted);
+            if (pCamp && isl.pirateRank && enemiesRef.current.length < 18) {
+              const nearPirates = enemiesRef.current.filter(
+                (en) =>
+                  getEnemyFaction(en) === 'pirate' &&
+                  Math.hypot(en.x - pCamp.x, en.y - pCamp.y) < 360
+              ).length;
+              if (
+                nearPirates < 2 &&
+                (!isRoomConnSpawns ||
+                  isLocalRandomSpawnOwner(pCamp.x, pCamp.y, localRoomCapId, remotePlSpawns))
+              ) {
+                const rm = getPirateRankInfo(isl.pirateRank);
+                spawnEnemyNear(
+                  Math.random() < 0.45 ? 'bandit_gunner' : 'bandit_grunt',
+                  pCamp.x + (Math.random() - 0.5) * 44,
+                  pCamp.y + (Math.random() - 0.5) * 44,
+                  undefined,
+                  rm.statMult,
+                  {
+                    homeX: pCamp.x,
+                    homeY: pCamp.y,
+                    territoryRadius: Math.max(300, isl.radius * 0.75),
+                    syncId: isRoomConnSpawns
+                      ? makeDynamicEnemySyncId(`pgarr_${isl.id}`, localRoomCapId, eid)
+                      : undefined,
+                  }
+                );
+              }
+            }
+          }
+        }
         const activeGovAgents = enemiesRef.current.filter((e) => e.kind === 'gov_agent').length;
         const gw = govWaveRef.current;
 
@@ -8061,7 +12144,7 @@ export default function App() {
           if (gw.cooldown <= 0) {
             gw.active = true;
             gw.waveNumber += 1;
-            gw.waveCap = Math.min(5, 2 + (wanted.stars >= 5 ? 2 : wanted.stars >= 4 ? 1 : 0) + (govWar ? 1 : 0));
+            gw.waveCap = Math.min(5, 2 + (wanted.stars >= 5 ? 2 : 1) + (govWar ? 1 : 0));
             gw.spawnedInWave = 0;
             logWorldEvent(
               s,
@@ -8074,7 +12157,7 @@ export default function App() {
 
         if (t.marinePatrolCd <= 0 && !protectedNow && !earlyGracePhase && s.elapsedSeconds > 105) {
           t.marinePatrolCd = Math.max(12, 34 - wanted.stars * 4);
-          if ((wanted.stars >= 1 || marinaWar || govWar) && enemiesRef.current.length < 8) {
+          if ((wanted.pursuitActive || marinaWar || govWar) && enemiesRef.current.length < 8 && canSpawnSharedRandomHere) {
             if (
               gw.active &&
               gw.spawnedInWave < gw.waveCap &&
@@ -8084,12 +12167,63 @@ export default function App() {
               gw.spawnedInWave += 1;
               spawnEnemyNear('gov_agent', undefined, undefined, undefined, 1, { noTerritory: true });
               showToast(`🕶️ ¡Agente del Gobierno Mundial (${gw.spawnedInWave}/${gw.waveCap}) en intercepción!`);
-            } else if ((wanted.stars >= 3 || marinaWar) && Math.random() < 0.48) {
-              spawnEnemyNear('marine_captain', undefined, undefined, undefined, 1, { noTerritory: true });
-              showToast('⚓ ¡Capitán de La Marina lidera cacería en tu sector!');
-            } else {
-              spawnEnemyNear('marine_patrol', undefined, undefined, undefined, 1, { noTerritory: true });
-              showToast('⚓ ¡Patrullero de La Marina interceptando tu navío!');
+            } else if (wanted.pursuitActive || marinaWar) {
+              const pressRep = computeFactionReputations(s);
+              if ((s.pressMeta?.postSaltoUnlocked || s.bounty >= 180_000_000) && s.bounty >= 45_000_000 && Math.random() < 0.24) {
+                spawnEnemyNear('cross_guild_enforcer', undefined, undefined, undefined, 1, { noTerritory: true });
+                showToast('🏴‍☠️ ¡Un Ejecutor del Consorcio Cruzado busca cobrar carteles en este sector!');
+              } else if (s.bounty >= 15_000_000 && Math.random() < 0.26) {
+                spawnEnemyNear('bounty_hunter', undefined, undefined, undefined, 1, { noTerritory: true });
+                showToast(`🎯 ¡Cazarrecompensas persigue tu cartel (${pressRep.marinaTier})!`);
+              } else if (wanted.stars >= 4) {
+                const spawnKind = Math.random() < 0.65 ? 'marine_fleet_admiral' : 'marine_admiral';
+                spawnEnemyNear(spawnKind, undefined, undefined, undefined, 1, { noTerritory: true });
+                showToast(
+                  spawnKind === 'marine_fleet_admiral'
+                    ? '⚓ ¡Almirante de Flota de La Marina encabeza la cacería!'
+                    : '⚓ ¡Un Almirante de La Marina escolta el bloqueo!'
+                );
+              } else if (wanted.stars === 3) {
+                const spawnKind = Math.random() < 0.6 ? 'marine_admiral' : 'marine_vice_admiral';
+                spawnEnemyNear(spawnKind, undefined, undefined, undefined, 1, { noTerritory: true });
+                showToast(
+                  spawnKind === 'marine_admiral'
+                    ? '⚓ ¡Un Almirante de La Marina entra en persecución!'
+                    : '⚓ ¡Un Vicealmirante de La Marina refuerza la cacería!'
+                );
+              } else if (wanted.stars === 2) {
+                const spawnKind = Math.random() < 0.55 ? 'marine_vice_admiral' : 'marine_captain';
+                spawnEnemyNear(spawnKind, undefined, undefined, undefined, 1, { noTerritory: true });
+                showToast(
+                  spawnKind === 'marine_vice_admiral'
+                    ? '⚓ ¡Un Vicealmirante de La Marina intercepta tu rumbo!'
+                    : '⚓ ¡Capitán de La Marina persigue tu navío!'
+                );
+              } else {
+                const spawnKind = Math.random() < 0.48 || marinaWar ? 'marine_captain' : 'marine_patrol';
+                spawnEnemyNear(spawnKind, undefined, undefined, undefined, 1, { noTerritory: true });
+                showToast(
+                  spawnKind === 'marine_captain'
+                    ? '⚓ ¡Capitán de La Marina lidera cacería en tu sector!'
+                    : '⚓ ¡Patrullero de La Marina interceptando tu navío!'
+                );
+              }
+            }
+          }
+        }
+
+        // Visible Ejército del Alba Libre patrols skirmishing against Pirates / La Marina
+        t.revPatrolCd -= dt;
+        if (t.revPatrolCd <= 0) {
+          t.revPatrolCd = 36 + Math.random() * 14;
+          const activeRev = enemiesRef.current.filter((e) => getEnemyFaction(e) === 'revolutionary').length;
+          if (!earlyGracePhase && activeRev < 3 && enemiesRef.current.length < 11 && canSpawnSharedRandomHere) {
+            const angRev = Math.random() * Math.PI * 2;
+            const revX = pl.x + Math.cos(angRev) * (520 + Math.random() * 240);
+            const revY = pl.y + Math.sin(angRev) * (520 + Math.random() * 240);
+            spawnEnemyNear('rev_raider', revX, revY, undefined, 1, { noTerritory: true });
+            if (Math.random() < 0.42) {
+              spawnEnemyNear('rev_commander', revX + 24, revY - 18, undefined, 1, { noTerritory: true });
             }
           }
         }
@@ -8121,9 +12255,9 @@ export default function App() {
             if (candidate) {
               hungryLev.swallowTargetIslandId = candidate.id;
               hungryLev.swallowTimer = 15;
-              showToast(`🌋 ¡Alerta abisal! Un Leviatán se acerca para tragarse ${candidate.name}`);
+              showToast(`🌋 ¡Alerta abisal! Un Rey del Mar se acerca para tragarse ${candidate.name}`);
               pushComic(
-                'Vice-Cap. Vega',
+                'Vega',
                 `¡Ese coloso va a devorar ${candidate.name}! ¡Solo un Buque o Búnker Nuclear lo detendrá!`,
                 raft.x,
                 raft.y,
@@ -8135,6 +12269,89 @@ export default function App() {
 
         // Enemy AI: Cross-Faction Combat (Pirates vs Marina/Gov vs Monsters), Island Control & Safe Zones!
         const factionEffectiveProtected = protectedNow || playerInSafeZone;
+        const antennaTick = antennaDirectorRef.current.tick(
+          dt,
+          { x: pl.x, y: pl.y, inSafeZone: playerInSafeZone },
+          s,
+          islandsRef.current,
+          enemiesRef.current,
+          weatherRef.current
+        );
+        if (antennaTick.cancelledCleanly) {
+          lastAntennaActiveRef.current = false;
+          setAntennaAlert(antennaTick.snapshot);
+          grantXpAndFame(25, 30);
+          showToast(
+            `📡 ¡Antena de ${antennaTick.cancelledCleanly.islandName} neutralizada antes de 4s! Sin refuerzos enemigos.`
+          );
+        } else if (antennaTick.dispatchReinforcements) {
+          lastAntennaActiveRef.current = false;
+          setAntennaAlert(antennaTick.snapshot);
+          const { islandName, x: ax, y: ay, triggeredByHacker } = antennaTick.dispatchReinforcements;
+          const reinforceKinds: EnemyKind[] = triggeredByHacker
+            ? ['gov_agent', 'marine_captain']
+            : ['marine_patrol', 'bandit_boss'];
+          for (let ri = 0; ri < reinforceKinds.length; ri++) {
+            const angR = Math.random() * Math.PI * 2;
+            const rx = ax + Math.cos(angR) * (165 + ri * 40);
+            const ry = ay + Math.sin(angR) * (165 + ri * 40);
+            if (!isPointInSanctuaryOrSafeZone(rx, ry)) {
+              spawnEnemyNear(reinforceKinds[ri], rx, ry, undefined, 1.05, { noTerritory: true });
+            }
+          }
+          const alertNews = maybeCensorSensitiveArticle(
+            {
+              id: `imu_ant_${Date.now()}`,
+              category: 'PELIGRO',
+              headline: `📡 Red de Información activa refuerzos contra ${s.playerProfile.name} en ${islandName}`,
+              body: `La antena de ${islandName} completó la transmisión de 4s (${triggeredByHacker ? 'enlace Hacker Táctico' : 'vigilancia costera'}) desplegando escuadrones de respuesta.`,
+              day: s.dayCount,
+            },
+            s
+          );
+          s.newspaper.articles = [alertNews, ...s.newspaper.articles].slice(0, 8);
+          s.newspaper.unread = true;
+          pushRoomNewsArticleIfConnected(alertNews);
+          sfx.warHorn(s.sound);
+          showToast(`🚨 ¡Antena de ${islandName} completó alerta (4s)! Refuerzos en camino`);
+        } else if (antennaTick.snapshot.active && antennaDirectorRef.current.shouldEmitUi(performance.now())) {
+          lastAntennaActiveRef.current = true;
+          setAntennaAlert(antennaTick.snapshot);
+        } else if (!antennaTick.snapshot.active && lastAntennaActiveRef.current) {
+          lastAntennaActiveRef.current = false;
+          setAntennaAlert(antennaTick.snapshot);
+        }
+
+        // Precompute islands where at least one living hostile enemy has visual spot inside its observation circle
+        const visuallySpottedIslands = new Set<string>();
+        for (let si = 0; si < enemiesRef.current.length; si++) {
+          const se = enemiesRef.current[si];
+          if (se.hp <= 0 || se.isLeviathan) continue;
+          const sf = getEnemyFaction(se);
+          if (sf === 'revolutionary') continue;
+          if (sf === 'marina_gov' && !marinaHostileToPlayer && !se.provoked && !se.storyMissionId) {
+            continue;
+          }
+          const obsRad = getEnemyObservationRadius(se, {
+            weather: weatherRef.current,
+            stealthActive: s.stealthTimer > 0,
+            inShelter: pl.inShelter,
+          });
+          if (!se.provoked && Math.hypot(pl.x - se.x, pl.y - se.y) > obsRad) continue;
+          for (let ii = 0; ii < islandsRef.current.length; ii++) {
+            const isl = islandsRef.current[ii];
+            if (Math.hypot(se.x - isl.x, se.y - isl.y) <= isl.radius + 160) {
+              visuallySpottedIslands.add(isl.id);
+            }
+          }
+        }
+
+        const isRoomEnemySyncActive = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+        const localEnemyAuthId = multiplayerClientRef.current?.getLocalPlayerId() || s.playerProfile.id;
+        const remotePlsForEnemyAuth = isRoomEnemySyncActive
+          ? multiplayerClientRef.current!.getRemotePlayersForRender(0)
+          : [];
+
         for (let i = enemiesRef.current.length - 1; i >= 0; i--) {
           const e = enemiesRef.current[i];
           if (e.hp <= 0) continue;
@@ -8148,15 +12365,34 @@ export default function App() {
             e.gaitPhase += dt * 9 * ((e.slowTimer || 0) > 0 ? 0.45 : 1);
           }
 
+          if (
+            isRoomEnemySyncActive &&
+            e.syncId &&
+            !isLocalAuthorityForEnemy(e, localEnemyAuthId, pl.x, pl.y, remotePlsForEnemyAuth)
+          ) {
+            continue;
+          }
+
           const myFaction = getEnemyFaction(e);
-          const enemyInSafeZone = Boolean(isPointInSafeZoneIsland(e.x, e.y, islandsRef.current));
+          const marinaPassiveToPlayer =
+            myFaction === 'marina_gov' &&
+            !marinaHostileToPlayer &&
+            !e.provoked &&
+            !e.storyMissionId;
+          const enemyInSafeZone = isPointInSanctuaryOrSafeZone(e.x, e.y);
           const rivalTarget = enemyInSafeZone
             ? null
-            : findHostileFactionEnemyTarget(e, enemiesRef.current, islandsRef.current, 430);
+            : findHostileFactionEnemyTarget(
+                e,
+                enemiesRef.current,
+                islandsRef.current,
+                myFaction === 'marina_gov' ? 540 : 430
+              );
           const distToPlNow = Math.hypot(pl.x - e.x, pl.y - e.y);
           const distToRival = rivalTarget ? Math.hypot(rivalTarget.x - e.x, rivalTarget.y - e.y) : Infinity;
           const combatTargetEnemy =
-            rivalTarget && (factionEffectiveProtected || distToRival < Math.min(280, distToPlNow * 1.15))
+            rivalTarget &&
+            (marinaPassiveToPlayer || factionEffectiveProtected || distToRival < Math.min(310, distToPlNow * 1.18))
               ? rivalTarget
               : null;
 
@@ -8164,9 +12400,48 @@ export default function App() {
           let targetY = combatTargetEnemy ? combatTargetEnemy.y : pl.y;
           let swallowedNow = false;
 
+          // Vision & Enemy Antenna Awareness Check (No global blind auto-chase!)
+          const wasAlerted = Boolean(e.alerted);
+          const hasVisualSectorSpot =
+            visuallySpottedIslands.size > 0 &&
+            islandsRef.current.some(
+              (isl) =>
+                visuallySpottedIslands.has(isl.id) &&
+                Math.hypot(e.x - isl.x, e.y - isl.y) <= isl.radius + 200
+            );
+          const awareness = marinaPassiveToPlayer
+            ? { detected: Boolean(combatTargetEnemy), viaAntenna: false }
+            : evaluateEnemyAwareness(e, pl, islandsRef.current, dt, {
+                weather: weatherRef.current,
+                stealthActive: s.stealthTimer > 0,
+                warActive: warRef.current.active,
+                hasEnemyTarget: Boolean(combatTargetEnemy),
+                hasVisualSectorSpot,
+              });
+          if (!wasAlerted && awareness.detected && awareness.viaAntenna && !e.isLeviathan) {
+            pushPop(e.x, e.y - 22, '📡 ¡Rastreado por Antena!', '#fb7185');
+          }
+
           // Dual AI Steering: IA Humana (Piratas/Bandidos/Marina/Gob) vs IA de Monstruos (Depredadores y Leviatanes)
           let aiSpeedMult = 1;
-          if (e.isLeviathan && !e.provoked) {
+          if (!e.isLeviathan && !awareness.detected && !combatTargetEnemy) {
+            e.aiState = 'patrol';
+            e.stealProgress = 0;
+            if (typeof e.homeX === 'number' && typeof e.homeY === 'number') {
+              const patR =
+                typeof e.territoryRadius === 'number'
+                  ? Math.min(180, e.territoryRadius * 0.42)
+                  : 120;
+              const patAng = t.world * 0.42 + e.id * 1.15;
+              targetX = e.homeX + Math.cos(patAng) * patR;
+              targetY = e.homeY + Math.sin(patAng) * patR;
+            } else {
+              e.patrolAngle = (e.patrolAngle ?? e.id * 1.17) + dt * 0.36 * (e.id % 2 === 0 ? 1 : -1);
+              targetX = e.x + Math.cos(e.patrolAngle) * 120;
+              targetY = e.y + Math.sin(e.patrolAngle) * 120;
+            }
+            aiSpeedMult = 0.54;
+          } else if (e.isLeviathan && !e.provoked) {
             // Leviathan patrols deep waters away from islands unless swallowing an unshielded one
             if (e.swallowTargetIslandId) {
               const targetIsl = islandsRef.current.find((x) => x.id === e.swallowTargetIslandId);
@@ -8293,17 +12568,19 @@ export default function App() {
                   sfx.explosion(s.sound);
                   showToast(
                     destIsl
-                      ? `🕳️ ¡El Leviatán tragó ${targetIsl.name}! 🛟 Barco Salvavidas rumbo a ${destIsl.name}`
-                      : `🕳️ ¡El Leviatán se tragó por completo la isla ${targetIsl.name}!`
+                      ? `🕳️ ¡El Rey del Mar tragó ${targetIsl.name}! 🛟 Barco Salvavidas rumbo a ${destIsl.name}`
+                      : `🕳️ ¡El Rey del Mar se tragó por completo la isla ${targetIsl.name}!`
                   );
-                  s.newspaper.articles.unshift({
+                  const swallowArticle: NewsArticle = {
                     id: `swallow_${Date.now()}`,
                     category: 'PORTADA',
-                    headline: `¡Leviatán colosal devora la isla ${targetIsl.name}!`,
-                    body: `Testigos vieron emerger un titán del tamaño de una isla que hundió ${targetIsl.name} bajo las cenizas saladas.${rescueLine} Solo un Búnker o Buque Nuclear puede hacerles frente.`,
+                    headline: `¡Rey del Mar colosal devora la isla ${targetIsl.name}!`,
+                    body: `Testigos vieron emerger un coloso marino que hundió ${targetIsl.name} bajo las olas del Horizonte.${rescueLine} Solo un Búnker o Buque Nuclear puede hacerles frente.`,
                     day: s.dayCount,
-                  });
+                  };
+                  s.newspaper.articles.unshift(swallowArticle);
                   s.newspaper.unread = true;
+                  pushRoomNewsArticleIfConnected(swallowArticle);
                   saveState(s);
                   syncUi();
                 }
@@ -8437,30 +12714,35 @@ export default function App() {
 
               if (!ccLocked && hullHit.collided && e.isLargeMonster && e.cd <= 0 && !factionEffectiveProtected) {
                 if (!e.isLeviathan || e.provoked) {
-                  e.cd = e.isLeviathan ? 1.5 : 1.8;
-                  const shieldMult =
-                    (s.craftedTech.includes('tech_escudo') ? 0.6 : 1) *
-                    (hasWarshipPassive(s, 'wp_blindaje_titanio') ? 0.75 : 1) *
-                    (1 - Math.min(0.48, (s.raft.shieldLevel || 0) * 0.12));
-                  const hullDmg = Math.max(4, Math.round(e.dmg * 1.15 * shieldMult));
-                  s.raft.hp = Math.max(0, s.raft.hp - hullDmg);
-                  raft.hp = s.raft.hp;
-                  t.shake = 0.85;
-                  sfx.hurt(s.sound);
-                  pushPop(raft.x, raft.y - 26, `-${hullDmg} Casco`, '#f97316');
-                  if (Math.random() < 0.35) {
-                    shiftWorldNpcMoods(s, 'hull_hit');
-                  }
+                  if (barrierActiveRef.current && pl.onRaft) {
+                    e.cd = 1.2;
+                    emitBarrierBlockFeedback(raft.x, raft.y);
+                  } else {
+                    e.cd = e.isLeviathan ? 1.5 : 1.8;
+                    const shieldMult =
+                      (s.craftedTech.includes('tech_escudo') ? 0.6 : 1) *
+                      (hasWarshipPassive(s, 'wp_blindaje_titanio') ? 0.8 : 1) *
+                      (1 - Math.min(0.48, (s.raft.shieldLevel || 0) * 0.12));
+                    const hullDmg = Math.max(4, Math.round(e.dmg * 1.15 * shieldMult));
+                    s.raft.hp = Math.max(0, s.raft.hp - hullDmg);
+                    raft.hp = s.raft.hp;
+                    t.shake = 0.85;
+                    sfx.hurt(s.sound);
+                    pushPop(raft.x, raft.y - 26, `-${hullDmg} Casco`, '#f97316');
+                    if (Math.random() < 0.35) {
+                      shiftWorldNpcMoods(s, 'hull_hit');
+                    }
 
-                  if (s.raft.hp <= 0) {
-                    s.raft.damagedMode = true;
-                    raft.damagedMode = true;
-                    if (s.raft.level >= 7) {
-                      showToast('¡Buque de Guerra averiado! No se hunde, pero debes reparar el casco');
-                    } else {
-                      pl.piloting = false;
-                      pl.x = raft.x + halfRaft + 28;
-                      showToast('¡El monstruo destruyó tu balsa! Nada y repárala');
+                    if (s.raft.hp <= 0) {
+                      s.raft.damagedMode = true;
+                      raft.damagedMode = true;
+                      if (s.raft.level >= 7) {
+                        showToast('¡Buque de Guerra averiado! No se hunde, pero debes reparar el casco');
+                      } else {
+                        pl.piloting = false;
+                        pl.x = raft.x + halfRaft + 28;
+                        showToast('¡El monstruo destruyó tu balsa! Nada y repárala');
+                      }
                     }
                   }
                 }
@@ -8473,6 +12755,7 @@ export default function App() {
               if (accessRes.blockedByControl === 'marina_gov' && myFaction === 'pirate') {
                 e.cd = 1.6;
                 e.hp -= 18;
+                syncRoomEnemyDamage(e, 18);
                 e.hitT = 0.14;
                 pushPop(e.x, e.y - 18, '⚓ Defensa Marina -18', '#60a5fa');
                 if (t.factionSkirmishLogCd <= 0) {
@@ -8482,6 +12765,7 @@ export default function App() {
               } else if (accessRes.blockedByControl === 'pirate' && myFaction === 'marina_gov') {
                 e.cd = 1.6;
                 e.hp -= 18;
+                syncRoomEnemyDamage(e, 18);
                 e.hitT = 0.14;
                 pushPop(e.x, e.y - 18, '🏴‍☠️ Defensa Pirata -18', '#fb7185');
                 if (t.factionSkirmishLogCd <= 0) {
@@ -8559,6 +12843,21 @@ export default function App() {
             }
           }
 
+          // Repel enemies gently outside 94px of any standing friendly Santuario/Cuartel/Bunker safe dome
+          for (const st of s.islandStructures) {
+            if (!isBotStructureFriendly(st, s)) continue;
+            if (st.hp !== undefined && st.hp <= 0) continue;
+            if (st.kind !== 'shelter' && st.kind !== 'hq' && st.kind !== 'nuclear_bunker') continue;
+            const sdx = e.x - st.x;
+            const sdy = e.y - st.y;
+            const sd = Math.hypot(sdx, sdy) || 1;
+            const domeR = 94 + e.radius;
+            if (sd < domeR) {
+              e.x = st.x + (sdx / sd) * domeR;
+              e.y = st.y + (sdy / sd) * domeR;
+            }
+          }
+
           // Enforce boss/semi-boss territorial tether (never leave home territory)
           let playerInsideBossTerritory = true;
           if (
@@ -8579,45 +12878,131 @@ export default function App() {
               Math.hypot(pl.x - e.homeX, pl.y - e.homeY) <= e.territoryRadius;
           }
 
-          const stillInSafe = enemyInSafeZone || Boolean(isPointInSafeZoneIsland(e.x, e.y, islandsRef.current));
+          const stillInSafe = enemyInSafeZone || isPointInSanctuaryOrSafeZone(e.x, e.y);
 
-          // Ranged Attacks (vs hostile faction enemy OR vs player)
+          // Ranged Attacks & Marina Rank / Gov Agent Specials (vs hostile faction enemy OR vs player)
+          const hasMarinaOrGovSpecial =
+            e.kind === 'marine_vice_admiral' ||
+            e.kind === 'marine_admiral' ||
+            e.kind === 'marine_fleet_admiral' ||
+            e.kind === 'gov_agent';
           if (
             !ccLocked &&
             !stillInSafe &&
-            (combatTargetEnemy || (!factionEffectiveProtected && playerInsideBossTerritory)) &&
-            (e.kind === 'bandit_gunner' || e.rangedShotKind) &&
+            (combatTargetEnemy || (myFaction !== 'revolutionary' && !marinaPassiveToPlayer && !factionEffectiveProtected && playerInsideBossTerritory)) &&
+            (e.kind === 'bandit_gunner' || e.rangedShotKind || hasMarinaOrGovSpecial) &&
             dist < 340 &&
             e.cd <= 0
           ) {
-            e.cd = e.rangedShotKind ? 2.1 : 1.65;
             const tx = combatTargetEnemy ? combatTargetEnemy.x : pl.x;
             const ty = combatTargetEnemy ? combatTargetEnemy.y : pl.y;
             const ang = Math.atan2(ty - e.y, tx - e.x);
-            const shotColor =
-              e.rangedShotKind === 'shock'
-                ? '#22d3ee'
-                : e.rangedShotKind === 'sonic'
-                  ? '#e879f9'
-                  : e.rangedShotKind === 'void'
-                    ? '#a855f7'
-                    : e.rangedShotKind === 'necrotic'
-                      ? '#a3e635'
-                      : '#fb7185';
-            projectilesRef.current.push({
-              id: eid++,
-              fromPlayer: false,
-              faction: myFaction,
-              sourceEnemyId: e.id,
-              kind: 'enemy_shot',
-              x: e.x,
-              y: e.y,
-              vx: Math.cos(ang) * 290,
-              vy: Math.sin(ang) * 290,
-              dmg: e.dmg,
-              life: 1.5,
-              color: shotColor,
-            });
+
+            if (e.kind === 'marine_admiral') {
+              e.cd = 1.9;
+              const colors = ['#38bdf8', '#f97316', '#fde047'];
+              [-0.17, 0, 0.17].forEach((offset, bIdx) => {
+                projectilesRef.current.push({
+                  id: eid++,
+                  fromPlayer: false,
+                  faction: myFaction,
+                  sourceEnemyId: e.id,
+                  kind: 'enemy_shot',
+                  x: e.x,
+                  y: e.y,
+                  vx: Math.cos(ang + offset) * 320,
+                  vy: Math.sin(ang + offset) * 320,
+                  dmg: Math.round(e.dmg * 0.9),
+                  life: 1.55,
+                  color: colors[bIdx],
+                });
+              });
+              pushPop(e.x, e.y - 24, '❄️🌋✨ ¡Justicia Elemental!', '#fde047');
+            } else if (e.kind === 'marine_fleet_admiral') {
+              e.cd = 1.75;
+              [-0.22, -0.07, 0.07, 0.22].forEach((offset) => {
+                projectilesRef.current.push({
+                  id: eid++,
+                  fromPlayer: false,
+                  faction: myFaction,
+                  sourceEnemyId: e.id,
+                  kind: 'enemy_shot',
+                  x: e.x,
+                  y: e.y,
+                  vx: Math.cos(ang + offset) * 340,
+                  vy: Math.sin(ang + offset) * 340,
+                  dmg: Math.round(e.dmg * 0.85),
+                  life: 1.6,
+                  color: '#facc15',
+                });
+              });
+              pushPop(e.x, e.y - 24, '⚓ ¡Salva Absoluta!', '#facc15');
+            } else if (e.kind === 'marine_vice_admiral') {
+              e.cd = 1.85;
+              [-0.08, 0.08].forEach((offset) => {
+                projectilesRef.current.push({
+                  id: eid++,
+                  fromPlayer: false,
+                  faction: myFaction,
+                  sourceEnemyId: e.id,
+                  kind: 'enemy_shot',
+                  x: e.x,
+                  y: e.y,
+                  vx: Math.cos(ang + offset) * 310,
+                  vy: Math.sin(ang + offset) * 310,
+                  dmg: Math.round(e.dmg * 0.85),
+                  life: 1.45,
+                  color: '#38bdf8',
+                });
+              });
+            } else if (e.kind === 'gov_agent') {
+              e.cd = 1.5;
+              if (dist > 95) {
+                e.x += Math.cos(ang) * 44;
+                e.y += Math.sin(ang) * 44;
+                pushPop(e.x, e.y - 20, '🕶️ ¡Soru!', '#fbbf24');
+              }
+              projectilesRef.current.push({
+                id: eid++,
+                fromPlayer: false,
+                faction: myFaction,
+                sourceEnemyId: e.id,
+                kind: 'enemy_shot',
+                x: e.x,
+                y: e.y,
+                vx: Math.cos(ang) * 390,
+                vy: Math.sin(ang) * 390,
+                dmg: Math.round(e.dmg * 0.95),
+                life: 1.35,
+                color: '#fb7185',
+              });
+            } else {
+              e.cd = e.rangedShotKind ? 2.1 : 1.65;
+              const shotColor =
+                e.rangedShotKind === 'shock'
+                  ? '#22d3ee'
+                  : e.rangedShotKind === 'sonic'
+                    ? '#e879f9'
+                    : e.rangedShotKind === 'void'
+                      ? '#a855f7'
+                      : e.rangedShotKind === 'necrotic'
+                        ? '#a3e635'
+                        : '#fb7185';
+              projectilesRef.current.push({
+                id: eid++,
+                fromPlayer: false,
+                faction: myFaction,
+                sourceEnemyId: e.id,
+                kind: 'enemy_shot',
+                x: e.x,
+                y: e.y,
+                vx: Math.cos(ang) * 290,
+                vy: Math.sin(ang) * 290,
+                dmg: e.dmg,
+                life: 1.5,
+                color: shotColor,
+              });
+            }
           }
 
           // Cross-Faction Melee Combat (Pirates <-> Marina/Gov <-> Monsters)
@@ -8631,6 +13016,7 @@ export default function App() {
           ) {
             e.cd = 1.05;
             combatTargetEnemy.hp -= e.dmg;
+            syncRoomEnemyDamage(combatTargetEnemy, e.dmg);
             combatTargetEnemy.hitT = 0.14;
             combatTargetEnemy.provoked = true;
             pushPop(
@@ -8657,6 +13043,8 @@ export default function App() {
             !ccLocked &&
             !stillInSafe &&
             !combatTargetEnemy &&
+            myFaction !== 'revolutionary' &&
+            !marinaPassiveToPlayer &&
             !factionEffectiveProtected &&
             !blockedByRaftDeck &&
             (!e.isLeviathan || e.provoked) &&
@@ -8664,39 +13052,263 @@ export default function App() {
             e.cd <= 0 &&
             pl.invT <= 0
           ) {
-            e.cd = 1.05;
-            pl.invT = 0.55;
-            const totalRed = Math.min(
-              0.65,
-              (hasDestiny(s, 'abordaje_t4') ? 0.15 : 0) + relicStats.damageReduction
-            );
-            const dmgTaken = Math.max(1, Math.round(e.dmg * (1 - totalRed) * perf.defenseMult));
-            s.hp = Math.max(0, s.hp - dmgTaken);
-            const dmgRatio = dmgTaken / Math.max(1, s.maxHp);
-            const dmgMood = registerPlayerDamageMood(s, dmgRatio);
-            if (dmgMood.newMoodAlert) showToast(dmgMood.newMoodAlert);
-            const sitDmgEnemy = registerCombatActionIntensity(s, { tookDamageRatio: dmgRatio });
-            if (sitDmgEnemy.alert) {
-              showToast(sitDmgEnemy.alert);
-              pushPop(pl.x, pl.y - 30, sitDmgEnemy.alert.split('!')[0] + '!', sitDmgEnemy.color || '#f43f5e');
+            if (barrierActiveRef.current) {
+              e.cd = 1.0;
+              emitBarrierBlockFeedback(pl.x, pl.y);
+            } else {
+              e.cd = 1.05;
+              const hakiDef = getHakiBonuses(s);
+              if (hakiDef.dodgeChance > 0 && Math.random() < hakiDef.dodgeChance) {
+                pl.invT = 0.4;
+                sfx.dash(s.sound);
+                pushPop(pl.x, pl.y - 24, '👁️ ¡Observación!', '#38bdf8');
+              } else {
+                pl.invT = 0.55;
+                lastCombatDamageAtRef.current = Date.now();
+                const totalRed = computeSoftCappedDefenseReduction(
+                  (hasDestiny(s, 'abordaje_t4') ? DESTINY_MODIFIERS.abordaje_t4_dmgRed : 0) +
+                    relicStats.damageReduction +
+                    hakiDef.damageReduction
+                );
+                const dmgTaken = Math.max(1, Math.round(e.dmg * (1 - totalRed) * perf.defenseMult));
+                s.hp = Math.max(0, s.hp - dmgTaken);
+                const dmgRatio = dmgTaken / Math.max(1, s.maxHp);
+                const dmgMood = registerPlayerDamageMood(s, dmgRatio);
+                if (dmgMood.newMoodAlert) showToast(dmgMood.newMoodAlert);
+                const sitDmgEnemy = registerCombatActionIntensity(s, { tookDamageRatio: dmgRatio });
+                if (sitDmgEnemy.alert) {
+                  showToast(sitDmgEnemy.alert);
+                  pushPop(pl.x, pl.y - 30, sitDmgEnemy.alert.split('!')[0] + '!', sitDmgEnemy.color || '#f43f5e');
+                }
+                t.shake = 0.75;
+                sfx.hurt(s.sound);
+                pushPop(pl.x, pl.y - 20, `-${dmgTaken} HP`, '#fb7185');
+                if (s.hp <= 0) {
+                  triggerPlayerDeath(
+                    e.isLeviathan ? 'leviathan' : e.isBandit ? 'pirate' : 'enemy',
+                    e.name
+                  );
+                  break;
+                }
+                syncUi();
+              }
             }
-            t.shake = 0.75;
-            sfx.hurt(s.sound);
-            pushPop(pl.x, pl.y - 20, `-${dmgTaken} HP`, '#fb7185');
-            if (s.hp <= 0) {
-              triggerPlayerDeath(
-                e.isLeviathan ? 'leviathan' : e.isBandit ? 'pirate' : 'enemy',
-                e.name
-              );
-              break;
-            }
-            syncUi();
           }
         }
 
-        // Sweep any enemies defeated by cross-faction combat or island defenses
+        if (isRoomEnemySyncActive) {
+          const isAuthFn = (en: EnemyEntity) =>
+            isLocalAuthorityForEnemy(en, localEnemyAuthId, pl.x, pl.y, remotePlsForEnemyAuth);
+          roomEnemiesCoordRef.current.stepNonAuthorityInterpolation(
+            enemiesRef.current,
+            dt,
+            isAuthFn
+          );
+          const posUpdates = roomEnemiesCoordRef.current.collectOwnedPositionUpdates(
+            enemiesRef.current,
+            localEnemyAuthId,
+            pl.x,
+            pl.y,
+            isAuthFn
+          );
+          if (posUpdates) {
+            multiplayerClientRef.current?.sendRoomEnemyPositions(posUpdates);
+          }
+          const nowMs = performance.now();
+          if (nowMs - lastRoomEnemySyncCheckAtRef.current >= 900) {
+            lastRoomEnemySyncCheckAtRef.current = nowMs;
+            const toRegister = roomEnemiesCoordRef.current.collectUnsyncedNearbyEnemies(
+              enemiesRef.current,
+              localEnemyAuthId,
+              pl.x,
+              pl.y
+            );
+            if (toRegister.length > 0) {
+              multiplayerClientRef.current?.syncRoomEnemies(toRegister);
+            }
+          }
+        }
+
+        // Physical World Pirate Bot Ships & Sabo (Alba Libre) simulation
+        safeSubsystemRun(undefined, () => {
+          const isRoomBotSync = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+          const isBotLeader =
+            !isRoomBotSync || multiplayerClientRef.current?.isRoomBotLeader() !== false;
+
+          if (!isBotLeader) {
+            roomWorldSyncRef.current.interpolateNonLeaderBots(
+              worldBotShipsRef.current.getShips(),
+              dt
+            );
+          } else {
+            const botStep = worldBotShipsRef.current.step(
+              dt,
+              s,
+              pl.x,
+              pl.y,
+              enemiesRef.current,
+              islandsRef.current,
+              raftRef.current,
+              weatherRef.current
+            );
+            if (botStep.clanJoinedEvents.length > 0 || botStep.clanLeftEvents.length > 0) {
+              for (const ev of botStep.clanJoinedEvents) {
+                showToast(`🤝 [${ev.clanTag}] ${ev.botName} decidió unirse a tu clan por voluntad propia`);
+              }
+              for (const ev of botStep.clanLeftEvents) {
+                showToast(`⛵ ${ev.botName} dejó tu clan para trazar su propio rumbo`);
+              }
+              if (inMultiplayerRoomRef.current && s.clan.roomClanId) {
+                multiplayerClientRef.current?.syncRoomClanBots(
+                  s.clan.roomClanId,
+                  s.clan.botMemberIds || [],
+                  s.clan.botMemberNames || []
+                );
+              }
+              uiDirtyRef.current = true;
+            }
+            for (const killEv of botStep.combatKillEvents) {
+              pushPop(killEv.x, killEv.y - 16, `⚔️ ${killEv.botName}`, '#34d399');
+            }
+            if (botStep.builtStructures && botStep.builtStructures.length > 0) {
+              for (const bEv of botStep.builtStructures) {
+                pushPop(
+                  bEv.structure.x,
+                  bEv.structure.y - 20,
+                  bEv.upgraded ? `🔨 ${bEv.shipName.split(' ')[0]} mejoró base` : `🏗️ ${bEv.shipName.split(' ')[0]} construyó`,
+                  '#38bdf8'
+                );
+                if (inMultiplayerRoomRef.current) {
+                  roomTeamAgentRef.current.publishStructureDelta(
+                    multiplayerClientRef.current,
+                    bEv.structure,
+                    bEv.shipName,
+                    s.clan.founded ? s.clan.roomClanId || undefined : undefined
+                  );
+                }
+              }
+              uiDirtyRef.current = true;
+            }
+            if (botStep.playerHitEvents && botStep.playerHitEvents.length > 0) {
+              for (const pHit of botStep.playerHitEvents) {
+                if (pl.invT > 0 || pl.inShelter || isPointInSanctuaryOrSafeZone(pl.x, pl.y)) continue;
+                if (barrierActiveRef.current) {
+                  emitBarrierBlockFeedback(pl.x, pl.y);
+                  continue;
+                }
+                const hakiDefBot = getHakiBonuses(s);
+                if (hakiDefBot.dodgeChance > 0 && Math.random() < hakiDefBot.dodgeChance) {
+                  pl.invT = 0.35;
+                  sfx.dash(s.sound);
+                  pushPop(pl.x, pl.y - 24, '👁️ ¡Observación!', '#38bdf8');
+                  continue;
+                }
+                pl.invT = 0.45;
+                lastCombatDamageAtRef.current = Date.now();
+                const totalRed = computeSoftCappedDefenseReduction(
+                  (hasDestiny(s, 'abordaje_t4') ? DESTINY_MODIFIERS.abordaje_t4_dmgRed : 0) +
+                    relicStats.damageReduction +
+                    hakiDefBot.damageReduction
+                );
+                const dmgTaken = Math.max(1, Math.round(pHit.rawDmg * (1 - totalRed) * perf.defenseMult));
+                s.hp = Math.max(0, s.hp - dmgTaken);
+                t.shake = Math.max(t.shake, 0.55);
+                sfx.hurt(s.sound);
+                pushPop(pl.x, pl.y - 22, `-${dmgTaken} ${pHit.botName.split(' ')[0]}`, '#fb7185');
+                uiDirtyRef.current = true;
+                if (s.hp <= 0) {
+                  triggerPlayerDeath('pirate', pHit.botName);
+                  break;
+                }
+              }
+            }
+            if (botStep.structureDamageEvents && botStep.structureDamageEvents.length > 0) {
+              for (const sEv of botStep.structureDamageEvents) {
+                pushPop(
+                  sEv.x,
+                  sEv.y - 20,
+                  sEv.destroyed
+                    ? `💥 ${sEv.botName.split(' ')[0]} destruyó estructura`
+                    : `⚔️ ${sEv.botName.split(' ')[0]} ataca base`,
+                  sEv.destroyed ? '#f43f5e' : '#fb923c'
+                );
+                if (sEv.destroyed) {
+                  showToast(`🏴‍☠️ ${sEv.botName} destruyó tu ${sEv.structureKind} en ${sEv.islandName}!`);
+                  uiDirtyRef.current = true;
+                }
+              }
+            }
+            if (botStep.marinaIncidentEvents && botStep.marinaIncidentEvents.length > 0) {
+              for (const mEv of botStep.marinaIncidentEvents) {
+                if (mEv.article) {
+                  s.newspaper.articles = [mEv.article, ...s.newspaper.articles].slice(0, 8);
+                  s.newspaper.unread = true;
+                  pushRoomNewsArticleIfConnected(mEv.article);
+                }
+                if (mEv.text) {
+                  showToast(mEv.text);
+                }
+              }
+              uiDirtyRef.current = true;
+            }
+            if (botStep.marinaNodeRaidEvents && botStep.marinaNodeRaidEvents.length > 0) {
+              for (const rEv of botStep.marinaNodeRaidEvents) {
+                pushPop(
+                  rEv.node.x,
+                  rEv.node.y - 22,
+                  rEv.destroyed
+                    ? `💥 ${rEv.botName.split(' ')[0]} arrasó base Marina`
+                    : `⚓ -${rEv.dmg} ${rEv.botName.split(' ')[0]}`,
+                  rEv.destroyed ? '#fbbf24' : '#60a5fa'
+                );
+                if (isRoomBotSync) {
+                  roomTeamAgentRef.current.publishWorldDelta(multiplayerClientRef.current, {
+                    id: rEv.node.id,
+                    kind: 'resource_node',
+                    nodeKind: rEv.node.kind as 'marine_checkpoint' | 'marine_hq',
+                    islandId: rEv.islandId,
+                    x: rEv.node.x,
+                    y: rEv.node.y,
+                    hp: Math.max(0, Math.round(rEv.node.hp)),
+                    maxHp: Math.max(1, Math.round(rEv.node.maxHp || 120)),
+                    dmg: Math.max(1, Math.round(rEv.dmg)),
+                    depleted: rEv.destroyed,
+                    updatedBy: rEv.botName,
+                  });
+                }
+                if (rEv.destroyed) uiDirtyRef.current = true;
+              }
+            }
+            if (isRoomBotSync && roomWorldSyncRef.current.shouldPublishBotSync()) {
+              multiplayerClientRef.current?.syncRoomBots(worldBotShipsRef.current.getSyncRecords());
+            }
+          }
+          const hostileDefOut = stepHostileStructureDefenses(
+            dt,
+            s,
+            pl.x,
+            pl.y,
+            raftRef.current.x,
+            raftRef.current.y,
+            getRaftHalfSize(raftRef.current.level),
+            worldBotShipsRef.current.getActiveGarrisonedBotIds(),
+            () => eid++
+          );
+          for (const proj of hostileDefOut.projectiles) {
+            projectilesRef.current.push(proj);
+          }
+          for (const popEv of hostileDefOut.pops) {
+            pushPop(popEv.x, popEv.y, popEv.text, popEv.color);
+          }
+        });
+
+        // Sweep any enemies defeated by cross-faction combat, bot ships, or island defenses
         for (let di = enemiesRef.current.length - 1; di >= 0; di--) {
-          if (enemiesRef.current[di].hp <= 0) {
+          const deadEn = enemiesRef.current[di];
+          if (deadEn.hp <= 0) {
+            if (deadEn.syncId && !roomEnemiesCoordRef.current.isRecentlyDefeated(deadEn.syncId)) {
+              syncRoomEnemyDamage(deadEn, Math.max(25, deadEn.maxHp));
+            }
             handleEnemyDefeated(di);
           }
         }
@@ -8805,13 +13417,51 @@ export default function App() {
           p.life -= dt;
 
           let consumed = false;
-          if (isPointInSafeZoneIsland(p.x, p.y, islandsRef.current)) {
+          if (isPointInSanctuaryOrSafeZone(p.x, p.y)) {
             consumed = true;
           } else if (p.fromPlayer) {
-            for (let j = enemiesRef.current.length - 1; j >= 0; j--) {
+            const remoteProjTargets = multiplayerClientRef.current?.getRemotePlayersForRender(0) || [];
+            for (const rp of remoteProjTargets) {
+              if (Math.hypot(rp.x - p.x, rp.y - p.y) <= 18) {
+                if (isPointInSanctuaryOrSafeZone(rp.x, rp.y)) {
+                  consumed = true;
+                  break;
+                }
+                if (isSameRoomClan(rp, s)) {
+                  continue;
+                }
+                if ((p.kind === 'bomb' || p.kind === 'nuke' || p.kind === 'magic' || p.kind === 'missile') && p.aoeRadius) {
+                  detonateExplosion(p.x, p.y, p.aoeRadius, p.dmg, Boolean(p.isNuclear), p.weaponRarity);
+                  consumed = true;
+                  break;
+                }
+                if (rp.barrierActive) {
+                  pushPop(rp.x, rp.y - 26, '🤞 ¡Bloqueado por Barrera!', '#34d399');
+                  consumed = true;
+                  break;
+                }
+                sfx.hit(s.sound);
+                const projAng = Math.atan2(p.vy, p.vx);
+                const projBurst = buildPvpHitBurst(rp.x, rp.y, projAng, 'projectile');
+                slashesRef.current.push(projBurst.slash);
+                explosionsRef.current.push(projBurst.explosion);
+                timersRef.current.shake = Math.max(timersRef.current.shake, projBurst.shake);
+                multiplayerClientRef.current?.sendPvpHit({
+                  targetId: rp.id,
+                  dmg: Math.max(3, Math.round(p.dmg * 0.55)),
+                  kind: 'projectile',
+                  angle: projAng,
+                  knockback: 14,
+                });
+                consumed = true;
+                break;
+              }
+            }
+            if (!consumed) {
+              for (let j = enemiesRef.current.length - 1; j >= 0; j--) {
               const e = enemiesRef.current[j];
               if (Math.hypot(e.x - p.x, e.y - p.y) <= e.radius + 10) {
-                if (isPointInSafeZoneIsland(e.x, e.y, islandsRef.current)) {
+                if (isPointInSanctuaryOrSafeZone(e.x, e.y)) {
                   consumed = true;
                   break;
                 }
@@ -8821,18 +13471,26 @@ export default function App() {
                   break;
                 }
                 if ((p.kind === 'bomb' || p.kind === 'nuke' || p.kind === 'magic' || p.kind === 'missile') && p.aoeRadius) {
-                  detonateExplosion(p.x, p.y, p.aoeRadius, p.dmg, Boolean(p.isNuclear));
+                  detonateExplosion(p.x, p.y, p.aoeRadius, p.dmg, Boolean(p.isNuclear), p.weaponRarity);
                 } else {
-                  e.hp -= p.dmg;
+                  const mit = p.weaponRarity ? computeWeaponArmorMitigation(p.weaponRarity, e) : { mult: 1 };
+                  const appliedDmg = Math.max(1, Math.round(p.dmg * mit.mult));
+                  e.hp -= appliedDmg;
+                  syncRoomEnemyDamage(e, appliedDmg);
                   e.hitT = 0.1;
                   e.provoked = true;
+                  e.alerted = true;
                   e.stealProgress = Math.max(0, e.stealProgress - 0.6);
                   sfx.hit(s.sound);
                   pushPop(
                     e.x,
                     e.y - (e.isLeviathan ? e.radius * 0.35 : 16),
-                    p.isNuclear ? `☢ -${p.dmg}` : `-${p.dmg}`,
-                    p.isNuclear ? '#a3e635' : '#fde047'
+                    p.isNuclear
+                      ? `☢ -${appliedDmg}`
+                      : mit.armoredLabel && Math.random() < 0.45
+                        ? `-${appliedDmg} (${mit.armoredLabel})`
+                        : `-${appliedDmg}`,
+                    p.isNuclear ? '#a3e635' : mit.mult < 1 ? '#94a3b8' : '#fde047'
                   );
                   const sitProjHit = registerCombatActionIntensity(s, { hitEnemy: true });
                   if (sitProjHit.alert) showToast(sitProjHit.alert);
@@ -8840,6 +13498,176 @@ export default function App() {
                 }
                 consumed = true;
                 break;
+              }
+            }
+            }
+            if (!consumed) {
+              for (const bShip of worldBotShipsRef.current.getShips()) {
+                if (bShip.garrisoned && !bShip.landIslandId) continue;
+                const bx =
+                  (bShip.onLand || bShip.garrisoned) && bShip.landAnchorX !== undefined
+                    ? bShip.landAnchorX
+                    : bShip.x;
+                const by =
+                  (bShip.onLand || bShip.garrisoned) && bShip.landAnchorY !== undefined
+                    ? bShip.landAnchorY
+                    : bShip.y;
+                const bRadius =
+                  bShip.onLand || bShip.garrisoned
+                    ? 20
+                    : getRaftHalfSize(bShip.raftLevel) * 0.68 + 10;
+                if (Math.hypot(bx - p.x, by - p.y) <= bRadius) {
+                  if (isPointInSanctuaryOrSafeZone(bx, by)) {
+                    consumed = true;
+                    break;
+                  }
+                  const botHit = worldBotShipsRef.current.applyPlayerDamageToShip(
+                    bShip.id,
+                    p.dmg,
+                    s,
+                    islandsRef.current
+                  );
+                  if (botHit.blockedFriendlyFire) {
+                    pushPop(bx, by - 26, '🤝 Fuego Amigo Desactivado', '#34d399');
+                    consumed = true;
+                    break;
+                  }
+                  if (botHit.protectedInFort) {
+                    pushPop(bx, by - 26, '🛡️ Cubierto en Fortín', '#38bdf8');
+                    consumed = true;
+                    break;
+                  }
+                  if (botHit.hit) {
+                    if (multiplayerClientRef.current?.isConnectedToRoom()) {
+                      multiplayerClientRef.current.sendRoomBotHit({
+                        botId: bShip.id,
+                        dmg: p.dmg,
+                        hp: bShip.hp,
+                        maxHp: bShip.maxHp,
+                        sunk: botHit.sunk,
+                        x: bx,
+                        y: by,
+                      });
+                    }
+                    sfx.hit(s.sound);
+                    pushPop(bx, by - 22, `-${p.dmg}`, '#fde047');
+                    if (botHit.sunk) {
+                      s.resources.oro += botHit.rewardOro;
+                      grantXpAndFame(Math.round(botHit.rewardFame * 0.6), botHit.rewardFame);
+                      const lootSummaryParts: string[] = [];
+                      for (const loot of botHit.lootBundle || []) {
+                        const res = collectHarvestedResourceWithOverflow(s, loot.key, loot.amount, true, null);
+                        const stored = res.addedActive + res.addedShip + res.addedWarehouse;
+                        if (stored < loot.amount) {
+                          spawnFloatingDrop(bx, by, loot.key, loot.amount - stored);
+                        }
+                        lootSummaryParts.push(`+${loot.amount} ${loot.label}`);
+                      }
+                      const lootNote = lootSummaryParts.length > 0 ? ` · Botín: ${lootSummaryParts.join(', ')}` : '';
+                      showToast(
+                        `🏴‍☠️ ¡Navío rival ${botHit.shipName} derrotado! +${botHit.rewardOro} Oro · +${botHit.rewardFame} Fama${lootNote}`
+                      );
+                    }
+                    consumed = true;
+                    break;
+                  }
+                }
+              }
+            }
+            if (!consumed && !isPointInSanctuaryOrSafeZone(p.x, p.y)) {
+              const botStructHit = damageEnemyBotStructure(s, p.x, p.y, 14, p.dmg);
+              if (botStructHit.blockedFriendly && botStructHit.structure) {
+                pushPop(botStructHit.structure.x, botStructHit.structure.y - 20, '🤝 Aliado', '#34d399');
+                consumed = true;
+              } else if (botStructHit.hit && botStructHit.structure) {
+                worldBotShipsRef.current.onStructureAttackedOrDestroyed(
+                  botStructHit.structure,
+                  botStructHit.destroyed,
+                  islandsRef.current
+                );
+                sfx.hit(s.sound);
+                pushPop(
+                  botStructHit.structure.x,
+                  botStructHit.structure.y - 20,
+                  botStructHit.destroyed ? '💥 Base Destruida' : `-${botStructHit.appliedDmg} Base`,
+                  botStructHit.destroyed ? '#fbbf24' : '#fde047'
+                );
+                if (botStructHit.destroyed) {
+                  for (const drop of botStructHit.loot) {
+                    const res = collectHarvestedResourceWithOverflow(s, drop.key, drop.amount, true, null);
+                    const stored = res.addedActive + res.addedShip + res.addedWarehouse;
+                    if (stored < drop.amount) {
+                      spawnFloatingDrop(botStructHit.structure.x, botStructHit.structure.y, drop.key, drop.amount - stored);
+                    }
+                  }
+                  sfx.explosion(s.sound);
+                  showToast('💥 ¡Base pirata rival derribada a distancia!');
+                }
+                consumed = true;
+              }
+            }
+            if (!consumed) {
+              for (const isl of islandsRef.current) {
+                if (Math.hypot(isl.x - p.x, isl.y - p.y) > isl.radius + 45) continue;
+                for (const node of isl.nodes) {
+                  if (node.depleted || node.kind !== 'radio_tower' || !node.isEnemyAntenna) continue;
+                  if (Math.hypot(node.x - p.x, node.y - p.y) <= 26) {
+                    const inRoomAntProj = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+                    const nextAntProjHp = node.hp - p.dmg;
+                    node.hp = inRoomAntProj ? Math.max(1, nextAntProjHp) : nextAntProjHp;
+                    sfx.hit(s.sound);
+                    pushPop(node.x, node.y - 20, `-${p.dmg} Antena`, '#f43f5e');
+                    const awardProjAntennaDepleted = () => {
+                      node.depleted = true;
+                      node.hp = 0;
+                      const abortedProj = antennaDirectorRef.current.notifyAntennaDestroyed(
+                        isl.id,
+                        isl.name,
+                        node.x,
+                        node.y
+                      );
+                      s.resources.tec += 2;
+                      s.resources.oro += 3;
+                      grantXpAndFame(abortedProj ? 60 : 40, abortedProj ? 65 : 45);
+                      explosionsRef.current.push({
+                        x: node.x,
+                        y: node.y,
+                        radius: 52,
+                        life: 0.38,
+                        maxLife: 0.38,
+                        color: 'rgba(244, 63, 94, 0.58)',
+                      });
+                      for (const en of enemiesRef.current) {
+                        if (!en.provoked && Math.hypot(en.x - node.x, en.y - node.y) <= 1450) {
+                          en.alerted = false;
+                          en.alertTimer = 0;
+                        }
+                      }
+                      logWorldEvent(s, 'combat', `Destruiste a distancia la antena enemiga en ${isl.name}`);
+                      showToast(
+                        abortedProj
+                          ? `📡 ¡Antena destruida a distancia antes de 4s! Refuerzos cancelados (+2 Tec · +3 Oro)`
+                          : `📡 ¡Antena enemiga en ${isl.name} destruida! (+2 Tec · +3 Oro)`
+                      );
+                      sfx.explosion(s.sound);
+                    };
+                    roomWorldSyncRef.current.publishNodeDamage(multiplayerClientRef.current, {
+                      id: node.id,
+                      kind: 'antenna',
+                      islandId: isl.id,
+                      x: node.x,
+                      y: node.y,
+                      hp: Math.max(0, nextAntProjHp),
+                      maxHp: node.maxHp || 120,
+                      dmg: p.dmg,
+                      updatedBy: s.playerProfile.name || 'Capitán',
+                      onDepletedWin: awardProjAntennaDepleted,
+                    });
+                    consumed = true;
+                    break;
+                  }
+                }
+                if (consumed) break;
               }
             }
             if (!consumed) {
@@ -8877,18 +13705,32 @@ export default function App() {
               for (let j = animalsRef.current.length - 1; j >= 0; j--) {
                 const a = animalsRef.current[j];
                 if (Math.hypot(a.x - p.x, a.y - p.y) <= a.radius + 7) {
-                  a.hp -= p.dmg;
                   a.hitT = 0.12;
                   sfx.hit(s.sound);
                   pushPop(a.x, a.y - 14, `-${p.dmg}`, '#fca5a5');
-                  if (a.hp <= 0) handleAnimalDefeated(j);
+                  if (a.syncId && multiplayerClientRef.current?.isConnectedToRoom()) {
+                    const myId =
+                      multiplayerClientRef.current.getLocalPlayerId() || s.playerProfile.id;
+                    roomWorldSyncRef.current.markAnimalHit(a.syncId);
+                    a.hp = Math.max(1, a.hp - p.dmg);
+                    multiplayerClientRef.current.sendRoomAnimalHit(
+                      a.syncId,
+                      p.dmg,
+                      a.x,
+                      a.y,
+                      buildAnimalSyncSnapshot(a, myId)
+                    );
+                  } else {
+                    a.hp -= p.dmg;
+                    if (a.hp <= 0) handleAnimalDefeated(j);
+                  }
                   consumed = true;
                   break;
                 }
               }
             }
             if (!consumed && p.life <= 0 && (p.kind === 'bomb' || p.kind === 'nuke' || p.kind === 'magic' || p.kind === 'missile') && p.aoeRadius) {
-              detonateExplosion(p.x, p.y, p.aoeRadius, p.dmg, Boolean(p.isNuclear));
+              detonateExplosion(p.x, p.y, p.aoeRadius, p.dmg, Boolean(p.isNuclear), p.weaponRarity);
               consumed = true;
             }
           } else {
@@ -8896,9 +13738,10 @@ export default function App() {
               const e = enemiesRef.current[j];
               if (e.id === p.sourceEnemyId || e.hp <= 0) continue;
               if (!areFactionsHostile(p.faction || 'pirate', getEnemyFaction(e), undefined, e.kind)) continue;
-              if (isPointInSafeZoneIsland(e.x, e.y, islandsRef.current)) continue;
+              if (isPointInSanctuaryOrSafeZone(e.x, e.y)) continue;
               if (Math.hypot(e.x - p.x, e.y - p.y) <= e.radius + 10) {
                 e.hp -= p.dmg;
+                syncRoomEnemyDamage(e, p.dmg);
                 e.hitT = 0.12;
                 e.provoked = true;
                 pushPop(e.x, e.y - 16, `-${p.dmg}`, p.color);
@@ -8907,23 +13750,52 @@ export default function App() {
                 break;
               }
             }
-            if (!consumed && !protectedNow && !playerInSafeZone && Math.hypot(pl.x - p.x, pl.y - p.y) <= 16 && pl.invT <= 0) {
-              pl.invT = 0.45;
-              const projDmg = Math.max(1, Math.round(p.dmg * perf.defenseMult));
-              s.hp = Math.max(0, s.hp - projDmg);
-              const projRatio = projDmg / Math.max(1, s.maxHp);
-              const dmgMood = registerPlayerDamageMood(s, projRatio);
-              if (dmgMood.newMoodAlert) showToast(dmgMood.newMoodAlert);
-              const sitProjDmg = registerCombatActionIntensity(s, { tookDamageRatio: projRatio });
-              if (sitProjDmg.alert) showToast(sitProjDmg.alert);
-              sfx.hurt(s.sound);
-              pushPop(pl.x, pl.y - 20, `-${projDmg} HP`, '#fb7185');
-              consumed = true;
-              if (s.hp <= 0) {
-                triggerPlayerDeath(
-                  'projectile',
-                  p.kind === 'enemy_shot' ? 'Artillería Hostil' : 'Proyectil Abismal'
-                );
+            if (
+              !consumed &&
+              p.sourceEnemyId !== -99 &&
+              p.faction !== 'revolutionary' &&
+              !protectedNow &&
+              !playerInSafeZone &&
+              Math.hypot(pl.x - p.x, pl.y - p.y) <= 16 &&
+              pl.invT <= 0
+            ) {
+              if (barrierActiveRef.current) {
+                consumed = true;
+                emitBarrierBlockFeedback(pl.x, pl.y);
+              } else {
+                const hakiDef = getHakiBonuses(s);
+                if (hakiDef.dodgeChance > 0 && Math.random() < hakiDef.dodgeChance) {
+                  pl.invT = 0.35;
+                  consumed = true;
+                  sfx.dash(s.sound);
+                  pushPop(pl.x, pl.y - 24, '👁️ ¡Observación!', '#38bdf8');
+                } else {
+                  pl.invT = 0.45;
+                  lastCombatDamageAtRef.current = Date.now();
+                  const projDmg = Math.max(
+                    1,
+                    Math.round(
+                      p.dmg *
+                        (1 - computeSoftCappedDefenseReduction(hakiDef.damageReduction + relicStats.damageReduction * 0.5)) *
+                        perf.defenseMult
+                    )
+                  );
+                  s.hp = Math.max(0, s.hp - projDmg);
+                  const projRatio = projDmg / Math.max(1, s.maxHp);
+                  const dmgMood = registerPlayerDamageMood(s, projRatio);
+                  if (dmgMood.newMoodAlert) showToast(dmgMood.newMoodAlert);
+                  const sitProjDmg = registerCombatActionIntensity(s, { tookDamageRatio: projRatio });
+                  if (sitProjDmg.alert) showToast(sitProjDmg.alert);
+                  sfx.hurt(s.sound);
+                  pushPop(pl.x, pl.y - 20, `-${projDmg} HP`, '#fb7185');
+                  consumed = true;
+                  if (s.hp <= 0) {
+                    triggerPlayerDeath(
+                      'projectile',
+                      p.kind === 'enemy_shot' ? 'Artillería Hostil' : 'Proyectil Abismal'
+                    );
+                  }
+                }
               }
             }
           }
@@ -8941,9 +13813,18 @@ export default function App() {
           explosionsRef.current[i].life -= dt;
           if (explosionsRef.current[i].life <= 0) explosionsRef.current.splice(i, 1);
         }
+        if (explosionsRef.current.length > 14) {
+          explosionsRef.current.splice(0, explosionsRef.current.length - 14);
+        }
         for (let i = splashesRef.current.length - 1; i >= 0; i--) {
           splashesRef.current[i].life -= dt;
           if (splashesRef.current[i].life <= 0) splashesRef.current.splice(i, 1);
+        }
+        if (splashesRef.current.length > 18) {
+          splashesRef.current.splice(0, splashesRef.current.length - 18);
+        }
+        if (projectilesRef.current.length > 75) {
+          projectilesRef.current.splice(0, projectilesRef.current.length - 75);
         }
         for (let i = popsRef.current.length - 1; i >= 0; i--) {
           popsRef.current[i].y -= 24 * dt;
@@ -8954,10 +13835,18 @@ export default function App() {
           comicsRef.current[i].life -= dt;
           if (comicsRef.current[i].life <= 0) comicsRef.current.splice(i, 1);
         }
+        stepComicPaceQueue(
+          comicPaceRef.current,
+          comicsRef.current,
+          performance.now(),
+          () => eid++
+        );
 
         t.uiSync += dt;
-        if (t.uiSync >= 0.14) {
+        const shouldSyncUi = t.uiSync >= 0.22 || (uiDirtyRef.current && t.uiSync >= 0.08);
+        if (shouldSyncUi) {
           t.uiSync = 0;
+          uiDirtyRef.current = false;
           const isl = islandsRef.current.find((x) => pointInIsland(pl.x, pl.y, x));
           setCurrentIslandId(isl ? isl.id : null);
           setCurrentIslandName(isl ? isl.name : null);
@@ -8966,9 +13855,11 @@ export default function App() {
               (n) => n.kind === 'village' && !n.depleted && Math.hypot(n.x - pl.x, n.y - pl.y) <= 105
             ) || null;
           setNearbyVillage(vNode);
-          const nearAn =
-            animalsRef.current.find((a) => Math.hypot(a.x - pl.x, a.y - pl.y) <= 68) || null;
-          setNearbyAnimal(nearAn);
+          if (performance.now() >= captureAnimUntilRef.current) {
+            const nearAn =
+              animalsRef.current.find((a) => Math.hypot(a.x - pl.x, a.y - pl.y) <= 68) || null;
+            setNearbyAnimal(nearAn);
+          }
           const nearWnpc =
             worldNpcsRef.current.find((n) => Math.hypot(n.x - pl.x, n.y - pl.y) <= 78) || null;
           if (nearWnpc) {
@@ -8988,10 +13879,17 @@ export default function App() {
           setDangerousWater(inDangerousWater);
           setInShelter(pl.inShelter);
           const nextInteract = computeInteractTarget();
+          const stabilized = stabilizeInteractTransition(
+            interactStableRef.current,
+            { kind: nextInteract.kind, label: nextInteract.label, active: nextInteract.active },
+            performance.now(),
+            pl.piloting
+          );
+          interactStableRef.current = stabilized;
           setInteractHint((prev) =>
-            prev.label === nextInteract.label && prev.active === nextInteract.active
+            prev.label === stabilized.label && prev.active === stabilized.active
               ? prev
-              : { label: nextInteract.label, active: nextInteract.active }
+              : { label: stabilized.label, active: stabilized.active }
           );
 
           const nextCrewStatuses: Partial<
@@ -8999,10 +13897,15 @@ export default function App() {
           > = {};
           const activeSv = s.survivors.filter((sv) => sv.unlocked);
           activeSv.forEach((sv, idx) => {
-            if (raft.damagedMode && idx === 0) {
+            const live = npcLiveStatesRef.current[sv.id];
+            if (live?.rescuingPlayer) {
+              nextCrewStatuses[sv.id] = { label: 'Rescatando', tone: 'swim' };
+            } else if (raft.damagedMode && idx === 0) {
               nextCrewStatuses[sv.id] = { label: 'Nadando', tone: 'swim' };
             } else if ((crewCooldownsRef.current[sv.id] || 0) > 0.12) {
               nextCrewStatuses[sv.id] = { label: 'Combate', tone: 'combat' };
+            } else if (live?.foragingIsland && live.activityLabel) {
+              nextCrewStatuses[sv.id] = { label: live.activityLabel, tone: 'patrol' };
             } else if (raft.hp < raft.maxHp && (sv.id === 'kiko' || sv.id === 'beto')) {
               nextCrewStatuses[sv.id] = { label: 'Reparando', tone: 'repair' };
             } else {
@@ -9013,7 +13916,13 @@ export default function App() {
                     ? 'Vigía'
                     : sv.id === 'nerea'
                       ? 'Alerta'
-                      : 'Patrulla';
+                      : sv.id === 'choppo'
+                        ? 'Botica'
+                        : sv.id === 'robina'
+                          ? 'Archivo'
+                          : sv.id === 'jinbo'
+                            ? 'Timón'
+                            : 'Patrulla';
               nextCrewStatuses[sv.id] = { label: idleLabel, tone: 'patrol' };
             }
           });
@@ -9043,6 +13952,17 @@ export default function App() {
             );
           else setLocationLabel('🥽 Nadando');
 
+          if (multiplayerClientRef.current?.isConnectedToRoom()) {
+            proximityVoiceRef.current?.syncRemotePlayers(
+              {
+                x: pl.x,
+                y: pl.y,
+                onSea: Boolean(pl.onRaft || pl.piloting || pl.swimming),
+              },
+              multiplayerClientRef.current.getRemotePlayersForRender(0)
+            );
+          }
+
           syncUi();
         }
 
@@ -9063,12 +13983,27 @@ export default function App() {
       }
 
       if (ctx) {
+        let logPoseTarget: { x: number; y: number; name: string } | null = null;
+        let minLogDist = Infinity;
+        for (const isl of islandsRef.current) {
+          if (isl.discovered || s.discoveredIslands.includes(isl.id)) continue;
+          const dIsl = Math.hypot(isl.x - pl.x, isl.y - pl.y);
+          if (dIsl < minLogDist) {
+            minLogDist = dIsl;
+            logPoseTarget = { x: isl.x, y: isl.y, name: isl.name };
+          }
+        }
+        safeSubsystemRun(undefined, () => {
+          multiplayerClientRef.current?.sendPlayerState(buildRoomPlayerSnapshot());
+        });
+
         renderTopDownWorld({
           ctx,
           width,
           height,
           camX: camRef.current.x,
           camY: camRef.current.y,
+          camZoom: camZoomRef.current,
           time: t.world,
           shake: t.shake,
           weather: weatherRef.current,
@@ -9094,7 +14029,26 @@ export default function App() {
           pops: popsRef.current,
           comics: comicsRef.current,
           introCutscene: introRef.current,
+          npcLiveStates: npcLiveStatesRef.current as Record<string, NpcLiveVisualState>,
+          logPoseTarget,
+          remotePlayers: multiplayerClientRef.current?.getRemotePlayersForRender(dt) || [],
+          sharedEvents: multiplayerClientRef.current?.getSharedEventsForRender() || [],
+          claimedIslands: multiplayerClientRef.current?.getClaimedIslands() || [],
+          localClanId: s.clan.founded ? s.clan.roomClanId || undefined : undefined,
+          localClanTag: s.clan.founded ? s.clan.tag : undefined,
+          barrierActive: barrierActiveRef.current,
+          worldBotShips: worldBotShipsRef.current.getShips(),
         });
+        if (s.settings?.showPerfHud) {
+          perfTrackerRef.current.recordSample(performance.now() - frameStartMs);
+          const snap = perfTrackerRef.current.sampleIfDue({
+            enemiesCount: enemiesRef.current.length,
+            projectilesCount: projectilesRef.current.length,
+            botShipsCount: worldBotShipsRef.current.getShips().length,
+            islandsCount: islandsRef.current.length,
+          });
+          if (snap) setPerfSnapshot(snap);
+        }
       }
 
       rafId = window.requestAnimationFrame(step);
@@ -9103,20 +14057,28 @@ export default function App() {
     rafId = window.requestAnimationFrame(step);
     return () => window.cancelAnimationFrame(rafId);
   }, [
+    applyFloatingDropReward,
+    buildRoomPlayerSnapshot,
     checkTitlesAndAchievements,
     computeInteractTarget,
     detonateExplosion,
     doDash,
     doPrimaryAction,
+    emitBarrierBlockFeedback,
     ensureChunksAround,
     finishIntroCutscene,
+    getOceanDriftAt,
     grantXpAndFame,
     handleAnimalDefeated,
     handleEnemyDefeated,
     handleInteract,
+    isIslandShroudedOffline,
+    isPointInSanctuaryOrSafeZone,
+    isSameRoomClan,
     publishDailyNewspaper,
     pushComic,
     pushPop,
+    pushRoomNewsArticleIfConnected,
     showToast,
     spawnEnemyNear,
     spawnFloatingDrop,
@@ -9134,9 +14096,10 @@ export default function App() {
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+    const zoom = Math.max(0.35, camZoomRef.current || 1);
     pointerWorldRef.current = {
-      x: camRef.current.x + (sx - sizeRef.current.width * 0.5),
-      y: camRef.current.y + (sy - sizeRef.current.height * 0.5),
+      x: camRef.current.x + (sx - sizeRef.current.width * 0.5) / zoom,
+      y: camRef.current.y + (sy - sizeRef.current.height * 0.5) / zoom,
       active: true,
     };
   };
@@ -9146,7 +14109,7 @@ export default function App() {
       setHotbarExpanded(false);
       return;
     }
-    if (isGamePausedRef.current || introRef.current.active) return;
+    if (modeRef.current !== 'PLAYING' || uiOverlayOpenRef.current || introRef.current.active) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -9155,8 +14118,23 @@ export default function App() {
       setWorldMapOpen(true);
       return;
     }
-    const wx = camRef.current.x + (sx - sizeRef.current.width * 0.5);
-    const wy = camRef.current.y + (sy - sizeRef.current.height * 0.5);
+    const zoom = Math.max(0.35, camZoomRef.current || 1);
+    const wx = camRef.current.x + (sx - sizeRef.current.width * 0.5) / zoom;
+    const wy = camRef.current.y + (sy - sizeRef.current.height * 0.5) / zoom;
+    const clickedBot = worldBotShipsRef.current.getShips().find((ship) => {
+      if (ship.garrisoned) return false;
+      const bx = ship.onLand && ship.landAnchorX !== undefined ? ship.landAnchorX : ship.x;
+      const by = ship.onLand && ship.landAnchorY !== undefined ? ship.landAnchorY : ship.y;
+      return (
+        Math.hypot(bx - wx, by - wy) <= 44 &&
+        Math.hypot(bx - playerRef.current.x, by - playerRef.current.y) <= 420
+      );
+    });
+    if (clickedBot) {
+      setBotDialogueText(buildBotDialogueLine(clickedBot, stateRef.current));
+      setSelectedBotId(clickedBot.id);
+      return;
+    }
     const ang = Math.atan2(wy - playerRef.current.y, wx - playerRef.current.x);
     if (e.pointerType !== 'mouse') {
       pointerWorldRef.current.active = false;
@@ -9192,19 +14170,54 @@ export default function App() {
     const consumablesHorizontal = !isPortrait && viewport.width >= 540;
     const consumablesMaxW = Math.max(152, viewport.width - 126);
 
-    // Compact horizontal action bar in landscape reduces bottom height to maximize vertical sea area
+    // Compact adaptive action cluster prevents overlap with Hotbar, Joystick, and Log Pose
+    const hasConqBtn = Boolean(uiState.haki?.unlocked && uiState.haki.conquerorLv > 0);
+    const hasAegisBtn = Boolean(uiState.ancientWeaponAwakened);
+    const totalActionBtns = 4 + (hasConqBtn ? 1 : 0) + (hasAegisBtn ? 1 : 0);
     const useHorizontalActions = !isPortrait && viewport.width >= 560;
     const edgePad = isCompactHeight ? 10 : 12;
-    const joystickW = 80;
-    const leftEdge = edgePad + joystickW + 10;
-    const rightClusterW = useHorizontalActions ? 268 : 156;
-    const rightClusterH = useHorizontalActions ? 74 : 112;
-    const rightEdge = viewport.width - rightClusterW - edgePad - 10;
+    const joystickW = 86;
+    const leftEdge = edgePad + joystickW + 12;
+    const actionRows = useHorizontalActions
+      ? totalActionBtns > 4 || viewport.width < 1024
+        ? 2
+        : 1
+      : Math.ceil(totalActionBtns / 2);
+    const rightClusterW = useHorizontalActions
+      ? totalActionBtns > 4 && viewport.width >= 1024
+        ? Math.min(430, totalActionBtns * 78)
+        : Math.min(330, Math.max(240, totalActionBtns * 76))
+      : 174;
+    const actionGapY = useHorizontalActions ? 4 : 6;
+    const estimatedRightClusterH =
+      34 + 6 + actionRows * 34 + Math.max(0, actionRows - 1) * actionGapY + 4;
+    const measuredRightClusterH =
+      rightClusterSize.height > 20
+        ? Math.max(estimatedRightClusterH, rightClusterSize.height)
+        : estimatedRightClusterH;
+    const hakiExtraMarginPx = uiState.haki?.unlocked || hasAegisBtn ? 16 : 0;
+    const rightClusterH = measuredRightClusterH + hakiExtraMarginPx;
+    const aimJoystickBottomPx = edgePad + rightClusterH + 10;
+    const aimJoystickSizePx = Math.round(
+      86 * Math.max(0.75, (uiState.settings.joystickScale || 1) * 0.9)
+    );
+    const effectiveRightClusterW =
+      rightClusterSize.width > 40
+        ? Math.max(rightClusterW, rightClusterSize.width)
+        : rightClusterW;
+    const rightEdge = viewport.width - effectiveRightClusterW - edgePad - 12;
     const freeBottomGap = rightEdge - leftEdge;
 
-    const neededHotbarW = hotbarExpanded ? 336 : 136;
+    const neededHotbarW = hotbarExpanded ? 336 : 142;
     const hotbarFitsAtBottom = freeBottomGap >= neededHotbarW;
-    const hotbarBottomPx = hotbarFitsAtBottom ? edgePad : rightClusterH + edgePad + 8;
+    const hotbarTouchesAimJoy =
+      Boolean(uiState.settings.twinStickMobile) &&
+      viewport.width / 2 + neededHotbarW / 2 + 8 > viewport.width - edgePad - aimJoystickSizePx;
+    const hotbarBottomPx = hotbarFitsAtBottom
+      ? edgePad
+      : hotbarTouchesAimJoy
+        ? aimJoystickBottomPx + aimJoystickSizePx + 8
+        : aimJoystickBottomPx;
     const hotbarLeftPx = hotbarFitsAtBottom
       ? Math.round(leftEdge + freeBottomGap / 2)
       : Math.round(viewport.width / 2);
@@ -9213,7 +14226,8 @@ export default function App() {
     const topNeedsClearance = isPortrait || viewport.width < 640;
     const toastTopPx = topNeedsClearance ? (consumablesCollapsed ? 48 : 116) : 52;
     const stripTopPx = topNeedsClearance ? (consumablesCollapsed ? 80 : 146) : 84;
-    const drawerBtnTopPx = isCompactHeight ? 116 : 138;
+    // Log Pose occupies y=114..156 at top-right; drawer toggle tab always clears below 156px
+    const drawerBtnTopPx = isCompactHeight ? 164 : 168;
 
     // Left-edge CrewHud sits below consumables panel and safely above the bottom-left joystick
     const consumablesHeightPx = consumablesCollapsed
@@ -9225,8 +14239,9 @@ export default function App() {
           : 122;
     const crewHudTopPx = 10 + consumablesHeightPx + 8;
     const stageApproxH = Math.max(240, viewport.height - (isPortrait ? 86 : 44));
-    const joystickReservePx = edgePad + 88;
-    const crewHudMaxHeightPx = Math.max(58, stageApproxH - crewHudTopPx - joystickReservePx);
+    const moveJoySizePx = Math.round(86 * Math.max(0.75, uiState.settings.joystickScale || 1));
+    const joystickReservePx = edgePad + moveJoySizePx + 26;
+    const crewHudMaxHeightPx = Math.max(40, stageApproxH - crewHudTopPx - joystickReservePx);
 
     return {
       isPortrait,
@@ -9235,7 +14250,10 @@ export default function App() {
       consumablesHorizontal,
       consumablesMaxW,
       useHorizontalActions,
+      totalActionBtns,
       edgePad,
+      rightClusterH,
+      aimJoystickBottomPx,
       hotbarBottomPx,
       hotbarLeftPx,
       toastTopPx,
@@ -9244,9 +14262,20 @@ export default function App() {
       crewHudTopPx,
       crewHudMaxHeightPx,
     };
-  }, [consumablesCollapsed, hotbarExpanded, viewport, warState.active]);
+  }, [
+    consumablesCollapsed,
+    hotbarExpanded,
+    rightClusterSize,
+    uiState.ancientWeaponAwakened,
+    uiState.haki?.conquerorLv,
+    uiState.haki?.unlocked,
+    uiState.settings.joystickScale,
+    uiState.settings.twinStickMobile,
+    viewport,
+    warState.active,
+  ]);
 
-  const currentDistanceTier = getDistanceTierInfo(playerRef.current.x, playerRef.current.y);
+  const currentDistanceTier = getCachedDistanceTierInfo(playerRef.current.x, playerRef.current.y);
 
   return (
     <div className="h-[100dvh] h-dvh w-screen overflow-hidden flex flex-col bg-[#04111d] select-none">
@@ -9268,6 +14297,7 @@ export default function App() {
         onOpenDestiny={() => setDestinyModalOpen(true)}
         onOpenNewspaper={openNewspaperModal}
         onOpenProfile={() => setProfileOpen(true)}
+        onOpenMiniProfile={() => setMiniProfileOpen(true)}
         onOpenDonations={() => {
           setDonationPurpose('donation');
           setDonationOpen(true);
@@ -9276,6 +14306,22 @@ export default function App() {
         onOpenMap={() => setWorldMapOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenInstall={() => setInstallOpen(true)}
+        onOpenMultiplayer={() => setMultiplayerOpen(true)}
+        roomSnapshot={roomUi}
+        voiceSnapshot={voiceUi}
+        onToggleVoice={() => {
+          void proximityVoiceRef.current?.toggleMic();
+        }}
+        onToggleListenVoice={() => {
+          const enabled = proximityVoiceRef.current?.toggleListenOthers();
+          showToast(
+            enabled ? '🔊 Escuchando voz de otros jugadores' : '🔇 Voz de otros jugadores silenciada'
+          );
+        }}
+        onToggleMuteVoicePeer={(playerId) => {
+          const muted = proximityVoiceRef.current?.toggleMutePeer(playerId);
+          showToast(muted ? '🔇 Jugador silenciado en voz' : '🔊 Audio del jugador activado');
+        }}
         onPanelOpenChange={setHudPanelOpen}
         onToggleSound={() => {
           stateRef.current.sound = !stateRef.current.sound;
@@ -9299,8 +14345,26 @@ export default function App() {
           ref={canvasRef}
           onPointerMove={handleCanvasPointerMove}
           onPointerDown={handleCanvasPointerDown}
-          className="absolute inset-0 w-full h-full block cursor-crosshair"
+          className="absolute inset-0 w-full h-full block cursor-crosshair touch-none"
         />
+
+        {mode === 'PLAYING' && (barrierActive || (uiState.devilFruitCurseTimer || 0) > 0) && (
+          <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5">
+            {barrierActive && (
+              <div className="px-3 py-1 rounded-full bg-emerald-950/85 border border-emerald-400/70 text-emerald-200 text-[11px] font-bold shadow-lg backdrop-blur-sm whitespace-nowrap">
+                🤞 Barrera de Bartolomé Acuña · Daño bloqueado
+              </div>
+            )}
+            {(uiState.devilFruitCurseTimer || 0) > 0 && (
+              <div
+                title="Maldición de Fruta del Demonio: no puedes nadar, busca tu balsa o una isla"
+                className="px-3 py-1 rounded-full bg-fuchsia-950/85 border border-fuchsia-400/70 text-fuchsia-200 text-[11px] font-bold shadow-lg backdrop-blur-sm whitespace-nowrap"
+              >
+                🌊 Maldición de Fruta del Demonio · {Math.ceil(uiState.devilFruitCurseTimer || 0)}s
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Orientation-Adaptive Consumables Panel (Top-Left, guaranteed clear of Minimap & Bottom Actions) */}
         {mode === 'PLAYING' && !drawerOpen && !introUi.active && (
@@ -9313,7 +14377,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setConsumablesCollapsed(false)}
-                className="px-2 py-1 rounded bg-[#0c2438]/70 hover:bg-[#12334f]/90 text-sky-100 text-[10px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 rounded bg-[#0c2438]/70 hover:bg-[#12334f]/90 hover:scale-105 transition-all duration-150 text-sky-100 text-[10px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 title="Mostrar menú de consumibles"
               >
                 <Backpack className="w-3 h-3 text-amber-300 shrink-0" />
@@ -9345,7 +14409,7 @@ export default function App() {
                         uiState.vitals.mentalHealth >= 95)
                     }
                     onClick={doEat}
-                    className="min-w-[74px] px-1.5 py-1 rounded bg-emerald-600/65 hover:bg-emerald-500/90 disabled:opacity-35 text-white text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
+                    className="min-w-[74px] px-1.5 py-1 rounded bg-emerald-600/65 hover:bg-emerald-500/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 text-white text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
                     title="Comer Guiso (+40 HP, +60 Hambre, +14 Mente, Tecla E)"
                   >
                     <span className="inline-flex items-center gap-1">
@@ -9366,7 +14430,7 @@ export default function App() {
                         uiState.vitals.hunger >= 95)
                     }
                     onClick={handleEatVeg}
-                    className="min-w-[74px] px-1.5 py-1 rounded bg-lime-700/65 hover:bg-lime-600/90 disabled:opacity-35 text-white text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
+                    className="min-w-[74px] px-1.5 py-1 rounded bg-lime-700/65 hover:bg-lime-600/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 text-white text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
                     title="Comer cultivo (+22 HP, +20 ST, +34 Hambre, +12 Sed)"
                   >
                     <span className="inline-flex items-center gap-1">
@@ -9385,7 +14449,7 @@ export default function App() {
                       (uiState.vitals.thirst >= 98 && uiState.vitals.fatigue >= 95)
                     }
                     onClick={handleDrinkWater}
-                    className="min-w-[74px] px-1.5 py-1 rounded bg-cyan-700/65 hover:bg-cyan-600/90 disabled:opacity-35 text-white text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
+                    className="min-w-[74px] px-1.5 py-1 rounded bg-cyan-700/65 hover:bg-cyan-600/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 text-white text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
                     title="Beber Agua dulce (+52 Sed, +14 Fatiga, +18 ST, +6 Mente)"
                   >
                     <span className="inline-flex items-center gap-1">
@@ -9401,7 +14465,7 @@ export default function App() {
                     type="button"
                     disabled={uiState.consumables.repelente <= 0 || uiState.stealthTimer > 0}
                     onClick={doUseStealth}
-                    className="min-w-[74px] px-1.5 py-1 rounded bg-[#142a42]/65 hover:bg-[#1b3a5c]/90 disabled:opacity-35 border border-purple-400/40 text-purple-100 text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
+                    className="min-w-[74px] px-1.5 py-1 rounded bg-[#142a42]/65 hover:bg-[#1b3a5c]/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 border border-purple-400/40 text-purple-100 text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
                     title="Evitar ataques por 45 segundos"
                   >
                     <span className="inline-flex items-center gap-1">
@@ -9417,7 +14481,7 @@ export default function App() {
                     type="button"
                     disabled={warState.active}
                     onClick={doSleep}
-                    className="min-w-[74px] px-1.5 py-1 rounded bg-[#142a42]/65 hover:bg-[#1b3a5c]/90 disabled:opacity-35 border border-sky-400/40 text-sky-100 text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
+                    className="min-w-[74px] px-1.5 py-1 rounded bg-[#142a42]/65 hover:bg-[#1b3a5c]/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 border border-sky-400/40 text-sky-100 text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
                     title="Dormir: restaura 100% Sueño y Cansancio, +28% Mente y guarda Punto de Control"
                   >
                     <span className="inline-flex items-center gap-1">
@@ -9433,7 +14497,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => startWarEvent()}
-                      className="min-w-[74px] px-1.5 py-1 rounded bg-rose-700/60 hover:bg-rose-600/90 text-white text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="min-w-[74px] px-1.5 py-1 rounded bg-rose-700/65 hover:bg-rose-600/95 hover:scale-105 transition-all duration-150 text-white text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                       title="Iniciar evento de guerra"
                     >
                       <Flame className="w-3 h-3 shrink-0" />
@@ -9465,7 +14529,12 @@ export default function App() {
             topPx={layoutPlan.crewHudTopPx}
             leftPx={10}
             maxHeightPx={layoutPlan.crewHudMaxHeightPx}
-            compactByDefault={viewport.height < 410}
+            compactByDefault={
+              viewport.height < 460 ||
+              viewport.width < 640 ||
+              (typeof window !== 'undefined' &&
+                ('ontouchstart' in window || navigator.maxTouchPoints > 0))
+            }
             onOpenCrewTab={() => {
               setDrawerTab('crew');
               setDrawerOpen(true);
@@ -9553,6 +14622,86 @@ export default function App() {
           </div>
         )}
 
+        {/* 4.0s Destructible Enemy Antenna Countdown HUD (only visible during active alert) */}
+        {mode === 'PLAYING' && antennaAlert.active && !introUi.active && (
+          <div
+            style={{ top: `${layoutPlan.toastTopPx + 30}px` }}
+            className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 w-[min(320px,calc(100vw-24px))] rounded-lg bg-[#1a0912]/92 border border-rose-500/80 px-3 py-1.5 shadow-xl"
+          >
+            <div className="flex items-center justify-between text-[10px] font-extrabold text-rose-200">
+              <span className="truncate">
+                📡 {antennaAlert.sourceLabel} ({antennaAlert.islandName})
+              </span>
+              <span className="font-mono-num text-amber-300 shrink-0 ml-2">
+                {antennaAlert.countdownRemaining.toFixed(1)}s
+              </span>
+            </div>
+            <div className="mt-1 h-1.5 w-full rounded-full bg-rose-950 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-amber-400 to-rose-500 transition-[width] duration-75"
+                style={{
+                  width: `${Math.max(
+                    0,
+                    Math.min(
+                      100,
+                      (antennaAlert.countdownRemaining / Math.max(0.1, antennaAlert.countdownTotal)) * 100
+                    )
+                  )}%`,
+                }}
+              />
+            </div>
+            <div className="mt-0.5 text-[9.5px] text-rose-200/85">
+              ¡Destruye la antena roja antes de 0.0s para evitar refuerzos!
+            </div>
+          </div>
+        )}
+
+        {/* Non-blocking Pirate Alliance Offer Banner (Accept / Reject) */}
+        {mode === 'PLAYING' &&
+          !drawerOpen &&
+          !introUi.active &&
+          (uiState.factionDirector?.pendingAllianceOffers?.length || 0) > 0 && (() => {
+            const offer = uiState.factionDirector!.pendingAllianceOffers[0];
+            return (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                style={{ top: `${layoutPlan.stripTopPx + (antennaAlert.active ? 44 : 0)}px` }}
+                className="pointer-events-auto absolute left-1/2 -translate-x-1/2 z-20 w-[min(360px,calc(100vw-24px))] rounded-xl bg-[#071828]/94 border border-amber-400/70 px-3 py-2 shadow-2xl"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-amber-300 truncate">
+                    🏴‍☠️ Alianza · {offer.captainName}
+                  </span>
+                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-200 shrink-0">
+                    {offer.tier === 'emperador' ? 'Emperador' : 'Supernova'}
+                  </span>
+                </div>
+                <p className="text-[10px] text-slate-200 mt-0.5 leading-snug">{offer.reason}</p>
+                <div className="mt-1.5 flex items-center justify-between gap-2">
+                  <span className="text-[9.5px] font-bold text-emerald-300 truncate">
+                    {offer.perkSummary}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleResolveAllianceOffer(offer.id, false)}
+                      className="px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-[10px] font-bold text-slate-200 cursor-pointer"
+                    >
+                      Rechazar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleResolveAllianceOffer(offer.id, true)}
+                      className="px-2.5 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-[10px] font-extrabold text-slate-950 cursor-pointer"
+                    >
+                      Aceptar Pacto
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
         {/* Quick Village Interaction Strip */}
         {nearbyVillage && !nearbyVillage.depleted && !drawerOpen && (
           <div
@@ -9598,7 +14747,9 @@ export default function App() {
                   : layoutPlan.stripTopPx
               }px`,
             }}
-            className="absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 bg-[#071828]/88 backdrop-blur-xs border border-emerald-400/80 rounded-lg px-2.5 py-1 shadow-xl"
+            className={`absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 bg-[#071828]/88 backdrop-blur-xs border border-emerald-400/80 rounded-lg px-2.5 py-1 shadow-xl transition-all duration-150 hover:drop-shadow-[0_6px_14px_rgba(52,211,153,0.34)] ${
+              capturePulse ? 'capture-bar-pulse' : ''
+            }`}
           >
             <Sprout
               className={`w-3.5 h-3.5 shrink-0 ${
@@ -9612,7 +14763,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleCaptureAnimal(nearbyAnimal)}
-                className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-[11px] font-bold text-white cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 active:scale-95 transition-transform duration-150 text-[11px] font-bold text-white cursor-pointer whitespace-nowrap"
               >
                 Capturar (1 Veg/Agu)
               </button>
@@ -9686,10 +14837,10 @@ export default function App() {
             <div
               onPointerDown={(e) => e.stopPropagation()}
               style={{
-                bottom: `${layoutPlan.edgePad + (layoutPlan.useHorizontalActions ? 76 : 114)}px`,
+                bottom: `${layoutPlan.aimJoystickBottomPx}px`,
                 right: `${layoutPlan.edgePad}px`,
               }}
-              className="pointer-events-auto absolute z-20"
+              className="pointer-events-auto absolute z-20 transition-[bottom] duration-150"
             >
               <VirtualJoystick
                 scale={Math.max(0.75, uiState.settings.joystickScale * 0.9)}
@@ -9717,13 +14868,13 @@ export default function App() {
               bottom: `${layoutPlan.hotbarBottomPx}px`,
               left: `${layoutPlan.hotbarLeftPx}px`,
             }}
-            className="pointer-events-auto absolute -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 transition-[bottom,left] duration-200"
+            className="pointer-events-auto touch-none absolute -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 transition-[bottom,left] duration-200"
           >
             {needsHullRepair && (
               <button
                 type="button"
                 onClick={handleRepairRaft}
-                className="px-2.5 py-0.5 rounded bg-amber-500/75 hover:bg-amber-400 text-slate-950 text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap animate-pulse shadow-md backdrop-blur-[2px]"
+                className="px-2.5 py-0.5 rounded bg-amber-500/80 hover:bg-amber-400 text-slate-950 text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shadow-md backdrop-blur-[2px]"
               >
                 <Wrench className="w-3 h-3" />
                 <span>Reparar Casco</span>
@@ -9733,10 +14884,19 @@ export default function App() {
             {!hotbarExpanded ? (
               <button
                 type="button"
-                onClick={() => setHotbarExpanded(true)}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  lastActionPointerDownAtRef.current = performance.now();
+                  setHotbarExpanded(true);
+                }}
+                onClick={() => {
+                  if (performance.now() - lastActionPointerDownAtRef.current < 450) return;
+                  setHotbarExpanded(true);
+                }}
                 title="Desplegar casillas de armas [1-5]"
                 aria-label={`Arma equipada [${uiState.equippedSlot + 1}] ${equippedWeapon.name}. Toca para cambiar de arma`}
-                className="px-2.5 py-1.5 rounded-xl bg-[#061522]/30 hover:bg-[#0b2338]/85 border border-[#2a567a]/45 text-slate-200 backdrop-blur-[2px] opacity-40 hover:opacity-95 transition-all cursor-pointer flex items-center gap-2 shadow-md"
+                className="touch-none px-2.5 py-1.5 rounded-xl bg-[#061522]/40 hover:bg-[#0b2338]/90 border border-[#2a567a]/55 text-slate-200 backdrop-blur-[2px] opacity-60 hover:opacity-100 hover:scale-105 active:scale-95 transition-all duration-150 cursor-pointer flex items-center gap-2 shadow-md"
               >
                 <div className="w-5 h-5 rounded bg-[#05101b]/70 border border-[#2a567a]/50 flex items-center justify-center shrink-0">
                   <WeaponIcon
@@ -9754,28 +14914,38 @@ export default function App() {
                 <ChevronUp className="w-3.5 h-3.5 text-sky-300 shrink-0" />
               </button>
             ) : (
-              <div className="flex items-center gap-1 bg-[#061522]/80 backdrop-blur-xs border border-[#2a567a]/80 rounded-xl p-1.5 shadow-2xl">
+              <div className="flex items-center gap-1 bg-[#061522]/85 backdrop-blur-xs border border-[#2a567a]/80 rounded-xl p-1.5 shadow-2xl">
                 {uiState.hotbar.map((wId, idx) => {
                   const wDef = wId ? WEAPON_MAP[wId] : null;
                   const active = uiState.equippedSlot === idx;
+                  const selectSlot = () => {
+                    stateRef.current.equippedSlot = idx;
+                    syncUi();
+                    setHotbarExpanded(false);
+                    if (!wId) {
+                      setDrawerTab('arsenal');
+                      setDrawerOpen(true);
+                    }
+                  };
                   return (
                     <button
                       key={idx}
                       type="button"
                       aria-label={`Arma ranura ${idx + 1}: ${wDef ? wDef.name : 'Vacío'}`}
-                      onClick={() => {
-                        stateRef.current.equippedSlot = idx;
-                        syncUi();
-                        setHotbarExpanded(false);
-                        if (!wId) {
-                          setDrawerTab('arsenal');
-                          setDrawerOpen(true);
-                        }
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        lastActionPointerDownAtRef.current = performance.now();
+                        selectSlot();
                       }}
-                      className={`min-w-[52px] sm:min-w-[62px] h-10 px-1.5 py-1 rounded-lg border text-left transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
+                      onClick={() => {
+                        if (performance.now() - lastActionPointerDownAtRef.current < 450) return;
+                        selectSlot();
+                      }}
+                      className={`touch-none min-w-[52px] sm:min-w-[62px] h-10 px-1.5 py-1 rounded-lg border text-left hover:scale-105 hover:opacity-100 active:scale-95 transition-all duration-150 cursor-pointer flex items-center gap-1.5 shrink-0 ${
                         active
-                          ? 'bg-[#173e5e]/90 border-amber-400 text-amber-200 ring-1 ring-amber-400/60 shadow-inner'
-                          : 'bg-[#0a1d2d]/75 border-[#1d3d59] text-slate-300 hover:bg-[#102940] hover:border-[#2c5c85]'
+                          ? 'bg-[#173e5e]/95 border-amber-400 text-amber-200 ring-1 ring-amber-400/60 shadow-inner opacity-100 scale-[1.03]'
+                          : 'bg-[#0a1d2d]/75 border-[#1d3d59] text-slate-300 opacity-85 hover:bg-[#102940] hover:border-[#2c5c85]'
                       }`}
                     >
                       <div className="shrink-0 w-5 h-5 rounded bg-[#05101b] border border-[#1d3d59] flex items-center justify-center">
@@ -9805,7 +14975,7 @@ export default function App() {
                   onClick={() => setHotbarExpanded(false)}
                   aria-label="Recoger casillas de armas"
                   title="Recoger barra de armas"
-                  className="p-1.5 rounded-lg bg-[#0a1d2d]/75 hover:bg-[#143450] border border-[#1d3d59] text-slate-300 cursor-pointer shrink-0"
+                  className="p-1.5 rounded-lg bg-[#0a1d2d]/75 hover:bg-[#143450] hover:scale-105 transition-all duration-150 border border-[#1d3d59] text-slate-300 cursor-pointer shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -9815,23 +14985,34 @@ export default function App() {
 
           {/* Right: Orientation-Adaptive Translucent Interaction + Action Cluster */}
           <div
+            id="rightCluster"
+            ref={rightClusterRef}
             onPointerDown={(e) => e.stopPropagation()}
             style={{
               bottom: `${layoutPlan.edgePad}px`,
               right: `${layoutPlan.edgePad}px`,
             }}
-            className="pointer-events-auto absolute z-20 flex flex-col items-end gap-1.5 opacity-50 hover:opacity-95 focus-within:opacity-95 active:opacity-100 transition-opacity"
+            className="pointer-events-auto touch-none absolute z-20 flex flex-col items-end gap-1.5 opacity-70 hover:opacity-100 focus-within:opacity-100 active:opacity-100 transition-opacity duration-150"
           >
             <button
               type="button"
-              onClick={handleInteract}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                lastActionPointerDownAtRef.current = performance.now();
+                handleInteract();
+              }}
+              onClick={() => {
+                if (performance.now() - lastActionPointerDownAtRef.current < 450) return;
+                handleInteract();
+              }}
               title="Botón de Interacción contextual: abrir cofres, capturar animales, comerciar, recolectar, regar o usar timón (Tecla G)"
-              className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold shadow-md backdrop-blur-[2px] cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-95 transition-all ${
+              className={`touch-none min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold shadow-md backdrop-blur-[2px] cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap hover:scale-105 active:scale-95 transition-all duration-150 ${
                 layoutPlan.useHorizontalActions ? 'min-w-[140px]' : 'w-full'
               } ${
                 interactHint.active
-                  ? 'bg-emerald-500/75 hover:bg-emerald-400/95 text-slate-950 ring-1 ring-emerald-300/60'
-                  : 'bg-[#0e2a42]/55 hover:bg-[#153a59]/90 border border-[#2c5c85]/60 text-slate-200'
+                  ? 'bg-emerald-500/85 hover:bg-emerald-400 text-slate-950 ring-1 ring-emerald-300/60'
+                  : 'bg-[#0e2a42]/60 hover:bg-[#153a59]/95 border border-[#2c5c85]/60 text-slate-200'
               }`}
             >
               <Hand className="w-3.5 h-3.5 shrink-0" />
@@ -9841,14 +15022,60 @@ export default function App() {
             <div
               className={
                 layoutPlan.useHorizontalActions
-                  ? 'flex items-center gap-1'
+                  ? 'flex flex-wrap items-center justify-end gap-1 max-w-[330px] lg:max-w-[430px]'
                   : 'grid grid-cols-2 gap-1.5'
               }
             >
               <button
                 type="button"
-                onClick={() => doPrimaryAction()}
-                className="min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-600/65 hover:bg-rose-500/95 active:scale-95 text-white text-[11px] font-bold shadow-md backdrop-blur-[2px] cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  lastAttackPointerDownAtRef.current = performance.now();
+                  attackPointerIdRef.current = e.pointerId;
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // Ignore environments without pointer capture
+                  }
+                  doPrimaryAction();
+                  if (attackHoldTimerRef.current !== null) {
+                    window.clearInterval(attackHoldTimerRef.current);
+                  }
+                  attackHoldTimerRef.current = window.setInterval(() => {
+                    if (modeRef.current === 'PLAYING' && !uiOverlayOpenRef.current && !introRef.current.active) {
+                      doPrimaryAction();
+                    }
+                  }, 210);
+                }}
+                onPointerUp={(e) => {
+                  if (attackPointerIdRef.current === e.pointerId) {
+                    attackPointerIdRef.current = null;
+                    if (attackHoldTimerRef.current !== null) {
+                      window.clearInterval(attackHoldTimerRef.current);
+                      attackHoldTimerRef.current = null;
+                    }
+                  }
+                }}
+                onPointerCancel={() => {
+                  attackPointerIdRef.current = null;
+                  if (attackHoldTimerRef.current !== null) {
+                    window.clearInterval(attackHoldTimerRef.current);
+                    attackHoldTimerRef.current = null;
+                  }
+                }}
+                onLostPointerCapture={() => {
+                  attackPointerIdRef.current = null;
+                  if (attackHoldTimerRef.current !== null) {
+                    window.clearInterval(attackHoldTimerRef.current);
+                    attackHoldTimerRef.current = null;
+                  }
+                }}
+                onClick={() => {
+                  if (performance.now() - lastAttackPointerDownAtRef.current < 450) return;
+                  doPrimaryAction();
+                }}
+                className="min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-600/75 hover:bg-rose-500 hover:scale-105 active:scale-95 transition-all duration-150 text-white text-[11px] font-bold shadow-md backdrop-blur-[2px] cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap touch-none"
               >
                 <Swords className="w-3.5 h-3.5" />
                 <span>Atacar</span>
@@ -9856,11 +15083,20 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={togglePiloting}
-                className={`min-h-[32px] px-2.5 py-1 rounded-lg active:scale-95 text-[11px] font-bold shadow-md backdrop-blur-[2px] cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap ${
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  lastActionPointerDownAtRef.current = performance.now();
+                  togglePiloting();
+                }}
+                onClick={() => {
+                  if (performance.now() - lastActionPointerDownAtRef.current < 450) return;
+                  togglePiloting();
+                }}
+                className={`touch-none min-h-[32px] px-2.5 py-1 rounded-lg hover:scale-105 active:scale-95 transition-all duration-150 text-[11px] font-bold shadow-md backdrop-blur-[2px] cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap ${
                   playerRef.current.piloting
-                    ? 'bg-amber-400/80 text-slate-950'
-                    : 'bg-[#12334f]/55 hover:bg-[#19456b]/90 border border-[#2c5c85]/60 text-sky-100'
+                    ? 'bg-amber-400/90 text-slate-950'
+                    : 'bg-[#12334f]/60 hover:bg-[#19456b]/95 border border-[#2c5c85]/60 text-sky-100'
                 }`}
               >
                 <Anchor className="w-3.5 h-3.5" />
@@ -9869,9 +15105,19 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={doDash}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (uiState.st < 18) return;
+                  lastActionPointerDownAtRef.current = performance.now();
+                  doDash();
+                }}
+                onClick={() => {
+                  if (performance.now() - lastActionPointerDownAtRef.current < 450) return;
+                  doDash();
+                }}
                 disabled={uiState.st < 18}
-                className="min-h-[32px] px-2.5 py-1 rounded-lg bg-sky-600/65 hover:bg-sky-500/95 disabled:opacity-35 active:scale-95 text-white text-[11px] font-bold shadow-md backdrop-blur-[2px] cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                className="touch-none min-h-[32px] px-2.5 py-1 rounded-lg bg-sky-600/70 hover:bg-sky-500 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 active:scale-95 transition-all duration-150 text-white text-[11px] font-bold shadow-md backdrop-blur-[2px] cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
               >
                 <Compass className="w-3.5 h-3.5" />
                 <span>Esquivar</span>
@@ -9879,17 +15125,80 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={openNewspaperModal}
-                className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#12334f]/55 hover:bg-[#19456b]/90 border border-[#2c5c85]/60 active:scale-95 text-amber-200 text-[11px] font-bold shadow-md backdrop-blur-[2px] cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  lastActionPointerDownAtRef.current = performance.now();
+                  openNewspaperModal();
+                }}
+                onClick={() => {
+                  if (performance.now() - lastActionPointerDownAtRef.current < 450) return;
+                  openNewspaperModal();
+                }}
+                className="touch-none min-h-[32px] px-2.5 py-1 rounded-lg bg-[#12334f]/60 hover:bg-[#19456b]/95 hover:scale-105 border border-[#2c5c85]/60 active:scale-95 transition-all duration-150 text-amber-200 text-[11px] font-bold shadow-md backdrop-blur-[2px] cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
               >
                 <Newspaper className="w-3.5 h-3.5" />
                 <span>Noticias</span>
               </button>
+
+              {uiState.haki?.unlocked && uiState.haki.conquerorLv > 0 && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if ((uiState.haki?.conquerorCd || 0) > 0) return;
+                    lastActionPointerDownAtRef.current = performance.now();
+                    handleActivateConquerorHaki();
+                  }}
+                  onClick={() => {
+                    if (performance.now() - lastActionPointerDownAtRef.current < 450) return;
+                    handleActivateConquerorHaki();
+                  }}
+                  disabled={(uiState.haki.conquerorCd || 0) > 0}
+                  title="Desatar Haki del Conquistador (Tecla H)"
+                  className="touch-none min-h-[32px] px-2.5 py-1 rounded-lg bg-amber-500/80 hover:bg-amber-400 active:scale-95 transition-all duration-150 disabled:opacity-45 text-slate-950 text-[11px] font-extrabold shadow-md cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                >
+                  <Flame className="w-3.5 h-3.5" />
+                  <span>
+                    {(uiState.haki.conquerorCd || 0) > 0
+                      ? `Haki ${Math.ceil(uiState.haki.conquerorCd || 0)}s`
+                      : 'Haki [H]'}
+                  </span>
+                </button>
+              )}
+
+              {uiState.ancientWeaponAwakened && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if ((uiState.ancientWeaponCd || 0) > 0) return;
+                    lastActionPointerDownAtRef.current = performance.now();
+                    handleFireAncientWeapon();
+                  }}
+                  onClick={() => {
+                    if (performance.now() - lastActionPointerDownAtRef.current < 450) return;
+                    handleFireAncientWeapon();
+                  }}
+                  disabled={(uiState.ancientWeaponCd || 0) > 0}
+                  title="Disparar Cañón Solar Ancestral Aegis Solis (Tecla X)"
+                  className="touch-none min-h-[32px] px-2.5 py-1 rounded-lg bg-yellow-400/90 hover:bg-yellow-300 active:scale-95 transition-all duration-150 disabled:opacity-45 text-slate-950 text-[11px] font-extrabold shadow-md cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                >
+                  <Swords className="w-3.5 h-3.5" />
+                  <span>
+                    {(uiState.ancientWeaponCd || 0) > 0
+                      ? `Aegis ${Math.ceil(uiState.ancientWeaponCd || 0)}s`
+                      : 'Aegis [X]'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Slideable / Collapsible Drawer (Auto-pauses world while open!) */}
+        {/* Slideable / Collapsible Drawer (Pauses in solo; live world + Bartolomé Barrier in multiplayer rooms!) */}
         <SlideDrawer
           open={drawerOpen}
           tab={drawerTab}
@@ -9933,6 +15242,7 @@ export default function App() {
           onTrade={handleTrade}
           onRecruitOrUpgradeSurvivor={handleRecruitOrUpgradeSurvivor}
           onToggleRelic={handleToggleRelic}
+          onUnlockSecondRelicSlot={handleUnlockSecondRelicSlot}
           onSelectTitle={handleSelectTitle}
           onToggleDonorSkin={handleToggleDonorSkin}
           onRomanceAction={handleRomanceAction}
@@ -9950,6 +15260,35 @@ export default function App() {
             setDrawerOpen(false);
             setActiveMerchantNpc(npc);
           }}
+          onUpgradeHaki={handleUpgradeHaki}
+          onToggleArmamentHaki={handleToggleArmamentHaki}
+          onActivateConquerorHaki={handleActivateConquerorHaki}
+          onUpgradeShipModule={handleUpgradeShipModule}
+          onAwakenAncientWeapon={handleAwakenAncientWeapon}
+          onFireAncientWeapon={handleFireAncientWeapon}
+          roomState={roomUi}
+          clanBotRoster={
+            drawerOpen && drawerTab === 'clans'
+              ? worldBotShipsRef.current.getClanBotRosterSummary(uiState)
+              : undefined
+          }
+          onJoinRoomClan={handleJoinRoomClan}
+          onLeaveRoomClan={handleLeaveRoomClan}
+          onLeaveAnyClan={handleLeaveAnyClan}
+          onJoinRivalClan={handleJoinRivalClan}
+          onBreakBotAlliance={handleBreakBotAlliance}
+          onBreakRivalClanAlliance={handleBreakRivalClanAlliance}
+          onBreakKingdomAlliance={handleBreakKingdomAlliance}
+          onToggleClanBot={handleToggleClanBot}
+          onPayClanUpkeep={handlePayClanUpkeep}
+          onUpgradeClanBastion={handleUpgradeClanBastion}
+          onDepositResource={handleDepositResource}
+          onWithdrawResource={handleWithdrawResource}
+          onDepositSurplus={handleDepositSurplus}
+          onUpgradeShipHold={handleUpgradeShipHold}
+          worldNpcs={worldNpcsRef.current}
+          playerX={playerRef.current.x}
+          playerY={playerRef.current.y}
         />
 
         {!drawerOpen && !introUi.active && mode === 'PLAYING' && (
@@ -9957,45 +15296,55 @@ export default function App() {
             type="button"
             onClick={() => setDrawerOpen(true)}
             style={{ top: `${layoutPlan.drawerBtnTopPx}px` }}
-            className="absolute right-0 z-20 px-2 py-2.5 rounded-l-lg bg-[#081a2b]/45 hover:bg-[#102d47]/90 border border-r-0 border-[#285175]/60 text-amber-300 text-xs font-bold shadow-md backdrop-blur-[2px] opacity-45 hover:opacity-95 transition-opacity cursor-pointer flex items-center gap-1"
+            className="absolute right-0 z-20 px-2 py-2.5 rounded-l-lg bg-[#081a2b]/50 hover:bg-[#102d47]/95 border border-r-0 border-[#285175]/60 text-amber-300 text-xs font-bold shadow-md backdrop-blur-[2px] opacity-55 hover:opacity-100 hover:scale-105 transition-all duration-150 cursor-pointer flex items-center gap-1"
             title="Desplegar menú lateral (Tab)"
           >
             <Shield className="w-3.5 h-3.5" />
           </button>
         )}
 
-        <GameOverlay
-          mode={mode}
-          state={uiState}
-          hasSave={hasSave}
-          onStartNew={startNewGame}
-          onContinue={continueGame}
-          onResume={() => setMode('PLAYING')}
-          onRestart={startNewGame}
-          onSaveGame={handleSaveGame}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onOpenAccount={() => setAccountOpen(true)}
-          onChangeDifficulty={handleChangeDifficulty}
-          onToggleSound={() => {
-            stateRef.current.sound = !stateRef.current.sound;
-            saveState(stateRef.current);
-            syncUi();
-          }}
-          onChangeLanguage={(lang) => handleChangeLanguage(lang)}
-          onRespawnCheckpoint={handleRespawnAtCheckpoint}
-          onBuyExtraLifeBreB={() => {
-            setDonationPurpose('extra_life');
-            setDonationOpen(true);
-          }}
-          onOpenDonations={() => {
-            setDonationPurpose('donation');
-            setDonationOpen(true);
-          }}
-          onOpenCredits={() => setCreditsOpen(true)}
-          onOpenInstall={() => setInstallOpen(true)}
-          isFullscreen={fullscreen.isFullscreen}
-          fullscreenSupported={fullscreen.supported}
-          onToggleFullscreen={() => void fullscreen.toggle()}
+        {(bootSequenceDone || mode !== 'TITLE_MENU') && (
+          <GameOverlay
+            mode={mode}
+            state={uiState}
+            hasSave={hasSave}
+            onStartNew={startNewGame}
+            onContinue={continueGame}
+            onResume={() => setMode('PLAYING')}
+            onRestart={startNewGame}
+            onSaveGame={handleSaveGame}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenAccount={() => setAccountOpen(true)}
+            onChangeDifficulty={handleChangeDifficulty}
+            onToggleSound={() => {
+              stateRef.current.sound = !stateRef.current.sound;
+              saveState(stateRef.current);
+              syncUi();
+            }}
+            onChangeLanguage={(lang) => handleChangeLanguage(lang)}
+            onRespawnCheckpoint={handleRespawnAtCheckpoint}
+            onBuyExtraLife={() => {
+              setDonationPurpose('extra_life');
+              setDonationOpen(true);
+            }}
+            onOpenDonations={() => {
+              setDonationPurpose('donation');
+              setDonationOpen(true);
+            }}
+            onOpenCredits={() => setCreditsOpen(true)}
+            onOpenInstall={() => setInstallOpen(true)}
+            onOpenMultiplayer={() => setMultiplayerOpen(true)}
+            roomSnapshot={roomUi}
+            isFullscreen={fullscreen.isFullscreen}
+            fullscreenSupported={fullscreen.supported}
+            onToggleFullscreen={() => void fullscreen.toggle()}
+          />
+        )}
+
+        <BootSequenceOverlay
+          active={!bootSequenceDone}
+          soundEnabled={uiState.sound}
+          onComplete={handleBootComplete}
         />
       </main>
 
@@ -10009,9 +15358,11 @@ export default function App() {
       <NewspaperModal
         open={newspaperOpen}
         state={uiState}
+        roomName={roomUi.mode === 'room' && roomUi.status === 'connected' ? roomUi.roomName || roomUi.roomId : null}
         aiLoading={newsAiLoading}
         aiError={newsAiError}
         onGenerateAiEdition={() => void generateAiNewspaperForDay(stateRef.current.dayCount)}
+        onRevealBlackMarketNews={handleRevealBlackMarketNews}
         onClose={() => setNewspaperOpen(false)}
         onHuntBounty={handleHuntBounty}
       />
@@ -10030,6 +15381,20 @@ export default function App() {
         onOpenCredits={() => setCreditsOpen(true)}
       />
 
+      <MiniProfileModal
+        open={miniProfileOpen}
+        state={uiState}
+        myRank={(() => {
+          const idx = leaderboard.findIndex((p) => p.id === uiState.playerProfile.id);
+          return idx >= 0 ? idx + 1 : null;
+        })()}
+        onClose={() => setMiniProfileOpen(false)}
+        onOpenFullLeaderboard={() => {
+          setMiniProfileOpen(false);
+          setProfileOpen(true);
+        }}
+      />
+
       <CreditsModal
         open={creditsOpen}
         onClose={() => setCreditsOpen(false)}
@@ -10042,42 +15407,71 @@ export default function App() {
       <DonationModal
         open={donationOpen}
         purpose={donationPurpose}
+        playerProfileId={uiState.playerProfile.id}
         defaultDonorName={uiState.playerProfile.name}
         donorUnlocked={uiState.donorUnlocked}
         donorSkinEnabled={uiState.donorSkinEnabled}
         onToggleDonorSkin={handleToggleDonorSkin}
         onClose={() => setDonationOpen(false)}
-        onDonationRecorded={(amountCop, donorName) => {
+        onDonationRecorded={(
+          amountCop: number,
+          donorName: string,
+          verifiedPurpose?: 'donation' | 'extra_life',
+          instantRewards?: BrebRewardPayload | null,
+          packName?: string
+        ) => {
           const s = stateRef.current;
-          s.donorUnlocked = true;
-          s.donorSkinEnabled = true;
-          saveDonorUnlocked(true);
-          if (!s.unlockedTitles.includes('title_mecenas_cenizas')) {
-            s.unlockedTitles.push('title_mecenas_cenizas');
+          const rw = instantRewards || {};
+          if (rw.donorUnlock !== false) {
+            s.donorUnlocked = true;
+            s.donorSkinEnabled = true;
+            saveDonorUnlocked(true);
+            if (!s.unlockedTitles.includes('title_mecenas_cenizas')) {
+              s.unlockedTitles.push('title_mecenas_cenizas');
+            }
+            s.activeTitleId = 'title_mecenas_cenizas';
           }
-          s.activeTitleId = 'title_mecenas_cenizas';
+
+          if (rw.oro) s.resources.oro += rw.oro;
+          if (rw.gui) s.resources.gui += rw.gui;
+          if (rw.mad) s.resources.mad += rw.mad;
+          if (rw.hie) s.resources.hie += rw.hie;
+          if (rw.tit) s.resources.tit += rw.tit;
+          if (rw.cri) s.resources.cri += rw.cri;
+          if (rw.tec) s.resources.tec += rw.tec;
+          if (rw.frag_epico) s.resources.frag_epico += rw.frag_epico;
+          if (rw.frag_legendario) s.resources.frag_legendario += rw.frag_legendario;
+          if (rw.frag_divino) s.resources.frag_divino += rw.frag_divino;
+
           s.maxHp = computeEffectiveMaxHp(s);
           s.hp = Math.min(s.maxHp, s.hp + 25);
 
-          if (donationPurpose === 'extra_life') {
-            s.extraLivesPurchased = (s.extraLivesPurchased || 0) + 1;
-            saveState(s);
-            syncUi();
-            syncLeaderboard(false);
-            sfx.levelUp(s.sound);
-            setDonationOpen(false);
-            showToast(
-              `❤️ ¡+1 Vida Extra activada (${getRemainingLives(s)} disponible) y Apariencia de Mecenas desbloqueada!`
-            );
-            return;
+          const isExtraLife =
+            verifiedPurpose === 'extra_life' ||
+            donationPurpose === 'extra_life' ||
+            Boolean(rw.extraLives);
+
+          if (isExtraLife || rw.extraLives) {
+            const addedLives = rw.extraLives && rw.extraLives > 0 ? rw.extraLives : 1;
+            s.extraLivesPurchased = (s.extraLivesPurchased || 0) + addedLives;
           }
 
           saveState(s);
           syncUi();
           syncLeaderboard(false);
           sfx.levelUp(s.sound);
+
+          if (isExtraLife && !rw.oro && !rw.frag_epico && !rw.frag_legendario && !rw.frag_divino) {
+            setDonationOpen(false);
+            showToast(
+              `❤️ ¡+1 Vida Extra aprobada y activada (${getRemainingLives(s)} disponible) vía Bre-B (@3155552964)!`
+            );
+            return;
+          }
+
+          setDonationOpen(false);
           showToast(
-            `¡Gracias ${donorName} ($${amountCop.toLocaleString('es-CO')} COP)! Desbloqueaste Apariencia de Mecenas y Título Exclusivo`
+            `✅ ¡Apoyo Bre-B ($${Math.round(amountCop).toLocaleString('es-CO')} COP${packName ? ` · ${packName}` : ''}) aprobado y acreditado para ${donorName}!`
           );
         }}
       />
@@ -10086,6 +15480,8 @@ export default function App() {
         open={storyOpen}
         canStartMissions={mode === 'PLAYING' || mode === 'PAUSED'}
         state={uiState}
+        playerX={playerRef.current.x}
+        playerY={playerRef.current.y}
         onClose={() => setStoryOpen(false)}
         onStartMission={handleStartStoryMission}
         onResolveChoice={handleResolveStoryChoice}
@@ -10121,6 +15517,14 @@ export default function App() {
         islands={islandsRef.current}
         enemies={enemiesRef.current}
         worldNpcs={worldNpcsRef.current}
+        remotePlayers={roomUi.players}
+        sharedEvents={roomUi.sharedEvents}
+        claimedIslands={roomUi.claimedIslands}
+        voiceSnapshot={voiceUi}
+        onToggleMuteVoicePeer={(playerId) => {
+          const muted = proximityVoiceRef.current?.toggleMutePeer(playerId);
+          showToast(muted ? '🔇 Jugador silenciado en voz' : '🔊 Audio del jugador activado');
+        }}
         onSetWaypoint={(wp) => {
           stateRef.current.customWaypoint = wp;
           saveState(stateRef.current);
@@ -10130,11 +15534,46 @@ export default function App() {
         onClose={() => setWorldMapOpen(false)}
       />
 
+      <MultiplayerModal
+        open={multiplayerOpen}
+        roomState={roomUi}
+        voiceSnapshot={voiceUi}
+        onToggleVoice={() => {
+          void proximityVoiceRef.current?.toggleMic();
+        }}
+        onToggleListenVoice={() => {
+          const enabled = proximityVoiceRef.current?.toggleListenOthers();
+          showToast(
+            enabled ? '🔊 Escuchando voz de otros jugadores' : '🔇 Voz de otros jugadores silenciada'
+          );
+        }}
+        onToggleMuteVoicePeer={(playerId) => {
+          const muted = proximityVoiceRef.current?.toggleMutePeer(playerId);
+          showToast(muted ? '🔇 Jugador silenciado en voz' : '🔊 Audio del jugador activado');
+        }}
+        playerName={uiState.playerProfile.name || 'Lufro D. Marea'}
+        onClose={() => setMultiplayerOpen(false)}
+        onSwitchToSinglePlayer={() => {
+          proximityVoiceRef.current?.handleRoomDisconnected();
+          multiplayerClientRef.current?.disconnectToSinglePlayer();
+          switchActiveSaveContext(null);
+          showToast('🧭 Modo Un Jugador activado (progreso local independiente)');
+        }}
+        onJoinRoom={(roomId, opts) => {
+          proximityVoiceRef.current?.handleRoomDisconnected();
+          switchActiveSaveContext(roomId);
+          pendingRoomHqReclaimRef.current = Boolean(stateRef.current.hqIslandId);
+          multiplayerClientRef.current?.connect(roomId, buildRoomPlayerSnapshot(), opts);
+        }}
+        onSendChat={(text) => multiplayerClientRef.current?.sendChatMessage(text) ?? false}
+      />
+
       <SettingsModal
         open={settingsOpen}
         sound={uiState.sound}
         language={uiState.language || 'es'}
         settings={uiState.settings}
+        state={uiState}
         gamepadConnected={gamepad.connected}
         isFullscreen={fullscreen.isFullscreen}
         fullscreenSupported={fullscreen.supported}
@@ -10150,6 +15589,24 @@ export default function App() {
         }}
         onChangeSettings={handleChangeSettings}
         onResetSettings={handleResetSettings}
+        onImportSave={(saveObj, sourceLabel) => {
+          const merged = mergeLoadedState(saveObj);
+          stateRef.current = merged;
+          saveState(merged, undefined, true);
+          resetWorldEntities();
+          if (merged.checkpoint) {
+            raftRef.current.x = merged.checkpoint.raftX;
+            raftRef.current.y = merged.checkpoint.raftY;
+            playerRef.current.x = merged.checkpoint.x;
+            playerRef.current.y = merged.checkpoint.y;
+            camRef.current = { x: merged.checkpoint.x, y: merged.checkpoint.y };
+            ensureChunksAround(merged.checkpoint.x, merged.checkpoint.y);
+          }
+          setHasSave(true);
+          syncUi();
+          showToast(`💾 Partida restaurada desde ${sourceLabel} (Día ${merged.dayCount} · Nv.${merged.level})`);
+        }}
+        onNotify={(msg) => showToast(msg)}
       />
 
       <AccountModal
@@ -10191,7 +15648,55 @@ export default function App() {
         }}
       />
 
+      <BotInteractionModal
+        ship={selectedBotId ? worldBotShipsRef.current.getShipById(selectedBotId) || null : null}
+        dialogueText={botDialogueText}
+        playerGold={uiState.resources.oro || 0}
+        playerWood={uiState.resources.mad || 0}
+        clanFounded={uiState.clan.founded}
+        onClose={() => setSelectedBotId(null)}
+        onTalk={(shipId) => {
+          const res = worldBotShipsRef.current.interactWithShip(shipId, 'talk', stateRef.current);
+          setBotDialogueText(res.dialogue || res.message);
+        }}
+        onTrade={(shipId, tradeMode) => {
+          const action = tradeMode === 'buy_iron' ? 'trade_buy_iron' : 'trade_sell_wood';
+          const res = worldBotShipsRef.current.interactWithShip(shipId, action, stateRef.current);
+          setBotDialogueText(res.dialogue || res.message);
+          showToast(res.message);
+          if (res.ok) {
+            sfx.pickup(stateRef.current.sound);
+            saveState(stateRef.current);
+            syncUi();
+          }
+        }}
+        onProposeAlliance={(shipId) => {
+          const res = worldBotShipsRef.current.interactWithShip(
+            shipId,
+            'propose_alliance',
+            stateRef.current
+          );
+          setBotDialogueText(res.dialogue || res.message);
+          showToast(res.message);
+          if (res.ok) {
+            sfx.levelUp(stateRef.current.sound);
+            saveState(stateRef.current);
+            syncUi();
+          }
+        }}
+        onBreakAlliance={handleBreakBotAlliance}
+        onAttack={(shipId) => {
+          const ship = worldBotShipsRef.current.getShipById(shipId);
+          setSelectedBotId(null);
+          if (ship) {
+            const ang = Math.atan2(ship.y - playerRef.current.y, ship.x - playerRef.current.x);
+            doPrimaryAction(ang);
+          }
+        }}
+      />
+
       <InstallAppModal open={installOpen} onClose={() => setInstallOpen(false)} />
+      <PerfHudBadge visible={Boolean(uiState.settings?.showPerfHud)} snapshot={perfSnapshot} />
       <OfflineIndicator />
     </div>
   );

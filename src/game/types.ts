@@ -10,6 +10,7 @@ export type DifficultyLevel =
 export type DrawerTab =
   | 'arsenal'
   | 'raft'
+  | 'bodega'
   | 'islands'
   | 'kingdoms'
   | 'clans'
@@ -87,12 +88,17 @@ export interface StoryMissionProgress {
   choiceLabel?: string;
   markerX?: number;
   markerY?: number;
+  targetIslandId?: string;
+  targetZoneName?: string;
+  targetRadius?: number;
+  arrivedAtTarget?: boolean;
   eventKind?: MissionEventKind;
 }
 
 export type WeaponCategory =
   | 'lanza'
   | 'espada'
+  | 'guantes'
   | 'arco'
   | 'fuego'
   | 'bomba'
@@ -118,9 +124,24 @@ export interface ResourceBag {
   frag_epico: number;
   frag_legendario: number;
   frag_divino: number;
+  mad_adan: number;
 }
 
 export type ResourceKey = keyof ResourceBag;
+
+export type ShipModuleSlot = 'timon' | 'bandera' | 'proa' | 'quilla' | 'mastil' | 'casco';
+
+export type ShipModulesState = Record<ShipModuleSlot, Rarity | null>;
+
+export interface HakiState {
+  unlocked: boolean;
+  observationLv: number;
+  armamentLv: number;
+  conquerorLv: number;
+  armamentActive: boolean;
+  conquerorCd: number;
+  xp: number;
+}
 
 export interface WeaponDef {
   id: string;
@@ -184,7 +205,17 @@ export interface RelicDef {
   healBonus?: number;
 }
 
-export type SurvivorId = 'vega' | 'kiko' | 'nerea' | 'beto' | 'pipo' | 'morgana';
+export type SurvivorId =
+  | 'vega'
+  | 'kiko'
+  | 'nerea'
+  | 'beto'
+  | 'pipo'
+  | 'morgana'
+  | 'choppo'
+  | 'robina'
+  | 'broko'
+  | 'jinbo';
 
 export interface SurvivorDef {
   id: SurvivorId;
@@ -197,17 +228,26 @@ export interface SurvivorDef {
   attackCd: number;
   attackRange: number;
   isRanged: boolean;
+  roleScale?: 'vanguard' | 'balanced' | 'support';
+  isSkeleton?: boolean;
   uniqueSkillName: string;
   uniqueSkillDesc: string;
   color: string;
   hatColor: string;
   recruitCost: Partial<ResourceBag>;
   quotes: string[];
+  hasDevilFruit?: boolean;
+  requiredMissionId?: StoryMissionId;
+  requiredMissionTitle?: string;
+  loreCodex?: string;
+  islandActivityPool?: string[];
+  islandQuips?: string[];
 }
 
 export interface SurvivorState {
   id: SurvivorId;
   unlocked: boolean;
+  discovered?: boolean;
   level: number;
 }
 
@@ -240,7 +280,16 @@ export type AchievementStatKey =
   | 'nuclearShieldReady'
   | 'dayCount'
   | 'bountyMillions'
-  | 'radiosBuilt';
+  | 'radiosBuilt'
+  | 'relicsOwned'
+  | 'specialIslandsUnlocked'
+  | 'bountiesClaimed'
+  | 'survivorsUnlocked'
+  | 'marineBasesCleared'
+  | 'mysteriesFound'
+  | 'raftLevel'
+  | 'storyMissionsCompleted'
+  | 'hakiTotalLevel';
 
 export interface AchievementDef {
   id: string;
@@ -254,7 +303,7 @@ export interface AchievementDef {
 export interface TitleDef {
   id: string;
   name: string;
-  tier: 'raro' | 'epico' | 'legendario';
+  tier: 'raro' | 'epico' | 'legendario' | 'mitico';
   requirementText: string;
   bonusText: string;
   meleeBonus?: number;
@@ -277,6 +326,7 @@ export interface KingdomState {
   relation: number;
   atWar: boolean;
   conquered: boolean;
+  alliedWithPlayer?: boolean;
 }
 
 export interface RivalClanState {
@@ -288,6 +338,7 @@ export interface RivalClanState {
   relation: number;
   atWar: boolean;
   conquered: boolean;
+  alliedWithPlayer?: boolean;
   specialty: string;
 }
 
@@ -299,6 +350,14 @@ export interface ClanState {
   members: number;
   perks: string[];
   rivals: RivalClanState[];
+  roomClanId?: string | null;
+  joinedNpcClanId?: string | null;
+  ownerId?: string | null;
+  memberNames?: string[];
+  botMemberIds?: string[];
+  botMemberNames?: string[];
+  fleetUpkeepDay?: number;
+  bastionTier?: number;
 }
 
 export interface AcquaintanceState {
@@ -356,7 +415,11 @@ export type IslandBiome =
   | 'pirata'
   | 'pradera'
   | 'abisal'
-  | 'zombie';
+  | 'zombie'
+  | 'glaciar'
+  | 'jungla'
+  | 'celestial'
+  | 'niebla_maldita';
 
 export interface IslandNode {
   id: string;
@@ -381,7 +444,9 @@ export interface IslandNode {
     | 'zombie_grave'
     | 'mystery_monolith'
     | 'easter_egg'
-    | 'marine_checkpoint';
+    | 'marine_checkpoint'
+    | 'marine_hq'
+    | 'campfire';
   x: number;
   y: number;
   hp: number;
@@ -391,6 +456,7 @@ export interface IslandNode {
   kingdomId?: string;
   pirateRank?: DangerRank;
   mysteryId?: string;
+  isEnemyAntenna?: boolean;
 }
 
 export type AgeTier = 1 | 2 | 3 | 4;
@@ -437,7 +503,8 @@ export interface IslandStructure {
     | 'blacksmith'
     | 'market'
     | 'watchtower'
-    | 'forge_gate';
+    | 'forge_gate'
+    | 'campfire';
   x: number;
   y: number;
   level: number;
@@ -453,7 +520,7 @@ export interface CompoundWallSegment {
   id: string;
   nodeId: string;
   islandId: string;
-  kind: 'village' | 'pirate_camp';
+  kind: 'village' | 'pirate_camp' | 'marine_hq';
   x: number;
   y: number;
   width: number;
@@ -465,15 +532,31 @@ export interface CompoundWallSegment {
   destroyed: boolean;
 }
 
-export type IslandFactionControl = 'marina_gov' | 'pirate' | 'neutral_safe';
+export type IslandFactionControl =
+  | 'marina_gov'
+  | 'pirate'
+  | 'neutral_safe'
+  | 'revolutionary'
+  | 'cross_guild'
+  | 'bounty_hunter';
 
-export type CombatFaction = 'pirate' | 'marina_gov' | 'monster' | 'neutral';
+export type CombatFaction =
+  | 'pirate'
+  | 'marina_gov'
+  | 'monster'
+  | 'neutral'
+  | 'revolutionary'
+  | 'cross_guild'
+  | 'bounty_hunter'
+  | 'reporter';
 
 export interface IslandEntity {
   id: string;
   chunkKey: string;
   name: string;
   biome: IslandBiome;
+  specialStoryIslandId?: string;
+  isMythical?: boolean;
   cultureId?: string;
   cultureName?: string;
   cultureColor?: string;
@@ -500,6 +583,8 @@ export type AnimalKind = 'chicken' | 'pig' | 'goat' | 'boar' | 'scorpion' | 'wol
 
 export interface AnimalEntity {
   id: number;
+  syncId?: string;
+  roomOwnerId?: string;
   kind: AnimalKind;
   name: string;
   islandId: string;
@@ -628,7 +713,14 @@ export type EnemyKind =
   | 'abysmal_sovereign'
   | 'marine_patrol'
   | 'marine_captain'
-  | 'gov_agent';
+  | 'marine_vice_admiral'
+  | 'marine_admiral'
+  | 'marine_fleet_admiral'
+  | 'gov_agent'
+  | 'cross_guild_enforcer'
+  | 'bounty_hunter'
+  | 'rev_raider'
+  | 'rev_commander';
 
 export interface EnemyEntity {
   id: number;
@@ -679,6 +771,13 @@ export interface EnemyEntity {
   freezeTimer?: number;
   stunTimer?: number;
   slowTimer?: number;
+  alerted?: boolean;
+  alertTimer?: number;
+  visionRadius?: number;
+  patrolAngle?: number;
+  syncId?: string;
+  roomOwnerId?: string;
+  rankMult?: number;
 }
 
 export interface ProjectileEntity {
@@ -695,6 +794,7 @@ export interface ProjectileEntity {
   aoeRadius?: number;
   isNuclear?: boolean;
   isMagic?: boolean;
+  weaponRarity?: Rarity;
   life: number;
   color: string;
 }
@@ -703,11 +803,15 @@ export type DevilFruitKind = 'onda' | 'hielo' | 'gravedad';
 
 export interface FloatingDrop {
   id: number;
-  kind: 'resource' | 'weapon' | 'devil_fruit';
+  syncId?: string;
+  ownerId?: string;
+  kind: 'resource' | 'weapon' | 'devil_fruit' | 'pvp_chest';
   devilFruitKind?: DevilFruitKind;
   resourceKey?: ResourceKey;
   amount?: number;
   weaponId?: string;
+  floatingOnWater?: boolean;
+  chestLoot?: Partial<Record<ResourceKey, number>>;
   label: string;
   color: string;
   x: number;
@@ -715,6 +819,9 @@ export interface FloatingDrop {
   vx: number;
   vy: number;
   bob: number;
+  age?: number;
+  maxAge?: number;
+  claimingAt?: number;
 }
 
 export interface ExplosionFx {
@@ -793,6 +900,54 @@ export interface CheckpointState {
   savedDay: number;
 }
 
+export type TimelineStageId = 'pre_salto' | 'salto_2_anos' | 'post_salto';
+
+export type TimelineArcId =
+  | 'mares_iniciales'
+  | 'reino_dunas'
+  | 'bastion_judicial'
+  | 'archipielago_niebla'
+  | 'archipielago_burbujas'
+  | 'prision_guerra_cumbre'
+  | 'salto_temporal'
+  | 'reaparicion_banda'
+  | 'reino_marionetas'
+  | 'archipielago_dulce'
+  | 'cumbre_reinos'
+  | 'forja_siglo_vacio';
+
+export interface BountyPosterQuirk {
+  corvusEpithet: string;
+  photoQuirk: string;
+  corvusInflatedBounty: number;
+  marinaSuppressedBounty: number;
+  reasonTag: string;
+}
+
+export interface PressReputationSnapshot {
+  marinaTier:
+    | 'Novato Molesto'
+    | 'Pirata Emergente'
+    | 'Amenaza Prioritaria'
+    | 'Objetivo de Eliminación';
+  marinaStars: number;
+  submundoTier:
+    | 'Desconocido'
+    | 'Nombre Respetado'
+    | 'Capitán Temido'
+    | 'Aliado Incómodo'
+    | 'Farsante Mediático';
+  merchantPriceFactor: number;
+  merchantModifierLabel: string;
+}
+
+export interface PressMetaState {
+  timeskipTriggered?: boolean;
+  timeskipDay?: number;
+  postSaltoUnlocked?: boolean;
+  lastStageId?: TimelineStageId;
+}
+
 export interface NewsArticle {
   id: string;
   category:
@@ -803,11 +958,29 @@ export interface NewsArticle {
     | 'ECONOMÍA'
     | 'CRÓNICA'
     | 'PELIGRO'
-    | 'GUERRA';
+    | 'GUERRA'
+    | 'DUELO PVP'
+    | 'CLANES'
+    | 'SALA'
+    | 'ALBA LIBRE'
+    | 'FILTRACIÓN'
+    | 'DISTURBIO';
   headline: string;
   body: string;
   day: number;
   viaAi?: boolean;
+  censoredByMarina?: boolean;
+  officialHeadline?: string;
+  officialBody?: string;
+  truthHeadline?: string;
+  truthBody?: string;
+  secrecyLevel?: number;
+  leakCostOro?: number;
+  truthRevealed?: boolean;
+  isPublic?: boolean;
+  stolenCreditFromPlayer?: boolean;
+  censorshipReason?: string;
+  timelineStage?: TimelineStageId;
 }
 
 export interface PirateBounty {
@@ -831,6 +1004,21 @@ export interface NewspaperState {
   lastDayPublished: number;
   articles: NewsArticle[];
   aiSummary?: string;
+  timelineStage?: TimelineStageId;
+  timelineArcId?: TimelineArcId;
+  timelineArcLabel?: string;
+  editionSource?: 'offline' | 'online';
+  corvusHeadline?: string;
+  corvusLead?: string;
+  officialCensoredHeadline?: string;
+  officialCensoredBody?: string;
+  truthFilteredHeadline?: string;
+  truthFilteredBody?: string;
+  rumorNote?: string;
+  posterQuirk?: BountyPosterQuirk;
+  reputationSnapshot?: PressReputationSnapshot;
+  timeskipTriggeredDay?: number | null;
+  timeskipYearsLabel?: string;
 }
 
 export interface WorldEventLogItem {
@@ -901,9 +1089,310 @@ export interface LeaderboardEntry {
   achievementsCount?: number;
   titlesCount?: number;
   unlockedAchievementsPreview?: string[];
+  unlockedTitlesPreview?: string[];
   flameTier?: number;
   lastSeen: number;
   activeNow: boolean;
+  isBot?: boolean;
+  botRoleLabel?: string;
+}
+
+export type PirateBotTier = 'novato' | 'supernova' | 'guerrero_mar' | 'emperador' | 'rey_pirata';
+
+export interface PirateBotCaptain {
+  id: string;
+  name: string;
+  titleName: string;
+  tier: PirateBotTier;
+  bounty: number;
+  power: number;
+  onePieceProgress: number;
+  statusLabel: string;
+  alliedWithPlayer?: boolean;
+  alliedWithIds: string[];
+  lastPublicNewsDay: number;
+}
+
+export interface PirateAllianceOffer {
+  id: string;
+  captainId: string;
+  captainName: string;
+  titleName: string;
+  tier: PirateBotTier;
+  bounty: number;
+  reason: string;
+  perkSummary: string;
+  expiresDay: number;
+}
+
+export interface AllianceContract {
+  id: string;
+  captainId: string;
+  captainName: string;
+  tier: PirateBotTier;
+  targetKind: 'pirate_camp' | 'marine_hq';
+  targetLabel: string;
+  targetCount: number;
+  progress: number;
+  rewardOro: number;
+  rewardFame: number;
+  expiresDay: number;
+  status: 'active' | 'completed' | 'expired';
+}
+
+export interface OnePieceChampionRecord {
+  winnerId: string;
+  winnerName: string;
+  isBot: boolean;
+  day: number;
+  bounty: number;
+  score: number;
+  shipClass: string;
+}
+
+export type BotPersonality = 'temerario' | 'calculador' | 'mercader' | 'territorial' | 'ambicioso';
+
+export interface WorldBotShipEntity {
+  id: string;
+  name: string;
+  titleName: string;
+  roleLabel: string;
+  tier: PirateBotTier;
+  personality?: BotPersonality;
+  powerScore?: number;
+  clanId?: string;
+  clanTag?: string;
+  shipClass: string;
+  raftLevel: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
+  bounty: number;
+  isRevolutionary?: boolean;
+  isSabo?: boolean;
+  alliedWithPlayer?: boolean;
+  alliedBotIds?: string[];
+  onLand?: boolean;
+  landIslandId?: string | null;
+  landAnchorX?: number;
+  landAnchorY?: number;
+  landTargetX?: number;
+  landTargetY?: number;
+  landAngle?: number;
+  landBuildCd?: number;
+  landTimer?: number;
+  garrisoned?: boolean;
+  garrisonTimer?: number;
+  evadingStrongThreat?: boolean;
+  decisionCooldown?: number;
+  targetX: number;
+  targetY: number;
+  atkCd: number;
+  hitT: number;
+  speech?: string;
+  speechT?: number;
+}
+
+export interface FactionDirectorState {
+  lastSimDay: number;
+  pirateBots: PirateBotCaptain[];
+  pendingAllianceOffers: PirateAllianceOffer[];
+  activeContracts?: AllianceContract[];
+  botAlliancesLog: string[];
+  marinaCensoredCount: number;
+  leakedCount: number;
+  albaLibreFront: string;
+  saboStatus: string;
+  lastDisturbanceAt: number;
+}
+
+export interface AntennaAlertSnapshot {
+  active: boolean;
+  islandId: string | null;
+  islandName: string;
+  antennaX: number;
+  antennaY: number;
+  countdownRemaining: number;
+  countdownTotal: number;
+  exposureScore: number;
+  sourceLabel: string;
+  triggeredByHacker: boolean;
+}
+
+export interface RoomWorldEntityDelta {
+  id: string;
+  kind: 'antenna' | 'camp' | 'monolith' | 'structure' | 'resource_node';
+  nodeKind?: IslandNode['kind'];
+  islandId: string;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  dmg?: number;
+  depleted: boolean;
+  respawnAt?: number;
+  structureKind?: IslandStructure['kind'];
+  structureLevel?: number;
+  customName?: string;
+  clanId?: string;
+  winnerId?: string;
+  seq?: number;
+  updatedBy: string;
+  updatedAt: number;
+}
+
+export interface RoomEnemySyncRecord {
+  syncId: string;
+  kind: EnemyKind;
+  name: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  hp: number;
+  maxHp: number;
+  dmg: number;
+  speed: number;
+  radius: number;
+  color: string;
+  fameReward: number;
+  homeX?: number;
+  homeY?: number;
+  territoryRadius?: number;
+  isBoss?: boolean;
+  isSemiBoss?: boolean;
+  isLeviathan?: boolean;
+  leviathanStage?: 'baby' | 'adult' | 'elder';
+  rankMult?: number;
+  alive: boolean;
+  ownerId: string;
+  updatedAt: number;
+}
+
+export interface RoomEnemyDeltaPayload {
+  syncId: string;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  x: number;
+  y: number;
+  attackerId?: string;
+  killerId?: string;
+  killerName?: string;
+}
+
+export interface RoomEnemyPosUpdate {
+  syncId: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  provoked?: boolean;
+  ownerId?: string;
+}
+
+export interface RoomAnimalSyncRecord {
+  syncId: string;
+  kind: AnimalKind;
+  name: string;
+  islandId: string;
+  isWild: boolean;
+  capturable: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  hp: number;
+  maxHp: number;
+  dmg: number;
+  radius: number;
+  alive: boolean;
+  capturedBy?: string;
+  ownerId: string;
+  seq?: number;
+  updatedAt: number;
+}
+
+export interface RoomAnimalDeltaPayload {
+  syncId: string;
+  islandId: string;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  capturedBy?: string;
+  winnerId?: string;
+  killerId?: string;
+  killerName?: string;
+  x: number;
+  y: number;
+  seq?: number;
+}
+
+export interface RoomAnimalPosUpdate {
+  syncId: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  ownerId?: string;
+}
+
+export interface RoomBotSyncRecord {
+  id: string;
+  name: string;
+  titleName: string;
+  roleLabel: string;
+  tier: PirateBotTier;
+  personality?: BotPersonality;
+  powerScore?: number;
+  clanId?: string;
+  clanTag?: string;
+  shipClass: string;
+  raftLevel: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
+  bounty: number;
+  isRevolutionary?: boolean;
+  isSabo?: boolean;
+  alliedWithPlayer?: boolean;
+  alliedBotIds?: string[];
+  onLand?: boolean;
+  landIslandId?: string | null;
+  landAnchorX?: number;
+  landAnchorY?: number;
+  landTargetX?: number;
+  landTargetY?: number;
+  landAngle?: number;
+  garrisoned?: boolean;
+  evadingStrongThreat?: boolean;
+  targetX: number;
+  targetY: number;
+  speech?: string;
+  speechT?: number;
+  seq?: number;
+  updatedAt?: number;
+}
+
+export interface RoomBotHitPayload {
+  botId: string;
+  dmg: number;
+  hp?: number;
+  maxHp?: number;
+  sunk?: boolean;
+  attackerId?: string;
+  attackerName?: string;
+  x?: number;
+  y?: number;
+  seq?: number;
 }
 
 export type EmotionalMood =
@@ -960,6 +1449,8 @@ export interface NpcLiveVisualState {
   x: number;
   y: number;
   foragingIsland?: boolean;
+  rescuingPlayer?: boolean;
+  onLand?: boolean;
 }
 
 export interface ActiveNpcChatRenderInfo {
@@ -976,7 +1467,8 @@ export type WorldNpcRole =
   | 'mercader'
   | 'alquimista'
   | 'cartografo'
-  | 'chatarrero';
+  | 'chatarrero'
+  | 'hacker';
 
 export interface WorldNpcEntity {
   id: string;
@@ -1004,6 +1496,8 @@ export interface NpcHistoryEntry {
   ts: number;
 }
 
+export type GraphicsQualityMode = 'bajo' | 'medio' | 'alto';
+
 export interface GameSettings {
   hudScale: number;
   joystickScale: number;
@@ -1012,6 +1506,8 @@ export interface GameSettings {
   orientationPref: 'auto' | 'landscape' | 'portrait';
   twinStickMobile: boolean;
   autoFullscreen: boolean;
+  graphicsQuality?: GraphicsQualityMode;
+  showPerfHud?: boolean;
 }
 
 export interface PersistentState {
@@ -1058,6 +1554,7 @@ export interface PersistentState {
   captiveAnimals: CaptiveAnimal[];
   relicsOwned: string[];
   equippedRelics: string[];
+  relicSecondSlotUnlocked?: boolean;
   islandStructures: IslandStructure[];
   ageTier: AgeTier;
   islandUnits: IslandUnit[];
@@ -1066,6 +1563,7 @@ export interface PersistentState {
   hqIslandName: string | null;
   activeTitleId: string;
   unlockedTitles: string[];
+  titleUnlockLog?: Record<string, string>;
   donorUnlocked: boolean;
   donorSkinEnabled: boolean;
   storyMissions: StoryMissionProgress[];
@@ -1104,8 +1602,13 @@ export interface PersistentState {
     bountiesClaimed: number;
     ruinsExplored: number;
     elderLeviathansKilled: number;
+    seaKingsKilled?: number;
+    abyssalBossesKilled?: number;
     celestialForged: number;
     radiosBuilt: number;
+    marineBasesCleared: number;
+    marineKills?: number;
+    hostileBountyBonus?: number;
   };
   discoveredIslands: string[];
   swallowedIslands: string[];
@@ -1131,4 +1634,35 @@ export interface PersistentState {
   vegaMarried?: boolean;
   marineThreat?: number;
   worldGovDecree?: string;
+  devilFruitCurseTimer?: number;
+  lastDevilFruitKind?: DevilFruitKind | null;
+  lastDevilFruitDropAt?: number;
+  haki?: HakiState;
+  shipModules?: ShipModulesState;
+  ancientWeaponStage?: number;
+  ancientWeaponAwakened?: boolean;
+  ancientWeaponCd?: number;
+  wantedRankTier?: number;
+  unlockedSpecialIslands?: string[];
+  revolutionaryOps?: {
+    liberatedIslands: number;
+    activeFrontName: string;
+    momentum: number;
+    lastSimDay: number;
+    commanderTitle: string;
+  };
+  crossGuildBountyLevel?: number;
+  codexEncountersDefeated?: string[];
+  factionDirector?: FactionDirectorState;
+  revealedNewsIds?: string[];
+  hemoDirective?: {
+    pressure: number;
+    lastDirectiveDay: number;
+    targetName: string;
+  };
+  onePieceWinner?: OnePieceChampionRecord | null;
+  shipHoldLevel?: number;
+  shipCargo?: Partial<ResourceBag>;
+  islandWarehouses?: Record<string, Partial<ResourceBag>>;
+  pressMeta?: PressMetaState;
 }

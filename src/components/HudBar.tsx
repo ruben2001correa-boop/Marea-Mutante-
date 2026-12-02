@@ -7,9 +7,12 @@ import {
   Droplets,
   Gamepad2,
   GitBranch,
+  Globe,
   Heart,
   MapPin,
   Maximize2,
+  Mic,
+  MicOff,
   Minimize2,
   Moon,
   Newspaper,
@@ -25,6 +28,7 @@ import {
   Sparkles,
   Swords,
   Trophy,
+  User,
   Utensils,
   Volume2,
   VolumeX,
@@ -40,6 +44,8 @@ import {
   createInitialVitals,
 } from '../game/needsAndPsychology';
 import { getMarineWantedLevel, getSeaRankInfo, getShipClassName, TITLE_MAP } from '../game/socialAndKingdoms';
+import type { RoomUiSnapshot } from '../game/multiplayer';
+import type { ProximityVoiceSnapshot } from '../game/proximityVoice';
 import type { GameMode, PersistentState, RandomEventState, WarEventState, WeatherType } from '../game/types';
 import type { DistanceTierInfo } from '../game/worldGen';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -64,11 +70,18 @@ interface HudBarProps {
   onOpenDestiny: () => void;
   onOpenNewspaper: () => void;
   onOpenProfile: () => void;
+  onOpenMiniProfile?: () => void;
   onOpenDonations: () => void;
   onOpenStory: () => void;
   onOpenMap?: () => void;
   onOpenSettings?: () => void;
   onOpenInstall?: () => void;
+  onOpenMultiplayer?: () => void;
+  roomSnapshot?: RoomUiSnapshot;
+  voiceSnapshot?: ProximityVoiceSnapshot;
+  onToggleVoice?: () => void;
+  onToggleListenVoice?: () => void;
+  onToggleMuteVoicePeer?: (playerId: string) => void;
   onPanelOpenChange?: (open: boolean) => void;
   onToggleSound: () => void;
   onTogglePause: () => void;
@@ -114,11 +127,18 @@ export function HudBar({
   onOpenDestiny,
   onOpenNewspaper,
   onOpenProfile,
+  onOpenMiniProfile,
   onOpenDonations,
   onOpenStory,
   onOpenMap,
   onOpenSettings,
   onOpenInstall,
+  onOpenMultiplayer,
+  roomSnapshot,
+  voiceSnapshot,
+  onToggleVoice,
+  onToggleListenVoice,
+  onToggleMuteVoicePeer,
   onPanelOpenChange,
   onToggleSound,
   onTogglePause,
@@ -180,7 +200,8 @@ export function HudBar({
     state.raft.damagedMode ||
     war.active ||
     state.radiationExposure > 30 ||
-    state.jammedTimer > 0;
+    state.jammedTimer > 0 ||
+    (state.devilFruitCurseTimer || 0) > 0;
   const hasAnyDot =
     hasUrgentAlert ||
     hasAnyCriticalVital ||
@@ -227,7 +248,7 @@ export function HudBar({
 
           {sitState !== 'normal' && (
             <span
-              className={`hidden sm:inline-flex px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap items-center gap-0.5 animate-pulse ${sitMeta.bgClass} ${sitMeta.borderClass} ${sitMeta.textClass}`}
+              className={`hidden sm:inline-flex px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap items-center gap-0.5 ${sitMeta.bgClass} ${sitMeta.borderClass} ${sitMeta.textClass}`}
               title={`${sitMeta.label}: ${sitMeta.description}`}
             >
               <span>{sitMeta.icon}</span>
@@ -239,6 +260,19 @@ export function HudBar({
             <span className="hidden xs:inline-flex px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/50 text-[10px] font-bold text-rose-200 items-center gap-0.5 whitespace-nowrap">
               <Swords className="w-3 h-3" />
               <span>{war.remaining}/{war.total}</span>
+            </span>
+          )}
+
+          {state.haki?.unlocked && (
+            <span
+              className={`hidden md:inline-flex px-1.5 py-0.5 rounded border text-[10px] font-bold whitespace-nowrap items-center gap-1 ${
+                state.haki.armamentActive && state.haki.armamentLv > 0
+                  ? 'bg-rose-500/20 border-rose-400/55 text-rose-200'
+                  : 'bg-sky-500/15 border-sky-400/45 text-sky-200'
+              }`}
+              title="Maestría Haki del Capitán (Obs / Arm / Conq)"
+            >
+              <span>⚡ Haki {state.haki.observationLv}/{state.haki.armamentLv}/{state.haki.conquerorLv}</span>
             </span>
           )}
         </div>
@@ -259,6 +293,29 @@ export function HudBar({
             </span>
           )}
 
+          {onOpenMultiplayer && (
+            <button
+              type="button"
+              onClick={onOpenMultiplayer}
+              className={`min-h-[32px] inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0 ${
+                roomSnapshot?.status === 'connected'
+                  ? 'bg-emerald-500/20 border-emerald-400/55 text-emerald-200'
+                  : roomSnapshot?.status === 'connecting' || roomSnapshot?.status === 'reconnecting'
+                    ? 'bg-amber-500/20 border-amber-400/55 text-amber-200'
+                    : 'bg-[#10283d] hover:bg-[#173652] border-cyan-500/40 text-cyan-200'
+              }`}
+              title="Cambiar entre Un Jugador y Multijugador por salas pequeñas"
+            >
+              <Globe className="w-3 h-3 shrink-0" />
+              <span className="hidden sm:inline">
+                {roomSnapshot?.status === 'connected'
+                  ? `${roomSnapshot.roomName || 'Sala'} (${roomSnapshot.players.length + 1}/6${roomSnapshot.latencyMs ? ` · ${roomSnapshot.latencyMs}ms` : ''})`
+                  : roomSnapshot?.status === 'reconnecting'
+                    ? 'Reconectando...'
+                    : 'Solo'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setPanelOpen((p) => !p)}
@@ -274,7 +331,7 @@ export function HudBar({
             {hasAnyDot && (
               <span
                 className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  hasUrgentAlert ? 'bg-rose-500 animate-ping' : 'bg-amber-400'
+                  hasUrgentAlert ? 'bg-rose-500' : 'bg-amber-400'
                 }`}
               />
             )}
@@ -385,6 +442,20 @@ export function HudBar({
                 </span>
               </button>
 
+              {onOpenMiniProfile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanelOpen(false);
+                    onOpenMiniProfile();
+                  }}
+                  className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0d2438] hover:bg-[#153654] border border-amber-400/45 text-[11px] font-semibold text-amber-200 cursor-pointer"
+                >
+                  <User className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>Mini Perfil</span>
+                </button>
+              )}
+
               {onOpenMap && (
                 <button
                   type="button"
@@ -420,8 +491,110 @@ export function HudBar({
                 className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/45 text-[11px] font-semibold text-rose-200 cursor-pointer"
               >
                 <Heart className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                <span>Donar / Vida</span>
+                <span>Bre-B / Vida</span>
               </button>
+
+              {onOpenMultiplayer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanelOpen(false);
+                    onOpenMultiplayer();
+                  }}
+                  className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/50 text-[11px] font-semibold text-cyan-200 cursor-pointer"
+                >
+                  <Globe className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span>
+                    {roomSnapshot?.status === 'connected'
+                      ? `Sala (${roomSnapshot.players.length + 1}/6)`
+                      : 'Modo / Salas'}
+                  </span>
+                </button>
+              )}
+
+              {onToggleVoice && (
+                <button
+                  type="button"
+                  onClick={onToggleVoice}
+                  className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                    voiceSnapshot?.micOn
+                      ? `bg-emerald-500/20 border-emerald-400/70 text-emerald-200 ${
+                          voiceSnapshot.localSpeaking ? 'ring-1 ring-emerald-300/70' : ''
+                        }`
+                      : voiceSnapshot?.micStatus === 'permission_denied' ||
+                          voiceSnapshot?.micStatus === 'unavailable'
+                        ? 'bg-rose-500/15 border-rose-400/50 text-rose-200'
+                        : voiceSnapshot && voiceSnapshot.nearbySpeakingCount > 0
+                          ? 'bg-amber-500/15 border-amber-400/55 text-amber-200'
+                          : 'bg-[#0d2438] hover:bg-[#153654] border-[#2b587f] text-slate-200'
+                  }`}
+                  title={
+                    roomSnapshot?.status !== 'connected'
+                      ? 'Micrófono de proximidad (disponible en Salas Multijugador)'
+                      : voiceSnapshot?.micStatus === 'permission_denied'
+                        ? 'Permiso de micrófono denegado (toca para reintentar)'
+                        : voiceSnapshot?.micOn
+                          ? `Micrófono activo (${voiceSnapshot.localContext === 'naval' ? 'Radio Naval' : 'Radio Isla/Puerto'}) · Toca para apagar`
+                          : `Micrófono apagado (${voiceSnapshot?.localContext === 'naval' ? 'Radio Naval' : 'Radio Isla/Puerto'}) · Toca para encender`
+                  }
+                >
+                  {voiceSnapshot?.micOn ? (
+                    <Mic className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  ) : (
+                    <MicOff
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        voiceSnapshot?.micStatus === 'permission_denied' ||
+                        voiceSnapshot?.micStatus === 'unavailable'
+                          ? 'text-rose-300'
+                          : 'text-slate-300'
+                      }`}
+                    />
+                  )}
+                  <span>
+                    {voiceSnapshot?.micOn
+                      ? 'Mic ON'
+                      : voiceSnapshot?.micStatus === 'requesting'
+                        ? 'Mic...'
+                        : voiceSnapshot?.micStatus === 'permission_denied'
+                          ? 'Sin Perm.'
+                          : 'Mic OFF'}
+                  </span>
+                </button>
+              )}
+
+              {onToggleListenVoice && (
+                <button
+                  type="button"
+                  onClick={onToggleListenVoice}
+                  className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                    voiceSnapshot?.listenOthersEnabled !== false
+                      ? 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-400/55 text-cyan-100'
+                      : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-400/50 text-rose-200'
+                  }`}
+                  title={
+                    voiceSnapshot?.listenOthersEnabled !== false
+                      ? 'Escuchando voces de otros jugadores (no silencia SFX/música del juego)'
+                      : 'Voces de otros jugadores silenciadas (el audio del juego sigue activo)'
+                  }
+                >
+                  {voiceSnapshot?.listenOthersEnabled !== false ? (
+                    <Volume2 className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                  )}
+                  <span>
+                    {voiceSnapshot?.listenOthersEnabled !== false ? 'Oír Voz ON' : 'Oír Voz OFF'}
+                  </span>
+                  {voiceSnapshot &&
+                    voiceSnapshot.listenOthersEnabled &&
+                    voiceSnapshot.nearbySpeakingCount > 0 && (
+                      <span className="inline-flex items-center gap-0.5 text-[9px] font-mono-num font-extrabold text-amber-200">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                        {voiceSnapshot.nearbySpeakingCount}
+                      </span>
+                    )}
+                </button>
+              )}
 
               {onOpenSettings && (
                 <button
@@ -483,6 +656,46 @@ export function HudBar({
               )}
             </div>
           )}
+
+          {panelTab === 'ventanas' &&
+            roomSnapshot?.status === 'connected' &&
+            roomSnapshot.players.length > 0 &&
+            onToggleMuteVoicePeer && (
+              <div className="rounded-lg bg-[#081b2c] border border-cyan-500/35 px-2.5 py-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[10px]">
+                  <span className="font-bold text-cyan-200">
+                    🎙️ Voz en Sala ({voiceSnapshot?.localContext === 'naval' ? '⚓ Radio Naval' : '🏝️ Radio Isla'})
+                  </span>
+                  <span className="text-slate-400">
+                    Alcance {voiceSnapshot?.activeRangePx || 460}px
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {roomSnapshot.players.map((rp) => {
+                    const pState = voiceSnapshot?.peerStates[rp.id];
+                    const muted = Boolean(pState?.mutedByUser);
+                    return (
+                      <button
+                        key={rp.id}
+                        type="button"
+                        onClick={() => onToggleMuteVoicePeer(rp.id)}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer ${
+                          muted
+                            ? 'bg-rose-500/15 border-rose-400/45 text-rose-200'
+                            : pState?.speaking
+                              ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                              : 'bg-[#0d253a] border-[#244a6d] text-slate-200'
+                        }`}
+                        title={muted ? `Activar audio de ${rp.name}` : `Silenciar a ${rp.name}`}
+                      >
+                        {muted ? <VolumeX className="w-3 h-3 text-rose-300" /> : <Volume2 className="w-3 h-3 text-cyan-300" />}
+                        <span className="truncate max-w-[92px]">{rp.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
           {panelTab === 'info' && (
             <div className="space-y-2 text-[10px]">
@@ -549,7 +762,8 @@ export function HudBar({
 
               <div className="flex flex-wrap items-center gap-2 text-[10px] bg-[#081929] rounded-lg px-2 py-1.5 border border-sky-500/35">
                 <span className="inline-flex items-center gap-1 font-bold text-sky-300">
-                  <Shield className="w-3 h-3" /> Marina: {'★'.repeat(marineWanted.stars)} ({marineWanted.label})
+                  <Shield className="w-3 h-3" /> Marina:{' '}
+                  {marineWanted.stars > 0 ? '★'.repeat(marineWanted.stars) : '0★'} ({marineWanted.label})
                 </span>
                 {state.worldGovDecree && (
                   <span className="text-amber-200 truncate">
@@ -572,6 +786,11 @@ export function HudBar({
                 )}
                 {state.hangoverTimer > 0 && (
                   <span className="text-amber-300 font-bold">🍺 Resaca ({Math.ceil(state.hangoverTimer)}s)</span>
+                )}
+                {(state.devilFruitCurseTimer || 0) > 0 && (
+                  <span className="text-purple-300 font-bold">
+                    🌊 Maldición Fruta ({Math.ceil(state.devilFruitCurseTimer || 0)}s)
+                  </span>
                 )}
                 {state.raft.damagedMode && (
                   <span className="inline-flex items-center gap-1 text-rose-400 font-bold">
@@ -653,7 +872,10 @@ export function HudBar({
                       </span>
                     )}
                   </div>
-                  <div className="text-slate-300 font-sans">
+                  <div
+                    className="text-slate-300 font-sans"
+                    title="Resumen por estado vital y ánimo (100% es neutro). Def > 100% reduce daño recibido; Def < 100% indica vulnerabilidad."
+                  >
                     Vel {Math.round(perf.speedMult * 100)}% · CaC {Math.round(perf.meleeMult * 100)}% · Dist {Math.round(perf.rangedMult * 100)}% · Def {Math.round((2 - perf.defenseMult) * 100)}%
                   </div>
                   {perf.activeStatuses.length > 0 && (
@@ -690,6 +912,7 @@ export function HudBar({
                   <span className="inline-flex items-center gap-1"><b className={`text-amber-300 font-sans ${isResourceEventPulse ? 'resource-event-pulse' : ''}`}>🟡 F.Leg</b> {r.frag_legendario}</span>
                   <span className="inline-flex items-center gap-1"><b className={`text-cyan-300 font-sans ${isResourceEventPulse ? 'resource-event-pulse' : ''}`}>💠 F.Div</b> {r.frag_divino}</span>
                   <span className="inline-flex items-center gap-1"><b className={`text-lime-300 font-sans ${isResourceEventPulse ? 'resource-event-pulse' : ''}`}>☢️ F.Nuc</b> {r.nuc_frag}</span>
+                  <span className="inline-flex items-center gap-1"><b className={`text-amber-300 font-sans ${isResourceEventPulse ? 'resource-event-pulse' : ''}`}>🌳 Adán</b> {r.mad_adan || 0}</span>
                   <span className="inline-flex items-center gap-1"><b className={`text-amber-200 font-sans ${isResourceEventPulse ? 'resource-event-pulse' : ''}`}>🍺 Alc</b> {r.alc}</span>
                 </div>
               )}

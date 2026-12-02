@@ -1,6 +1,6 @@
 import { BookOpen, Compass, HelpCircle, X } from 'lucide-react';
 import { useState } from 'react';
-import { STORY_MISSION_MAP } from '../game/storyMissions';
+import { getActiveOnboardingStep } from '../game/onboardingGuide';
 import type { PersistentState } from '../game/types';
 
 interface TutorialGuideCardProps {
@@ -10,25 +10,6 @@ interface TutorialGuideCardProps {
   onOpenDrawerIslands: () => void;
   onDismiss: () => void;
 }
-
-const TUTORIAL_STEPS = [
-  {
-    title: '1. Zarpa y toma el Timón',
-    hint: 'Usa WASD o el Joystick para moverte y pulsa [Timón / F] sobre tu balsa para navegar hacia la señal cian.',
-  },
-  {
-    title: '2. Historia · Misión 1',
-    hint: 'Sigue la flecha cian a "La Boya de los Nombres" y pulsa [Atacar / Espacio] para derrotar a las 3 criaturas.',
-  },
-  {
-    title: '3. Pisa tierra y construye',
-    hint: 'Desembarca en una isla cercana y abre [Menú → Islas] para levantar un Refugio o fundar tu primer Pueblo.',
-  },
-  {
-    title: '4. Sobrevive al Océano',
-    hint: 'Cuida tus 5 vidas, evita provocar Leviatanes sin Arma Nuclear y vigila los Cuarteles Piratas (Rango F–SSS).',
-  },
-];
 
 export function TutorialGuideCard({
   state,
@@ -41,12 +22,12 @@ export function TutorialGuideCard({
 
   if (state.tutorialDismissed) return null;
 
-  const stepIdx = Math.min(TUTORIAL_STEPS.length - 1, Math.max(0, state.tutorialStep || 0));
-  const step = TUTORIAL_STEPS[stepIdx];
-  const activeMissionProg = state.storyMissions.find(
-    (m) => m.status === 'active' || m.status === 'decision_pending'
-  );
-  const activeMissionDef = activeMissionProg ? STORY_MISSION_MAP[activeMissionProg.id] : null;
+  const {
+    step,
+    stepIndex: stepIdx,
+    activeMissionTitle,
+    activeMissionProgressText,
+  } = getActiveOnboardingStep(state);
 
   if (minimized) {
     return (
@@ -102,11 +83,11 @@ export function TutorialGuideCard({
 
       <p className="text-[10px] text-slate-200 leading-snug mt-1">{step.hint}</p>
 
-      {activeMissionDef && activeMissionProg && (
+      {activeMissionTitle && activeMissionProgressText && (
         <div className="mt-1.5 pt-1.5 border-t border-[#183854] flex items-center justify-between gap-2">
           <div className="min-w-0 text-[10px]">
             <span className="text-cyan-300 font-bold truncate block">
-              {activeMissionDef.title} ({activeMissionProg.progress}/{activeMissionProg.target})
+              {activeMissionTitle} ({activeMissionProgressText})
             </span>
           </div>
           <div className="flex items-center gap-1 shrink-0">

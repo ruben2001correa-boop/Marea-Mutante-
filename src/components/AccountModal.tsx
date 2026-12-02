@@ -1,6 +1,7 @@
 import { CloudDownload, CloudUpload, LogIn, LogOut, ShieldAlert, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { COUNTRY_OPTIONS } from '../game/socialAndKingdoms';
+import { readJsonSafe } from '../game/netUtils';
 import type { PersistentState } from '../game/types';
 import { CustomSelect } from './CustomSelect';
 
@@ -49,7 +50,7 @@ export function AccountModal({
   const [password, setPassword] = useState('');
   const [captainName, setCaptainName] = useState(state.playerProfile.name);
   const [country, setCountry] = useState(state.playerProfile.country);
-  const [motto, setMotto] = useState('Sobreviviente de las Cenizas Saladas');
+  const [motto, setMotto] = useState('Rumbo a One Pice');
   const [bio, setBio] = useState('');
   const [avatarColor, setAvatarColor] = useState('#38bdf8');
   const [loading, setLoading] = useState(false);
@@ -66,8 +67,9 @@ export function AccountModal({
       headers: { Authorization: `Bearer ${token}` },
     })
       .then(async (r) => {
-        if (!r.ok) throw new Error('Sesión expirada');
-        return r.json();
+        const parsed = await readJsonSafe<{ account?: AccountInfo }>(r);
+        if (!parsed.ok || !parsed.data) throw new Error(parsed.error || 'Sesión expirada');
+        return parsed.data;
       })
       .then((data) => {
         if (cancelled || !data?.account) return;
@@ -133,9 +135,10 @@ export function AccountModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bodyPayload),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'No se pudo autenticar.');
+      const parsed = await readJsonSafe<{ token?: string; account?: AccountInfo; error?: string }>(res);
+      const data = parsed.data;
+      if (!parsed.ok || !data?.token || !data?.account) {
+        setErrorMsg(parsed.error || data?.error || 'No se pudo autenticar.');
         return;
       }
       saveToken(data.token);
@@ -177,9 +180,10 @@ export function AccountModal({
         },
         body: JSON.stringify({ captainName, country, avatarColor, motto, bio }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'No se pudo guardar el perfil.');
+      const parsed = await readJsonSafe<{ account?: AccountInfo; error?: string }>(res);
+      const data = parsed.data;
+      if (!parsed.ok || !data?.account) {
+        setErrorMsg(parsed.error || data?.error || 'No se pudo guardar el perfil.');
         return;
       }
       setAccount(data.account);
@@ -207,9 +211,10 @@ export function AccountModal({
         },
         body: JSON.stringify({ saveData: state }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Error guardando en la nube.');
+      const parsed = await readJsonSafe<{ account?: AccountInfo; error?: string }>(res);
+      const data = parsed.data;
+      if (!parsed.ok || !data?.account) {
+        setErrorMsg(parsed.error || data?.error || 'Error guardando en la nube.');
         return;
       }
       setAccount(data.account);
@@ -231,9 +236,10 @@ export function AccountModal({
       const res = await fetch('/api/auth/load-cloud', {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
-      if (!res.ok || !data?.saveData) {
-        setErrorMsg(data.error || 'No hay partida en la nube.');
+      const parsed = await readJsonSafe<{ saveData?: Record<string, unknown>; error?: string }>(res);
+      const data = parsed.data;
+      if (!parsed.ok || !data?.saveData) {
+        setErrorMsg(parsed.error || data?.error || 'No hay partida en la nube.');
         return;
       }
       onLoadCloudSave(data.saveData);
@@ -268,9 +274,10 @@ export function AccountModal({
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'No se pudo eliminar la cuenta.');
+      const parsed = await readJsonSafe<{ error?: string }>(res);
+      const data = parsed.data;
+      if (!parsed.ok) {
+        setErrorMsg(parsed.error || data?.error || 'No se pudo eliminar la cuenta.');
         return;
       }
       saveToken('');
@@ -377,7 +384,7 @@ export function AccountModal({
                   maxLength={24}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="capitan_mareamutante"
+                  placeholder="capitan_horizonte"
                   className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-[#06131f] border border-[#274f73] text-sm text-slate-100 focus:outline-none focus:border-amber-400"
                 />
               </div>
@@ -503,7 +510,7 @@ export function AccountModal({
                     maxLength={200}
                     value={bio}
                     onChange={(e) => setBio(e.target.value)}
-                    placeholder="Cuenta tus hazañas en Marea Mutante..."
+                    placeholder="Cuenta tus hazañas en One Pice..."
                     className="w-full px-3 py-2 rounded-lg bg-[#06131f] border border-[#274f73] text-sm text-slate-100"
                   />
                 </div>

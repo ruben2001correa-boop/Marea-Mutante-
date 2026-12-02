@@ -8,7 +8,7 @@ export const WEAPONS: WeaponDef[] = [
     category: 'lanza',
     rarity: 'comun',
     tier: 1,
-    damage: 13,
+    damage: 11,
     range: 74,
     cooldown: 0.38,
     staminaCost: 4,
@@ -21,7 +21,7 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'raro',
     tier: 2,
     prereqWeaponId: 'lanza_madera',
-    damage: 26,
+    damage: 15,
     range: 90,
     cooldown: 0.33,
     staminaCost: 6,
@@ -36,14 +36,14 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'legendario',
     tier: 3,
     prereqWeaponId: 'arpon_electrico',
-    damage: 64,
+    damage: 21,
     range: 108,
-    cooldown: 0.28,
+    cooldown: 0.31,
     staminaCost: 7,
     projSpeed: 540,
     craftedByNpc: 'both',
     description: 'Reliquia legendaria abisal. Perforador oceánico forjable solo por Armero o Forjador.',
-    craftCost: { frag_legendario: 4, tit: 10, cri: 4, hie: 12, oro: 18 },
+    craftCost: { frag_epico: 18, frag_legendario: 7, tit: 14, cri: 7, hie: 16, oro: 26 },
   },
 
   // ESPADAS Y HACHAS DE COMBATE
@@ -67,7 +67,7 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'raro',
     tier: 2,
     prereqWeaponId: 'machete_oxidado',
-    damage: 28,
+    damage: 15,
     range: 74,
     cooldown: 0.27,
     staminaCost: 5,
@@ -81,13 +81,13 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'epico',
     tier: 3,
     prereqWeaponId: 'sable_corsario',
-    damage: 46,
+    damage: 19,
     range: 84,
     cooldown: 0.22,
     staminaCost: 5,
     craftedByNpc: 'both',
     description: 'Hoja ultrarrápida forjada con fragmentos épicos y titanio por un Armero o Forjador.',
-    craftCost: { frag_epico: 4, tit: 12, hie: 10, cht: 18, oro: 12 },
+    craftCost: { frag_epico: 9, tit: 14, hie: 12, cht: 20, oro: 14 },
   },
   {
     id: 'espada_solar',
@@ -96,13 +96,13 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'legendario',
     tier: 4,
     prereqWeaponId: 'katana_titanio',
-    damage: 78,
-    range: 94,
-    cooldown: 0.22,
+    damage: 22,
+    range: 92,
+    cooldown: 0.25,
     staminaCost: 6,
     craftedByNpc: 'both',
     description: 'Arma legendaria de plasma que barre oleadas enteras; requiere Armero o Forjador.',
-    craftCost: { frag_legendario: 4, tit: 14, cri: 5, tec: 5, oro: 22 },
+    craftCost: { frag_epico: 22, frag_legendario: 8, tit: 18, cri: 7, tec: 7, oro: 30 },
   },
   {
     id: 'espada_celestial',
@@ -111,14 +111,14 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'divino',
     tier: 5,
     prereqWeaponId: 'espada_solar',
-    damage: 135,
-    range: 112,
-    cooldown: 0.19,
-    staminaCost: 6,
+    damage: 27,
+    range: 108,
+    cooldown: 0.23,
+    staminaCost: 7,
     isCelestial: true,
     craftedByNpc: 'forjador',
-    description: 'Hoja Divina forjada con Fragmentos Divinos y Celestiales solo por un Maestro Forjador.',
-    craftCost: { frag_divino: 5, cel_frag: 9, tit: 14, cri: 8, tec: 6, oro: 28 },
+    description: 'Hoja Divina forjada con Fragmentos Divinos, Celestiales y Árbol de Adán por un Maestro Forjador.',
+    craftCost: { frag_epico: 38, frag_legendario: 12, frag_divino: 7, cel_frag: 11, mad_adan: 5, tit: 22, cri: 11, tec: 9, oro: 42 },
   },
   {
     id: 'guja_divina',
@@ -127,15 +127,90 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'divino',
     tier: 4,
     prereqWeaponId: 'tridente_abisal',
-    damage: 145,
-    range: 128,
-    cooldown: 0.22,
+    damage: 28,
+    range: 122,
+    cooldown: 0.26,
     staminaCost: 7,
     projSpeed: 640,
     isCelestial: true,
     craftedByNpc: 'both',
     description: 'Lanza sagrada de los antiguos mares; emite ráfagas solares penetrantes.',
-    craftCost: { frag_divino: 5, cel_frag: 8, tit: 16, cri: 7, tec: 6, oro: 30 },
+    craftCost: { frag_epico: 36, frag_legendario: 11, frag_divino: 7, cel_frag: 10, mad_adan: 5, tit: 20, cri: 10, tec: 9, oro: 40 },
+  },
+
+  // GUANTES DE COMBATE (Brawler / Cuerpo a cuerpo veloz)
+  {
+    id: 'guantes_cuero',
+    name: 'Guantes de Marinero',
+    category: 'guantes',
+    rarity: 'comun',
+    tier: 1,
+    damage: 10,
+    range: 48,
+    cooldown: 0.25,
+    staminaCost: 3,
+    description: 'Vendajes y nudilleras de cuero curtido para soltar ráfagas rápidas de golpes.',
+    craftCost: { mad: 4, cht: 4 },
+  },
+  {
+    id: 'guanteletes_hierro',
+    name: 'Guanteletes de Hierro',
+    category: 'guantes',
+    rarity: 'raro',
+    tier: 2,
+    prereqWeaponId: 'guantes_cuero',
+    damage: 14,
+    range: 54,
+    cooldown: 0.23,
+    staminaCost: 4,
+    description: 'Puños reforzados con placas de hierro capaces de quebrar guardias costeras.',
+    craftCost: { cht: 10, hie: 8, oro: 5 },
+  },
+  {
+    id: 'guantes_impacto',
+    name: 'Puños de Impacto',
+    category: 'guantes',
+    rarity: 'epico',
+    tier: 3,
+    prereqWeaponId: 'guanteletes_hierro',
+    damage: 17,
+    range: 62,
+    cooldown: 0.21,
+    staminaCost: 4,
+    craftedByNpc: 'both',
+    description: 'Guanteletes hidráulicos con núcleo de diales marinos (Forja Armero/Forjador).',
+    craftCost: { frag_epico: 7, hie: 12, tit: 8, tec: 3, oro: 12 },
+  },
+  {
+    id: 'guanteletes_titan',
+    name: 'Guanteletes del Titán',
+    category: 'guantes',
+    rarity: 'legendario',
+    tier: 4,
+    prereqWeaponId: 'guantes_impacto',
+    damage: 20,
+    range: 68,
+    cooldown: 0.21,
+    staminaCost: 5,
+    craftedByNpc: 'both',
+    description: 'Impactos sísmicos de titanio y cristal abisal forjados por un Armero o Forjador.',
+    craftCost: { frag_epico: 18, frag_legendario: 7, tit: 16, cri: 6, tec: 6, oro: 26 },
+  },
+  {
+    id: 'punos_solares',
+    name: 'Puños Solares del Alba',
+    category: 'guantes',
+    rarity: 'divino',
+    tier: 5,
+    prereqWeaponId: 'guanteletes_titan',
+    damage: 24,
+    range: 76,
+    cooldown: 0.2,
+    staminaCost: 6,
+    isCelestial: true,
+    craftedByNpc: 'forjador',
+    description: 'Guanteletes Divinos imbuidos con energía solar y Árbol de Adán por un Maestro Forjador.',
+    craftCost: { frag_epico: 34, frag_legendario: 10, frag_divino: 6, cel_frag: 10, mad_adan: 4, tit: 20, cri: 10, tec: 8, oro: 38 },
   },
 
   // ARCOS
@@ -145,7 +220,7 @@ export const WEAPONS: WeaponDef[] = [
     category: 'arco',
     rarity: 'comun',
     tier: 1,
-    damage: 16,
+    damage: 11,
     range: 340,
     cooldown: 0.42,
     staminaCost: 5,
@@ -160,7 +235,7 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'epico',
     tier: 2,
     prereqWeaponId: 'arco_bambu',
-    damage: 34,
+    damage: 12,
     range: 430,
     cooldown: 0.3,
     staminaCost: 6,
@@ -169,7 +244,7 @@ export const WEAPONS: WeaponDef[] = [
     projSpeed: 560,
     craftedByNpc: 'both',
     description: 'Dispara dos virotes simultáneos con alta penetración (Forja Armero/Forjador).',
-    craftCost: { frag_epico: 4, mad: 18, cht: 18, hie: 10, tit: 6, tec: 2 },
+    craftCost: { frag_epico: 9, mad: 20, cht: 20, hie: 12, tit: 7, tec: 3 },
   },
   {
     id: 'arco_astral',
@@ -178,17 +253,17 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'divino',
     tier: 3,
     prereqWeaponId: 'ballesta_repeticion',
-    damage: 76,
-    range: 550,
-    cooldown: 0.24,
+    damage: 15,
+    range: 530,
+    cooldown: 0.3,
     staminaCost: 7,
     pellets: 3,
     spread: 0.14,
     projSpeed: 710,
     isCelestial: true,
     craftedByNpc: 'forjador',
-    description: 'Arco Divino forjado con Fragmentos Divinos y Celestiales; desata ráfagas triples.',
-    craftCost: { frag_divino: 5, cel_frag: 10, cri: 8, tit: 12, tec: 6, oro: 28 },
+    description: 'Arco Divino forjado con Fragmentos Divinos, Celestiales y Árbol de Adán; desata ráfagas triples.',
+    craftCost: { frag_epico: 34, frag_legendario: 10, frag_divino: 6, cel_frag: 11, mad_adan: 4, cri: 11, tit: 16, tec: 8, oro: 36 },
   },
 
   // ARMAS DE FUEGO
@@ -198,7 +273,7 @@ export const WEAPONS: WeaponDef[] = [
     category: 'fuego',
     rarity: 'raro',
     tier: 1,
-    damage: 36,
+    damage: 17,
     range: 390,
     cooldown: 0.42,
     staminaCost: 6,
@@ -213,7 +288,7 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'epico',
     tier: 2,
     prereqWeaponId: 'pistola_chispas',
-    damage: 24,
+    damage: 8,
     range: 280,
     cooldown: 0.6,
     staminaCost: 10,
@@ -221,8 +296,8 @@ export const WEAPONS: WeaponDef[] = [
     spread: 0.4,
     projSpeed: 530,
     craftedByNpc: 'armero',
-    description: 'Desata 5 perdigones devastadores en abanico (120 daño total de cerca).',
-    craftCost: { frag_epico: 4, cht: 26, hie: 12, tit: 8, tec: 3, oro: 12 },
+    description: 'Desata 5 perdigones devastadores en abanico (hasta 50 de daño total de cerca).',
+    craftCost: { frag_epico: 9, cht: 28, hie: 14, tit: 9, tec: 4, oro: 15 },
   },
   {
     id: 'canon_tesla',
@@ -231,14 +306,14 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'legendario',
     tier: 3,
     prereqWeaponId: 'escopeta_chatarra',
-    damage: 74,
-    range: 470,
-    cooldown: 0.33,
+    damage: 22,
+    range: 460,
+    cooldown: 0.38,
     staminaCost: 8,
     projSpeed: 650,
     craftedByNpc: 'both',
     description: 'Arma experimental que dispara descargas de cristal abisal (Forja Armero/Forjador).',
-    craftCost: { frag_legendario: 5, tec: 10, hie: 14, tit: 8, cri: 5, oro: 18 },
+    craftCost: { frag_epico: 20, frag_legendario: 8, tec: 14, hie: 18, tit: 12, cri: 7, oro: 26 },
   },
   {
     id: 'canon_divino',
@@ -247,17 +322,17 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'divino',
     tier: 5,
     prereqWeaponId: 'torpedo_termonuclear',
-    damage: 108,
-    range: 570,
-    cooldown: 0.3,
+    damage: 21,
+    range: 540,
+    cooldown: 0.35,
     staminaCost: 9,
     pellets: 2,
     spread: 0.08,
     projSpeed: 750,
     isCelestial: true,
     craftedByNpc: 'both',
-    description: 'Cañón portátil de rango Divino forjado por Armero o Forjador con núcleos estelares.',
-    craftCost: { frag_divino: 6, cel_frag: 8, tec: 10, tit: 16, cri: 9, oro: 34 },
+    description: 'Cañón portátil de rango Divino forjado con núcleos estelares y madera de Árbol de Adán.',
+    craftCost: { frag_epico: 42, frag_legendario: 14, frag_divino: 8, cel_frag: 11, mad_adan: 6, tec: 16, tit: 24, cri: 12, oro: 48 },
   },
 
   // MAGIA (Se desbloquea a mitad de la trama en el Capítulo II)
@@ -267,15 +342,15 @@ export const WEAPONS: WeaponDef[] = [
     category: 'magia',
     rarity: 'epico',
     tier: 1,
-    damage: 52,
-    range: 430,
-    cooldown: 0.32,
+    damage: 18,
+    range: 420,
+    cooldown: 0.36,
     staminaCost: 6,
     projSpeed: 530,
     isMagic: true,
     craftedByNpc: 'both',
     description: 'Magia antigua despertada a mitad de la trama (Forja Armero/Forjador).',
-    craftCost: { frag_epico: 4, cri: 5, agu: 10, tec: 3, oro: 14 },
+    craftCost: { frag_epico: 10, cri: 6, agu: 12, tec: 4, oro: 16 },
   },
   {
     id: 'orbe_tormenta',
@@ -284,9 +359,9 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'legendario',
     tier: 2,
     prereqWeaponId: 'baculo_marea',
-    damage: 62,
-    range: 460,
-    cooldown: 0.38,
+    damage: 13,
+    range: 450,
+    cooldown: 0.44,
     staminaCost: 8,
     pellets: 3,
     spread: 0.24,
@@ -294,7 +369,7 @@ export const WEAPONS: WeaponDef[] = [
     isMagic: true,
     craftedByNpc: 'both',
     description: 'Hechizo triple de rayos oceánicos capaz de barrer hordas zombis y hackers.',
-    craftCost: { frag_legendario: 5, cri: 8, tec: 7, tit: 6, oro: 22 },
+    craftCost: { frag_epico: 22, frag_legendario: 8, cri: 11, tec: 10, tit: 10, oro: 28 },
   },
   {
     id: 'cetro_estelar',
@@ -303,17 +378,17 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'divino',
     tier: 3,
     prereqWeaponId: 'orbe_tormenta',
-    damage: 132,
-    range: 550,
-    cooldown: 0.28,
+    damage: 26,
+    range: 520,
+    cooldown: 0.34,
     staminaCost: 9,
-    aoeRadius: 128,
+    aoeRadius: 100,
     projSpeed: 640,
     isMagic: true,
     isCelestial: true,
     craftedByNpc: 'forjador',
-    description: 'Reliquia Divina de Fragmentos Celestiales y Magia Antigua con detonación arcana en área.',
-    craftCost: { frag_divino: 6, cel_frag: 12, cri: 9, tec: 8, tit: 10, oro: 34 },
+    description: 'Reliquia Divina de Fragmentos Celestiales, Árbol de Adán y Magia Antigua con detonación arcana.',
+    craftCost: { frag_epico: 38, frag_legendario: 12, frag_divino: 8, cel_frag: 13, mad_adan: 5, cri: 14, tec: 11, tit: 14, oro: 44 },
   },
 
   // BOMBAS Y ARMAS NUCLEARES (Uso estricto desde Buque de Guerra Nuclear Blindado)
@@ -323,7 +398,7 @@ export const WEAPONS: WeaponDef[] = [
     category: 'bomba',
     rarity: 'raro',
     tier: 1,
-    damage: 115,
+    damage: 28,
     range: 285,
     cooldown: 0.85,
     staminaCost: 12,
@@ -339,15 +414,15 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'legendario',
     tier: 2,
     prereqWeaponId: 'bomba_polvora',
-    damage: 245,
-    range: 325,
-    cooldown: 0.9,
+    damage: 42,
+    range: 315,
+    cooldown: 1.05,
     staminaCost: 14,
-    aoeRadius: 152,
+    aoeRadius: 125,
     projSpeed: 320,
     craftedByNpc: 'both',
     description: 'Detonación masiva con energía de cristal abisal (Forja Armero/Forjador).',
-    craftCost: { frag_legendario: 4, cht: 18, hie: 10, tit: 7, cri: 5, tec: 4 },
+    craftCost: { frag_epico: 18, frag_legendario: 7, cht: 24, hie: 14, tit: 11, cri: 7, tec: 6, oro: 18 },
   },
   {
     id: 'torpedo_termonuclear',
@@ -356,17 +431,17 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'legendario',
     tier: 4,
     prereqWeaponId: 'canon_tesla',
-    damage: 820,
-    range: 640,
-    cooldown: 1.0,
-    staminaCost: 14,
-    aoeRadius: 210,
+    damage: 42,
+    range: 600,
+    cooldown: 1.32,
+    staminaCost: 16,
+    aoeRadius: 155,
     projSpeed: 570,
     isNuclear: true,
     craftedByNpc: 'both',
     description:
-      'Solo utilizable a bordo del Buque de Guerra Nuclear blindado. Forjado por Armero o Forjador.',
-    craftCost: { frag_legendario: 6, nuc_frag: 10, tit: 18, hie: 16, cri: 8, tec: 10, oro: 30 },
+      'Solo utilizable a bordo del Buque de Guerra Nuclear blindado. Potencia pesada anti-Leviatán moderada y equilibrada.',
+    craftCost: { frag_epico: 38, frag_legendario: 12, nuc_frag: 16, mad_adan: 5, tit: 26, hie: 22, cri: 12, tec: 14, oro: 48 },
   },
   {
     id: 'misil_nuclear',
@@ -375,17 +450,17 @@ export const WEAPONS: WeaponDef[] = [
     rarity: 'divino',
     tier: 3,
     prereqWeaponId: 'bomba_abisal',
-    damage: 1450,
-    range: 620,
-    cooldown: 1.25,
-    staminaCost: 18,
-    aoeRadius: 295,
+    damage: 54,
+    range: 590,
+    cooldown: 1.6,
+    staminaCost: 20,
+    aoeRadius: 195,
     projSpeed: 440,
     isNuclear: true,
     craftedByNpc: 'both',
     description:
-      'Armamento Divino exclusivo de Buque de Guerra Nuclear blindado. Devasta Leviatanes Ancianos.',
-    craftCost: { frag_divino: 6, nuc_frag: 15, tit: 24, hie: 22, cri: 12, tec: 14, oro: 45 },
+      'Armamento Divino exclusivo de Buque de Guerra Nuclear blindado. Daño estratégico sólido sin aniquilar jefes de un golpe.',
+    craftCost: { frag_epico: 56, frag_legendario: 18, frag_divino: 8, nuc_frag: 24, mad_adan: 8, tit: 34, hie: 28, cri: 16, tec: 18, oro: 68 },
   },
 
   // HERRAMIENTAS DE SUPERVIVENCIA
@@ -395,13 +470,27 @@ export const WEAPONS: WeaponDef[] = [
     category: 'herramienta',
     rarity: 'comun',
     tier: 1,
-    damage: 11,
+    damage: 9,
     range: 56,
     cooldown: 0.38,
     staminaCost: 4,
     harvestBonus: 2,
-    description: 'Corta palmeras en islas (+2 Madera extra); uso básico de defensa.',
+    description: 'Herramienta indispensable para talar palmeras (+2 Madera extra); uso básico de defensa.',
     craftCost: { mad: 5, cht: 4 },
+  },
+  {
+    id: 'pico_basico',
+    name: 'Pico Rústico',
+    category: 'herramienta',
+    rarity: 'comun',
+    tier: 1,
+    damage: 8,
+    range: 55,
+    cooldown: 0.4,
+    staminaCost: 4,
+    mineBonus: 1,
+    description: 'Herramienta indispensable para picar rocas, carbón, metales y pecios.',
+    craftCost: { mad: 4, cht: 3 },
   },
   {
     id: 'pico_minero',
@@ -409,13 +498,13 @@ export const WEAPONS: WeaponDef[] = [
     category: 'herramienta',
     rarity: 'raro',
     tier: 2,
-    prereqWeaponId: 'hacha_tala',
-    damage: 14,
+    prereqWeaponId: 'pico_basico',
+    damage: 11,
     range: 58,
     cooldown: 0.38,
     staminaCost: 4,
     mineBonus: 2,
-    description: 'Extrae Titanio, Chatarra y Cristal Abisal en vetas de islas (+2).',
+    description: 'Pico avanzado obligatorio/experto para extraer Titanio, Chatarra y Cristal (+2).',
     craftCost: { mad: 6, cht: 8 },
   },
   {
@@ -462,14 +551,18 @@ export function getWeaponUnlockStatus(
 export const RARE_ISLAND_WEAPONS: string[] = [
   'arpon_electrico',
   'sable_corsario',
+  'guanteletes_hierro',
   'katana_titanio',
+  'guantes_impacto',
   'ballesta_repeticion',
   'escopeta_chatarra',
   'tridente_abisal',
   'espada_solar',
+  'guanteletes_titan',
   'canon_tesla',
   'bomba_abisal',
   'guja_divina',
+  'punos_solares',
   'canon_divino',
 ];
 
@@ -497,13 +590,13 @@ export function rollWeaponFragmentDrop(
     FragmentDropSource,
     { epico: number; legendario: number; divino: number }
   > = {
-    normal: { epico: 0.05, legendario: 0, divino: 0 },
-    elite: { epico: 0.15, legendario: 0.05, divino: 0 },
-    boss: { epico: 0.35, legendario: 0.15, divino: 0.01 },
-    leviathan_adult: { epico: 0.35, legendario: 0.15, divino: 0.01 },
-    leviathan_elder: { epico: 0.35, legendario: 0.15, divino: 0.01 },
-    chest: { epico: 0.05, legendario: 0.01, divino: 0 },
-    abyssal_chest: { epico: 0.35, legendario: 0.15, divino: 0.01 },
+    normal: { epico: 0.015, legendario: 0, divino: 0 },
+    elite: { epico: 0.09, legendario: 0.025, divino: 0 },
+    boss: { epico: 0.24, legendario: 0.1, divino: 0.008 },
+    leviathan_adult: { epico: 0.28, legendario: 0.12, divino: 0.012 },
+    leviathan_elder: { epico: 0.34, legendario: 0.16, divino: 0.022 },
+    chest: { epico: 0.025, legendario: 0.005, divino: 0 },
+    abyssal_chest: { epico: 0.22, legendario: 0.09, divino: 0.01 },
   };
 
   const odds = table[sourceTier];
@@ -518,6 +611,66 @@ export function rollWeaponFragmentDrop(
     return [{ key: 'frag_epico', amount: 1 }];
   }
   return [];
+}
+
+export function getRarityDamageMultiplier(rarity: Rarity): number {
+  switch (rarity) {
+    case 'comun':
+      return 1.0;
+    case 'raro':
+      return 1.12;
+    case 'epico':
+      return 1.25;
+    case 'legendario':
+      return 1.4;
+    case 'divino':
+      return 1.58;
+  }
+}
+
+export function getEffectiveWeaponBaseDamage(
+  weapon: Pick<WeaponDef, 'damage' | 'rarity' | 'isNuclear'>
+): number {
+  if (weapon.damage <= 0) return 0;
+  const rarMult = getRarityDamageMultiplier(weapon.rarity);
+  const nucMult = weapon.isNuclear ? 1.12 : 1.0;
+  return Math.round(weapon.damage * rarMult * nucMult);
+}
+
+export function computeWeaponArmorMitigation(
+  weaponRarity: Rarity | undefined,
+  enemy?: { isBoss?: boolean; isSemiBoss?: boolean; isLeviathan?: boolean; kind?: string }
+): { mult: number; armoredLabel?: string } {
+  if (!enemy || !weaponRarity) return { mult: 1 };
+  const highTierEnemy =
+    Boolean(enemy.isBoss) ||
+    Boolean(enemy.isSemiBoss) ||
+    Boolean(enemy.isLeviathan) ||
+    Boolean(
+      enemy.kind &&
+        (enemy.kind.startsWith('abysmal_') ||
+          enemy.kind === 'gov_agent' ||
+          enemy.kind === 'marine_captain' ||
+          enemy.kind === 'marine_vice_admiral' ||
+          enemy.kind === 'marine_admiral' ||
+          enemy.kind === 'marine_fleet_admiral')
+    );
+  if (!highTierEnemy) {
+    if (weaponRarity === 'epico') return { mult: 1.08 };
+    if (weaponRarity === 'legendario') return { mult: 1.16 };
+    if (weaponRarity === 'divino') return { mult: 1.28 };
+    return { mult: 1 };
+  }
+  if (weaponRarity === 'comun') {
+    return { mult: 0.18, armoredLabel: '🛡️ Blindaje (Requiere Rara/Épica+)' };
+  }
+  if (weaponRarity === 'raro') {
+    return { mult: 0.52, armoredLabel: '🛡️ Blindaje (Requiere Épica+)' };
+  }
+  if (weaponRarity === 'epico') return { mult: 1.1 };
+  if (weaponRarity === 'legendario') return { mult: 1.22 };
+  if (weaponRarity === 'divino') return { mult: 1.35 };
+  return { mult: 1 };
 }
 
 export function getRarityColor(rarity: Rarity): string {

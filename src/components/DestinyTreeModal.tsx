@@ -1,8 +1,12 @@
 import { X } from 'lucide-react';
 import { useState } from 'react';
 import { canUnlockDestinyNode, hasDestiny } from '../game/constants';
-import { DESTINY_MAP, DESTINY_TREE } from '../game/destinyTree';
-import type { PersistentState, ResourceBag } from '../game/types';
+import {
+  DESTINY_MAP,
+  DESTINY_TREE,
+  computeDestinySummaryBonuses,
+} from '../game/destinyTree';
+import type { PersistentState, ResourceBag, ResourceKey } from '../game/types';
 
 interface DestinyTreeModalProps {
   open: boolean;
@@ -17,6 +21,24 @@ const BRANCH_COLORS: Record<string, string> = {
   balistica: '#38bdf8',
   naval: '#fbbf24',
   alquimia: '#34d399',
+};
+
+const BRANCH_LABELS: Record<string, string> = {
+  centro: 'Origen',
+  abordaje: 'Abordaje',
+  balistica: 'Balística',
+  naval: 'Ing. Naval',
+  alquimia: 'Alquimia',
+};
+
+const MATERIAL_LABELS: Record<string, string> = {
+  mad: 'Madera',
+  cht: 'Chatarra',
+  agu: 'Agua',
+  pez: 'Pez',
+  oro: 'Oro',
+  tit: 'Titanio',
+  cri: 'Cristal Abisal',
 };
 
 function formatCost(cost: Partial<ResourceBag>): string {
@@ -47,6 +69,9 @@ export function DestinyTreeModal({
   const selected = DESTINY_MAP[selectedId] || DESTINY_TREE[0];
   const isUnlocked = hasDestiny(state, selected.id);
   const canUnlock = canUnlockDestinyNode(state, selected.id);
+  const summary = computeDestinySummaryBonuses(state.destinyUnlocked);
+  const costEntries = Object.entries(selected.resourceCost).filter(([, v]) => (v || 0) > 0);
+  const missingPrereqs = selected.requires.filter((req) => !hasDestiny(state, req));
 
   return (
     <div className="fixed inset-0 z-50 bg-[#030b14]/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
@@ -185,7 +210,7 @@ export function DestinyTreeModal({
             <div className="space-y-3">
               <div>
                 <div className="text-xs font-semibold uppercase tracking-wide text-sky-300">
-                  Rama {selected.branch} · Tier {selected.tier}
+                  Rama {BRANCH_LABELS[selected.branch] || selected.branch} · Tier {selected.tier}
                 </div>
                 <h3 className="font-display text-xl font-bold text-slate-50 mt-0.5">
                   {selected.name}
@@ -195,7 +220,7 @@ export function DestinyTreeModal({
               <p className="text-xs text-slate-300 leading-relaxed">{selected.description}</p>
 
               <div className="rounded-lg p-3 bg-[#0e263b] border border-[#224666]">
-                <div className="text-[11px] font-semibold text-amber-300">Bonificación</div>
+                <div className="text-[11px] font-semibold text-amber-300">Bonificación del Nodo</div>
                 <div className="text-xs font-bold text-slate-100 mt-0.5">
                   {selected.bonusLabel}
                 </div>
@@ -203,14 +228,64 @@ export function DestinyTreeModal({
 
               <div className="space-y-1.5 text-xs">
                 <div className="font-semibold text-slate-300">Requisitos de Desbloqueo:</div>
+                {selected.requires.length > 0 && (
+                  <div className={missingPrereqs.length === 0 ? 'text-emerald-300' : 'text-rose-400'}>
+                    • Nodo previo:{' '}
+                    {selected.requires
+                      .map((reqId) => {
+                        const reqNode = DESTINY_MAP[reqId];
+                        const ok = hasDestiny(state, reqId);
+                        return `${ok ? '✓' : '🔒'} ${reqNode?.name || reqId}`;
+                      })
+                      .join(', ')}
+                  </div>
+                )}
                 <div className={state.level >= selected.minLevel ? 'text-emerald-300' : 'text-rose-400'}>
                   • Nivel mínimo: {selected.minLevel} (Actual: {state.level})
                 </div>
                 <div className={state.fame >= selected.fameCost ? 'text-emerald-300' : 'text-rose-400'}>
                   • Fama requerida: {selected.fameCost} (Disponible: {state.fame})
                 </div>
-                <div className="text-sky-200">
-                  • Materiales: {formatCost(selected.resourceCost)}
+                <div className="space-y-0.5">
+                  <div className="text-slate-300">• Materiales: {costEntries.length === 0 ? formatCost(selected.resourceCost) : ''}</div>
+                  {costEntries.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pl-2">
+                      {costEntries.map(([k, req]) => {
+                        const owned = state.resources[k as ResourceKey] || 0;
+                        const ok = owned >= (req || 0);
+                        return (
+                          <span
+                            key={k}
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-mono-num ${
+                              ok
+                                ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-200'
+                                : 'bg-rose-500/15 border-rose-400/45 text-rose-200'
+                            }`}
+                          >
+                            {MATERIAL_LABELS[k] || k}: {owned}/{req}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-lg p-2.5 bg-[#06131f] border border-[#1a3a57] space-y-1">
+                <div className="text-[11px] font-bold text-emerald-300">
+                  Bonos Activos Acumulados ({state.destinyUnlocked.length} nodos)
+                </div>
+                <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] font-mono-num text-slate-200">
+                  <span>• Melee: +{summary.meleePct}%</span>
+                  <span>• Balística: +{summary.rangedPct}%</span>
+                  <span>• HP Pirata: +{summary.playerHpBonus}</span>
+                  <span>• HP Balsa: +{summary.raftHpBonus}</span>
+                  <span>• Torretas: +{summary.turretPct}%</span>
+                  <span>• Fama: +{summary.famePct}%</span>
+                  <span>• Vel. Balsa: +{summary.raftSpeedPct}%</span>
+                  <span>• Curación: +{summary.healPct}%</span>
+                  <span>• Mitigación: -{summary.damageReductionPct}%</span>
+                  <span>• Recolección: +{summary.gatherBonus}</span>
                 </div>
               </div>
             </div>

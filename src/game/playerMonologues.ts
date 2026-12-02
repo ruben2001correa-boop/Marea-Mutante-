@@ -11,17 +11,17 @@ interface MonologueContext {
 }
 
 const DREAMS_LINES: string[] = [
-  'Sueño con un puerto sin sirenas de alarma, donde el agua vuelva a ser clara y dulce.',
-  'Ojalá algún día volvamos a plantar árboles verdes sin ceniza salada en las raíces.',
-  'Mi sueño es trazar un mapa seguro donde ningún náufrago tenga que suplicar por una ración.',
-  'A veces cierro los ojos y aún imagino música en los muelles antes del hundimiento.',
+  'Sueño con llegar más allá de la última isla del horizonte donde nadie haya izado bandera.',
+  'Ojalá nuestra brújula nos guíe hacia el gran tesoro de One Pice con toda la tripulación viva.',
+  'Mi sueño es navegar por los Cuatro Mares sin cadenas ni decretos que nos frenen.',
+  'Cierro los ojos y ya escucho la campana dorada de una gran aventura por venir.',
 ];
 
 const FEARS_LINES: string[] = [
-  'Mi mayor temor no son las bestias del abismo... es volverme tan cruel como los piratas por sobrevivir.',
-  'Temo dormirme escuchando crujir las tablas y despertar en medio de la negrura sin rumbo.',
-  'Me aterra que un día olvidemos cómo sonaban las voces de quienes dejamos en tierra firme.',
-  'Cada vez que el mar calla demasiado, siento que algo colosal respira justo debajo del casco.',
+  'Mi mayor temor no son las bestias del mar... sino fallarle a quienes confiaron en mi bandera.',
+  'Temo dormirme escuchando crujir las tablas y perder a un compañero en medio de la tormenta.',
+  'Me preocupa que la Marina o un Emperador nos cierren el paso antes de volvernos más fuertes.',
+  'Cada vez que el mar calla demasiado, siento que un Rey del Mar gigante respira bajo la quilla.',
 ];
 
 const JOYS_LINES: string[] = [
@@ -45,8 +45,8 @@ const MISSION_REFLECTIONS: Record<string, string[]> = {
     'Mantener la calma cuando el abismo te mira de frente es la batalla más dura.',
   ],
   deuda_tierra: [
-    'En un mundo sin leyes, perdonar o cobrarse una deuda define quiénes seremos mañana.',
-    'Tierra firme cayó hace años, pero sus traiciones todavía nos persiguen sobre las olas.',
+    'En mares disputados por piratas y La Marina, la lealtad vale más que cualquier cofre de oro.',
+    'Las traiciones de los viejos puertos todavía persiguen a quienes navegan por la libertad.',
   ],
 };
 
@@ -119,7 +119,7 @@ export function getPlayerSituationalThought(ctx: MonologueContext): {
       });
     } else if (v.mood === 'orgullo') {
       situationalPool.push({
-        text: 'Miro atrás y siento orgullo: seguimos en pie donde el mundo entero se hundió.',
+        text: 'Miro atrás y siento orgullo: empezamos sin barco y ahora los mares pronuncian nuestra bandera.',
         color: '#fbbf24',
       });
     } else if (v.mood === 'felicidad') {
@@ -165,7 +165,7 @@ export function getPlayerSituationalThought(ctx: MonologueContext): {
   }
   if (nearLeviathan) {
     situationalPool.push({
-      text: 'Un titán del tamaño de una isla vigila las corrientes... solo fuego nuclear podría tumbarlo.',
+      text: 'Un Rey del Mar del tamaño de una isla vigila las corrientes... solo nuestro mejor arsenal podrá tumbarlo.',
       color: '#22d3ee',
     });
   }
@@ -183,7 +183,7 @@ export function getPlayerSituationalThought(ctx: MonologueContext): {
   }
   if (dangerousWater) {
     situationalPool.push({
-      text: 'Entramos en aguas mutadas... aquí ni las brújulas confían en el horizonte.',
+      text: 'Entramos en aguas abisales... aquí ni las brújulas confían en el horizonte.',
       color: '#a3e635',
     });
   }

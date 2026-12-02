@@ -30,8 +30,8 @@ export function InstallAppButton({ onOpenGuide }: { onOpenGuide?: () => void }) 
         onClick={() => {
           void install();
         }}
-        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-[11px] cursor-pointer shadow-sm transition-colors whitespace-nowrap"
-        title="Instalar Marea Mutante como aplicación en tu dispositivo"
+        className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs cursor-pointer shadow-sm transition-colors whitespace-nowrap"
+        title="Instalar One Pice como aplicación en tu dispositivo"
       >
         <Download className="w-3.5 h-3.5" />
         <span>Instalar App</span>
@@ -43,7 +43,7 @@ export function InstallAppButton({ onOpenGuide }: { onOpenGuide?: () => void }) 
     <button
       type="button"
       onClick={onOpenGuide}
-      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-sky-200 font-semibold text-[11px] cursor-pointer transition-colors whitespace-nowrap"
+      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-sky-200 font-semibold text-xs cursor-pointer transition-colors whitespace-nowrap"
       title={isIOS ? 'Instalar en iPhone / iPad' : 'Instalar en Android o compilar .APK'}
     >
       <Smartphone className="w-3.5 h-3.5 text-sky-300" />
@@ -79,7 +79,7 @@ export function InstallAppModal({ open, onClose }: InstallAppModalProps) {
             </div>
             <div>
               <h2 className="font-display text-base sm:text-lg font-bold text-slate-50">
-                Instalar Marea Mutante en Android / Móvil (.APK & App)
+                Instalar One Pice en Android / Móvil (.APK & App)
               </h2>
               <p className="text-[11px] text-sky-300">
                 Instalación directa en tu teléfono + Proyecto Android Capacitor listo para compilar .APK
@@ -127,7 +127,7 @@ export function InstallAppModal({ open, onClose }: InstallAppModalProps) {
                 className="w-full py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer shadow-lg"
               >
                 <Download className="w-4 h-4" />
-                <span>Instalar Marea Mutante en este dispositivo</span>
+                <span>Instalar One Pice en este dispositivo</span>
               </button>
             ) : isIOS ? (
               <div className="rounded-lg bg-[#071522] border border-[#1d3e5e] p-3 space-y-1.5">
@@ -158,7 +158,7 @@ export function InstallAppModal({ open, onClose }: InstallAppModalProps) {
                     <b className="text-emerald-300">Instalar aplicación</b> (o{' '}
                     <b>Añadir a pantalla principal</b>).
                   </li>
-                  <li>Acepta y aparecerá el ícono de <b>Marea Mutante</b> en tu menú de apps.</li>
+                  <li>Acepta y aparecerá el ícono de <b>One Pice</b> en tu menú de apps.</li>
                 </ol>
               </div>
             )}
@@ -194,7 +194,7 @@ export function InstallAppModal({ open, onClose }: InstallAppModalProps) {
                   <i>Run workflow</i>).
                 </li>
                 <li>
-                  Descarga el archivo <b className="text-amber-300">MareaMutante-debug.apk</b> en la
+                  Descarga el archivo <b className="text-amber-300">OnePice-debug.apk</b> en la
                   sección <i>Artifacts</i> e instálalo en tu Android.
                 </li>
               </ol>

@@ -1,5 +1,4 @@
 import {
-  AlertCircle,
   ArrowRight,
   Bot,
   ChevronDown,
@@ -12,7 +11,11 @@ import {
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { MOOD_META, computeVitalPerformanceModifiers } from '../game/needsAndPsychology';
-import { getNpcMoodState, type NpcConversationSession } from '../game/npcConversations';
+import {
+  buildLiveInventoryManifest,
+  getNpcMoodState,
+  type NpcConversationSession,
+} from '../game/npcConversations';
 import type { PersistentState } from '../game/types';
 
 interface NpcChatModalProps {
@@ -51,6 +54,7 @@ export function NpcChatModal({
   const playerMoodKey = state.vitals.mentalHealth <= 28 ? 'lokito' : state.vitals.mood;
   const playerMeta = MOOD_META[playerMoodKey] || MOOD_META.equilibrio;
   const perf = computeVitalPerformanceModifiers(state);
+  const { totals: invTotals } = buildLiveInventoryManifest(state);
   const pastHistory = state.npcChatHistory?.[session.npcId] || [];
 
   const handleSubmitCustom = (e: FormEvent) => {
@@ -131,9 +135,9 @@ export function NpcChatModal({
           </div>
         </div>
 
-        {/* Player Psychological Strip + Past History Toggle */}
+        {/* Player Psychological & Live Inventory Strip */}
         <div className="px-4 py-1.5 bg-[#061421] border-b border-[#16344f] flex flex-wrap items-center justify-between gap-2 text-[11px]">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-slate-400">Tu mente:</span>
             <span
               className={`font-mono-num font-bold ${
@@ -154,6 +158,9 @@ export function NpcChatModal({
             <span className="hidden sm:inline text-[10px] text-slate-400 font-mono-num">
               Vel {Math.round(perf.speedMult * 100)}% · CaC {Math.round(perf.meleeMult * 100)}%
             </span>
+            <span className="px-1.5 py-0.5 rounded bg-[#0c2235] border border-[#1f4466] text-[10px] font-mono-num text-cyan-200">
+              🍖 {invTotals.gui} Guisos · 💧 {invTotals.agu} Agua · ✨ {invTotals.totalFragments} Frags · 🪙 {invTotals.oro} Oro
+            </span>
           </div>
 
           {pastHistory.length > 0 && (
@@ -168,16 +175,6 @@ export function NpcChatModal({
             </button>
           )}
         </div>
-
-        {/* AI Error Banner if upstream returned an error */}
-        {session.aiError && (
-          <div className="px-4 py-1.5 bg-amber-950/70 border-b border-amber-500/40 flex items-center gap-2 text-[11px] text-amber-200">
-            <AlertCircle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span className="truncate">
-              IA en pausa ({session.aiError}) — puedes seguir con las respuestas del repertorio narrativo.
-            </span>
-          </div>
-        )}
 
         {/* Collapsible Prior Conversations History */}
         {showPastHistory && pastHistory.length > 0 && (
@@ -198,7 +195,7 @@ export function NpcChatModal({
         )}
 
         {/* Active Conversation Transcript */}
-        <div className="flex-1 overflow-y-auto deck-scroll p-4 space-y-2.5 bg-[#05121e]">
+        <div className="flex-1 min-h-0 overflow-y-auto deck-scroll p-4 space-y-2.5 bg-[#05121e]">
           {session.transcript.map((entry, idx) => {
             if (entry.speaker === 'sistema') {
               return (

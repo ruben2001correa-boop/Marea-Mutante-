@@ -1,14 +1,17 @@
 import { Check, Gamepad2, Globe, Maximize2, Minimize2, MonitorSmartphone, RotateCcw, Sliders, Volume2, VolumeX, X } from 'lucide-react';
 import { DEFAULT_GAME_SETTINGS } from '../game/constants';
 import { UPCOMING_LANGUAGES, t, type SupportedLanguage } from '../game/i18n';
-import type { GameSettings } from '../game/types';
+import { pickCreatorSupportPrompt } from '../game/supportPrompts';
+import type { GameSettings, PersistentState } from '../game/types';
 import { CustomSelect } from './CustomSelect';
+import { SaveRecoverySection } from './SaveRecoverySection';
 
 interface SettingsModalProps {
   open: boolean;
   sound: boolean;
   language: SupportedLanguage;
   settings: GameSettings;
+  state?: PersistentState;
   gamepadConnected?: boolean;
   isFullscreen?: boolean;
   fullscreenSupported?: boolean;
@@ -18,6 +21,8 @@ interface SettingsModalProps {
   onChangeLanguage: (lang: SupportedLanguage) => void;
   onChangeSettings: (next: Partial<GameSettings>) => void;
   onResetSettings: () => void;
+  onImportSave?: (saveObj: Record<string, unknown>, sourceLabel: string) => void;
+  onNotify?: (msg: string) => void;
 }
 
 export function SettingsModal({
@@ -25,6 +30,7 @@ export function SettingsModal({
   sound,
   language,
   settings,
+  state,
   gamepadConnected = false,
   isFullscreen = false,
   fullscreenSupported = false,
@@ -34,6 +40,8 @@ export function SettingsModal({
   onChangeLanguage,
   onChangeSettings,
   onResetSettings,
+  onImportSave,
+  onNotify,
 }: SettingsModalProps) {
   if (!open) return null;
 
@@ -290,6 +298,39 @@ export function SettingsModal({
               />
             </div>
 
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between text-xs">
+                <label className="font-semibold text-slate-200">
+                  Calidad Gráfica (PC sin GPU dedicada / Móvil)
+                </label>
+                <span className="font-mono-num text-emerald-300 font-bold uppercase">
+                  {settings.graphicsQuality || 'medio'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(['bajo', 'medio', 'alto'] as const).map((q) => {
+                  const active = (settings.graphicsQuality || 'medio') === q;
+                  return (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => onChangeSettings({ graphicsQuality: q })}
+                      className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-xs font-bold capitalize cursor-pointer ${
+                        active
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                          : 'bg-[#071522] border-[#1f4263] text-slate-300 hover:border-sky-400/50'
+                      }`}
+                    >
+                      {q === 'bajo' ? 'Bajo (Fluido)' : q === 'medio' ? 'Medio' : 'Alto'}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10.5px] text-slate-400">
+                En <b>Bajo</b> o <b>Medio</b> se desactivan gradientes pesados por frame y se reduce DPR para mantener FPS estables sin tarjeta gráfica dedicada.
+              </p>
+            </div>
+
             <button
               type="button"
               onClick={() => onChangeSettings({ twinStickMobile: !settings.twinStickMobile })}
@@ -362,7 +403,44 @@ export function SettingsModal({
                 </span>
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => onChangeSettings({ showPerfHud: !settings.showPerfHud })}
+              className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-[#071522] border border-[#22476a] hover:border-emerald-400/60 flex items-center justify-between gap-2 cursor-pointer"
+            >
+              <div className="text-left">
+                <div className="text-xs font-bold text-slate-100">Diagnóstico Ligero (FPS y ms)</div>
+                <div className="text-[11px] text-slate-400">
+                  Muestra un indicador compacto de FPS, tiempo por frame y entidades activas sin afectar el rendimiento
+                </div>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 ${
+                  settings.showPerfHud
+                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/50'
+                    : 'bg-slate-800 text-slate-400'
+                }`}
+              >
+                {settings.showPerfHud ? 'ON' : 'OFF'}
+              </span>
+            </button>
           </div>
+
+          <SaveRecoverySection
+            state={state}
+            onImportSave={onImportSave}
+            onNotify={onNotify}
+          />
+
+          {(() => {
+            const prompt = pickCreatorSupportPrompt(state?.dayCount || 1, 'settings');
+            return (
+              <div className="rounded-xl bg-[#091a2a] border border-amber-400/30 p-3 text-[11px] text-slate-300 leading-snug">
+                <span className="font-bold text-amber-300">{prompt.title}: </span>
+                {prompt.body}
+              </div>
+            );
+          })()}
         </div>
 
         <div className="px-4 py-3 bg-[#0a1e31] border-t border-[#1c3d5b] flex items-center justify-between gap-3">

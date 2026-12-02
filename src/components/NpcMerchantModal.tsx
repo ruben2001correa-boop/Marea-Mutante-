@@ -1,7 +1,8 @@
-import { Lock } from 'lucide-react';
-import { Anvil, Compass, FlaskConical, Hammer, MessageCircle, ShoppingBag, Sparkles, Wrench, X } from 'lucide-react';
+import { Anvil, Compass, Cpu, FlaskConical, Hammer, Lock, MessageCircle, ShoppingBag, Sparkles, Wrench, X } from 'lucide-react';
 import { canAfford, canFireNuclearWeapon } from '../game/constants';
-import { WEAPONS, getRarityColor, getRarityLabel, getWeaponUnlockStatus, isNpcForgedRarity } from '../game/weapons';
+import { getAdjustedTradeGoldCost, getMerchantTradeAdjustment } from '../game/pressEngine';
+import { getWeaponGateStatus } from '../game/progressionGates';
+import { WEAPONS, getEffectiveWeaponBaseDamage, getRarityColor, getRarityLabel, getWeaponUnlockStatus, isNpcForgedRarity } from '../game/weapons';
 import type { PersistentState, PlayerEntity, ResourceBag, WorldNpcEntity } from '../game/types';
 import { WeaponIcon } from './WeaponIcon';
 
@@ -15,6 +16,7 @@ export type WorldNpcTradeAction =
   | 'buy_tit'
   | 'buy_cri'
   | 'buy_tec'
+  | 'buy_mad_adan'
   | 'buy_repelente'
   | 'buy_hamaca'
   | 'buy_alc'
@@ -28,6 +30,11 @@ export type WorldNpcTradeAction =
   | 'map_armero'
   | 'map_leviathan'
   | 'map_bounty'
+  | 'hacker_antennas'
+  | 'hacker_pirate_camp'
+  | 'hacker_safe_island'
+  | 'hacker_bounty'
+  | 'hacker_leviathan'
   | 'transmute_epic_to_leg'
   | 'transmute_leg_to_div';
 
@@ -45,6 +52,7 @@ function formatCost(cost?: Partial<ResourceBag>): string {
   if (!cost) return '';
   const labels: Record<string, string> = {
     mad: 'Mad',
+    mad_adan: 'Árb. Adán',
     cht: 'Cht',
     agu: 'Agu',
     pez: 'Pez',
@@ -83,6 +91,8 @@ export function NpcMerchantModal({
   const r = state.resources;
   const isForgerNpc = npc.role === 'armero' || npc.role === 'forjador';
   const historyCount = state.npcChatHistory?.[npc.id]?.length || 0;
+  const tradeAdj = getMerchantTradeAdjustment(state);
+  const goldCost = (baseOro: number) => getAdjustedTradeGoldCost(baseOro, state);
 
   const forgeableWeapons = isForgerNpc
     ? WEAPONS.filter((w) => {
@@ -119,6 +129,8 @@ export function NpcMerchantModal({
                 <FlaskConical className="w-5 h-5 text-slate-950" />
               ) : npc.role === 'cartografo' ? (
                 <Compass className="w-5 h-5 text-slate-950" />
+              ) : npc.role === 'hacker' ? (
+                <Cpu className="w-5 h-5 text-slate-950" />
               ) : (
                 <ShoppingBag className="w-5 h-5 text-slate-950" />
               )}
@@ -164,14 +176,23 @@ export function NpcMerchantModal({
             “{npc.greeting}”
           </div>
 
-          {/* Fragment Wallet Strip */}
-          <div className="rounded-xl bg-[#06131f] border border-[#1e4060] p-3 flex flex-wrap items-center gap-3 text-xs font-mono-num">
-            <span className="text-amber-300 font-bold">Oro: {r.oro}</span>
-            <span className="text-purple-300 font-bold">Frag. Épico: {r.frag_epico}</span>
-            <span className="text-amber-200 font-bold">Frag. Legendario: {r.frag_legendario}</span>
-            <span className="text-cyan-300 font-bold">Frag. Divino: {r.frag_divino}</span>
-            <span className="text-sky-300">Cel: {r.cel_frag}</span>
-            <span className="text-lime-300">Nuc: {r.nuc_frag}</span>
+          {/* Fragment Wallet Strip + Press Reputation Price Modifier */}
+          <div className="rounded-xl bg-[#06131f] border border-[#1e4060] p-3 space-y-2">
+            <div className="flex flex-wrap items-center gap-3 text-xs font-mono-num">
+              <span className="text-amber-300 font-bold">Oro: {r.oro}</span>
+              <span className="text-purple-300 font-bold">Frag. Épico: {r.frag_epico}</span>
+              <span className="text-amber-200 font-bold">Frag. Legendario: {r.frag_legendario}</span>
+              <span className="text-cyan-300 font-bold">Frag. Divino: {r.frag_divino}</span>
+              <span className="text-sky-300">Cel: {r.cel_frag}</span>
+              <span className="text-lime-300">Nuc: {r.nuc_frag}</span>
+              <span className="text-amber-400 font-bold">Árb. Adán: {r.mad_adan || 0}</span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#15314b] text-[11px]">
+              <span className="text-slate-300">{tradeAdj.reason}</span>
+              <span className={`px-2 py-0.5 rounded border font-bold ${tradeAdj.badgeColorClass}`}>
+                {tradeAdj.label}
+              </span>
+            </div>
           </div>
 
           {/* Forging Section (ONLY for Armero / Forjador) */}
@@ -190,19 +211,19 @@ export function NpcMerchantModal({
                   <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
-                      disabled={r.frag_epico < 3 || r.oro < 6}
+                      disabled={r.frag_epico < 3 || r.oro < goldCost(6)}
                       onClick={() => onTradeAction('transmute_epic_to_leg')}
                       className="min-h-[40px] px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer"
                     >
-                      3 F.Épico + 6 Oro → 1 F.Legendario
+                      3 F.Épico + {goldCost(6)} Oro → 1 F.Legendario
                     </button>
                     <button
                       type="button"
-                      disabled={r.frag_legendario < 3 || r.oro < 12}
+                      disabled={r.frag_legendario < 3 || r.oro < goldCost(12)}
                       onClick={() => onTradeAction('transmute_leg_to_div')}
                       className="min-h-[40px] px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-slate-950 text-[11px] font-extrabold cursor-pointer"
                     >
-                      3 F.Legendario + 12 Oro → 1 F.Divino
+                      3 F.Legendario + {goldCost(12)} Oro → 1 F.Divino
                     </button>
                   </div>
                 )}
@@ -212,7 +233,7 @@ export function NpcMerchantModal({
                 {forgeableWeapons.map((w) => {
                   const owned = state.ownedWeapons.includes(w.id);
                   const tierStatus = getWeaponUnlockStatus(w.id, state.ownedWeapons);
-                  const magicLocked = Boolean(w.isMagic && !state.magicUnlocked);
+                  const gate = getWeaponGateStatus(state, w.id, npc.role, [npc], player.x, player.y);
                   const nucCheck = w.isNuclear ? canFireNuclearWeapon(state, player, w) : { allowed: true };
                   const affordable = Boolean(w.craftCost && canAfford(r, w.craftCost));
                   const rarityCol = getRarityColor(w.rarity);
@@ -222,7 +243,7 @@ export function NpcMerchantModal({
                       className={`rounded-xl p-3 border space-y-2 ${
                         owned
                           ? 'bg-[#0b272a] border-emerald-500/45'
-                          : !tierStatus.unlocked
+                          : !gate.allowed
                             ? 'bg-[#071522] border-[#183148] opacity-85'
                             : 'bg-[#0b1f31] border-[#1f4263]'
                       }`}
@@ -242,7 +263,7 @@ export function NpcMerchantModal({
                               </span>
                             </div>
                             <div className="text-[10px] font-mono-num text-slate-300">
-                              {getRarityLabel(w.rarity)} · Daño {w.damage} · Alc {w.range}
+                              {getRarityLabel(w.rarity)} · Poder {getEffectiveWeaponBaseDamage(w)} · Alc {w.range}
                             </div>
                           </div>
                         </div>
@@ -250,7 +271,7 @@ export function NpcMerchantModal({
                           <span className="px-2 py-1 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold shrink-0">
                             Forjada
                           </span>
-                        ) : !tierStatus.unlocked ? (
+                        ) : !gate.allowed ? (
                           <span className="px-2 py-1 rounded bg-rose-950/70 border border-rose-500/40 text-rose-300 text-[10px] font-bold inline-flex items-center gap-1 shrink-0">
                             <Lock className="w-3 h-3" />
                             <span>Bloqueada</span>
@@ -258,7 +279,7 @@ export function NpcMerchantModal({
                         ) : (
                           <button
                             type="button"
-                            disabled={!affordable || magicLocked}
+                            disabled={!affordable}
                             onClick={() => onForgeWeapon(w.id)}
                             className="min-h-[40px] px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 text-xs font-extrabold cursor-pointer shrink-0"
                           >
@@ -267,14 +288,9 @@ export function NpcMerchantModal({
                         )}
                       </div>
                       <p className="text-[11px] text-slate-300 leading-snug">{w.description}</p>
-                      {!owned && !tierStatus.unlocked && tierStatus.prereqName && (
+                      {!owned && !gate.allowed && gate.reason && (
                         <div className="text-[10px] text-rose-300 font-bold">
-                          🔒 Requiere forjar primero (Tier {tierStatus.tier - 1}): {tierStatus.prereqName}
-                        </div>
-                      )}
-                      {magicLocked && (
-                        <div className="text-[10px] text-purple-300 font-semibold">
-                          Requiere despertar la Magia en el Capítulo II de la historia.
+                          🔒 {gate.reason}
                         </div>
                       )}
                       {!nucCheck.allowed && w.isNuclear && (
@@ -304,25 +320,25 @@ export function NpcMerchantModal({
                 <>
                   <NpcActionRow
                     label="Reparar Casco (+160 HP)"
-                    costText="4 Oro · 4 Mad"
-                    disabled={r.oro < 4 || r.mad < 4 || (state.raft.hp >= state.raft.maxHp && !state.raft.damagedMode)}
+                    costText={`${goldCost(4)} Oro · 4 Mad`}
+                    disabled={r.oro < goldCost(4) || r.mad < 4 || (state.raft.hp >= state.raft.maxHp && !state.raft.damagedMode)}
                     icon={<Wrench className="w-4 h-4 text-emerald-300" />}
                     onClick={() => onTradeAction('repair_hull_npc')}
                   />
                   <NpcActionRow
                     label="Comprar 4 Hierro"
-                    costText="5 Oro"
-                    disabled={r.oro < 5}
+                    costText={`${goldCost(4)} Oro`}
+                    disabled={r.oro < goldCost(4)}
                     onClick={() => onTradeAction('buy_hie')}
                   />
                   <NpcActionRow
                     label="Comprar 2 Titanio"
-                    costText="8 Oro"
-                    disabled={r.oro < 8}
+                    costText={`${goldCost(15)} Oro`}
+                    disabled={r.oro < goldCost(15)}
                     onClick={() => onTradeAction('buy_tit')}
                   />
                   <NpcActionRow
-                    label="Vender 6 Chatarra → +4 Oro"
+                    label="Vender 6 Chatarra → +3 Oro"
                     costText="6 Cht"
                     disabled={r.cht < 6}
                     onClick={() => onTradeAction('sell_cht')}
@@ -334,26 +350,32 @@ export function NpcMerchantModal({
                 <>
                   <NpcActionRow
                     label="Comprar 2 Titanio Puro"
-                    costText="8 Oro"
-                    disabled={r.oro < 8}
+                    costText={`${goldCost(15)} Oro`}
+                    disabled={r.oro < goldCost(15)}
                     onClick={() => onTradeAction('buy_tit')}
                   />
                   <NpcActionRow
                     label="Comprar 1 Cristal Abisal"
-                    costText="9 Oro"
-                    disabled={r.oro < 9}
+                    costText={`${goldCost(20)} Oro`}
+                    disabled={r.oro < goldCost(20)}
                     onClick={() => onTradeAction('buy_cri')}
                   />
                   <NpcActionRow
                     label="Comprar 1 Tecnología Antigua"
-                    costText="7 Oro"
-                    disabled={r.oro < 7}
+                    costText={`${goldCost(16)} Oro`}
+                    disabled={r.oro < goldCost(16)}
                     onClick={() => onTradeAction('buy_tec')}
                   />
                   <NpcActionRow
+                    label="Comprar 1 Árbol de Adán"
+                    costText={`${goldCost(95)} Oro`}
+                    disabled={r.oro < goldCost(95)}
+                    onClick={() => onTradeAction('buy_mad_adan')}
+                  />
+                  <NpcActionRow
                     label="Reparar Navío (+160 HP)"
-                    costText="4 Oro · 4 Mad"
-                    disabled={r.oro < 4 || r.mad < 4 || (state.raft.hp >= state.raft.maxHp && !state.raft.damagedMode)}
+                    costText={`${goldCost(4)} Oro`}
+                    disabled={r.oro < goldCost(4) || (state.raft.hp >= state.raft.maxHp && !state.raft.damagedMode)}
                     onClick={() => onTradeAction('repair_hull_npc')}
                   />
                 </>
@@ -362,31 +384,37 @@ export function NpcMerchantModal({
               {npc.role === 'mercader' && (
                 <>
                   <NpcActionRow
-                    label="Comprar 5 Madera"
-                    costText="3 Oro"
-                    disabled={r.oro < 3}
+                    label="Comprar 6 Madera"
+                    costText={`${goldCost(2)} Oro`}
+                    disabled={r.oro < goldCost(2)}
                     onClick={() => onTradeAction('buy_mad')}
                   />
                   <NpcActionRow
+                    label="Comprar 1 Árbol de Adán"
+                    costText={`${goldCost(95)} Oro`}
+                    disabled={r.oro < goldCost(95)}
+                    onClick={() => onTradeAction('buy_mad_adan')}
+                  />
+                  <NpcActionRow
                     label="Comprar 5 Agua Potable"
-                    costText="2 Oro"
-                    disabled={r.oro < 2}
+                    costText={`${goldCost(2)} Oro`}
+                    disabled={r.oro < goldCost(2)}
                     onClick={() => onTradeAction('buy_agu')}
                   />
                   <NpcActionRow
                     label="Comprar 2 Guisos Calientes"
-                    costText="4 Oro"
-                    disabled={r.oro < 4}
+                    costText={`${goldCost(3)} Oro`}
+                    disabled={r.oro < goldCost(3)}
                     onClick={() => onTradeAction('buy_gui')}
                   />
                   <NpcActionRow
                     label="Comprar Saco de Descanso"
-                    costText="5 Oro"
-                    disabled={r.oro < 5}
+                    costText={`${goldCost(4)} Oro`}
+                    disabled={r.oro < goldCost(4)}
                     onClick={() => onTradeAction('buy_hamaca')}
                   />
                   <NpcActionRow
-                    label="Vender 6 Madera → +4 Oro"
+                    label="Vender 6 Madera → +3 Oro"
                     costText="6 Mad"
                     disabled={r.mad < 6}
                     onClick={() => onTradeAction('sell_mad')}
@@ -403,27 +431,27 @@ export function NpcMerchantModal({
               {npc.role === 'alquimista' && (
                 <>
                   <NpcActionRow
-                    label="Curar Radiación, Resaca y Mente (+45 HP)"
-                    costText="5 Oro · 2 Agu"
-                    disabled={r.oro < 5 || r.agu < 2}
+                    label="Curar Radiación, Resaca y Mente (+HP)"
+                    costText={`${goldCost(5)} Oro`}
+                    disabled={r.oro < goldCost(5)}
                     onClick={() => onTradeAction('cure_ailments_npc')}
                   />
                   <NpcActionRow
                     label="Comprar Incienso de Sigilo"
-                    costText="4 Oro"
-                    disabled={r.oro < 4}
+                    costText={`${goldCost(4)} Oro`}
+                    disabled={r.oro < goldCost(4)}
                     onClick={() => onTradeAction('buy_repelente')}
                   />
                   <NpcActionRow
                     label="Comprar 1 Cristal Abisal"
-                    costText="8 Oro"
-                    disabled={r.oro < 8}
+                    costText={`${goldCost(20)} Oro`}
+                    disabled={r.oro < goldCost(20)}
                     onClick={() => onTradeAction('buy_cri')}
                   />
                   <NpcActionRow
                     label="Comprar 2 Alcohol Medicinal"
-                    costText="4 Oro"
-                    disabled={r.oro < 4}
+                    costText={`${goldCost(3)} Oro`}
+                    disabled={r.oro < goldCost(3)}
                     onClick={() => onTradeAction('buy_alc')}
                   />
                 </>
@@ -433,26 +461,26 @@ export function NpcMerchantModal({
                 <>
                   <NpcActionRow
                     label="Carta: Forjador Más Cercano"
-                    costText="4 Oro"
-                    disabled={r.oro < 4}
+                    costText={`${goldCost(5)} Oro`}
+                    disabled={r.oro < goldCost(5)}
                     onClick={() => onTradeAction('map_forjador')}
                   />
                   <NpcActionRow
                     label="Carta: Armero Más Cercano"
-                    costText="3 Oro"
-                    disabled={r.oro < 3}
+                    costText={`${goldCost(4)} Oro`}
+                    disabled={r.oro < goldCost(4)}
                     onClick={() => onTradeAction('map_armero')}
                   />
                   <NpcActionRow
-                    label="Carta: Guarida de Leviatán"
-                    costText="5 Oro"
-                    disabled={r.oro < 5}
+                    label="Carta: Guarida de Rey del Mar"
+                    costText={`${goldCost(6)} Oro`}
+                    disabled={r.oro < goldCost(6)}
                     onClick={() => onTradeAction('map_leviathan')}
                   />
                   <NpcActionRow
                     label="Carta: Capitán Pirata Buscado"
-                    costText="4 Oro"
-                    disabled={r.oro < 4}
+                    costText={`${goldCost(4)} Oro`}
+                    disabled={r.oro < goldCost(4)}
                     onClick={() => onTradeAction('map_bounty')}
                   />
                 </>
@@ -462,26 +490,26 @@ export function NpcMerchantModal({
                 <>
                   <NpcActionRow
                     label="Comprar 5 Chatarra"
-                    costText="3 Oro"
-                    disabled={r.oro < 3}
+                    costText={`${goldCost(2)} Oro`}
+                    disabled={r.oro < goldCost(2)}
                     onClick={() => onTradeAction('buy_cht')}
                   />
                   <NpcActionRow
                     label="Comprar 4 Hierro"
-                    costText="4 Oro"
-                    disabled={r.oro < 4}
+                    costText={`${goldCost(4)} Oro`}
+                    disabled={r.oro < goldCost(4)}
                     onClick={() => onTradeAction('buy_hie')}
                   />
                   <NpcActionRow
                     label="Comprar 2 Titanio"
-                    costText="7 Oro"
-                    disabled={r.oro < 7}
+                    costText={`${goldCost(15)} Oro`}
+                    disabled={r.oro < goldCost(15)}
                     onClick={() => onTradeAction('buy_tit')}
                   />
                   <NpcActionRow
-                    label="Comprar 2 Piezas Tech"
-                    costText="10 Oro"
-                    disabled={r.oro < 10}
+                    label="Comprar 1 Pieza Tech"
+                    costText={`${goldCost(16)} Oro`}
+                    disabled={r.oro < goldCost(16)}
                     onClick={() => onTradeAction('buy_tec')}
                   />
                   <NpcActionRow
@@ -491,10 +519,52 @@ export function NpcMerchantModal({
                     onClick={() => onTradeAction('sell_car')}
                   />
                   <NpcActionRow
-                    label="Vender 6 Chatarra → +4 Oro"
+                    label="Vender 6 Chatarra → +3 Oro"
                     costText="6 Cht"
                     disabled={r.cht < 6}
                     onClick={() => onTradeAction('sell_cht')}
+                  />
+                </>
+              )}
+
+              {npc.role === 'hacker' && (
+                <>
+                  <NpcActionRow
+                    label="Triangular Antena Enemiga Más Cercana"
+                    costText={`${goldCost(3)} Oro`}
+                    disabled={r.oro < goldCost(3)}
+                    icon={<Cpu className="w-4 h-4 text-cyan-300" />}
+                    onClick={() => onTradeAction('hacker_antennas')}
+                  />
+                  <NpcActionRow
+                    label="Localizar Campamento Pirata Cercano"
+                    costText={`${goldCost(4)} Oro`}
+                    disabled={r.oro < goldCost(4)}
+                    onClick={() => onTradeAction('hacker_pirate_camp')}
+                  />
+                  <NpcActionRow
+                    label="Interceptar Capitán Pirata Buscado"
+                    costText={`${goldCost(4)} Oro`}
+                    disabled={r.oro < goldCost(4)}
+                    onClick={() => onTradeAction('hacker_bounty')}
+                  />
+                  <NpcActionRow
+                    label="Radar: Guarida de Rey del Mar / Jefe"
+                    costText={`${goldCost(5)} Oro`}
+                    disabled={r.oro < goldCost(5)}
+                    onClick={() => onTradeAction('hacker_leviathan')}
+                  />
+                  <NpcActionRow
+                    label="Señal Limpia: Isla Segura Más Cercana"
+                    costText={`${goldCost(2)} Oro`}
+                    disabled={r.oro < goldCost(2)}
+                    onClick={() => onTradeAction('hacker_safe_island')}
+                  />
+                  <NpcActionRow
+                    label="Comprar 1 Pieza Tech"
+                    costText={`${goldCost(16)} Oro`}
+                    disabled={r.oro < goldCost(16)}
+                    onClick={() => onTradeAction('buy_tec')}
                   />
                 </>
               )}

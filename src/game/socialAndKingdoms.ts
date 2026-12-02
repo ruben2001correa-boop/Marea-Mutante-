@@ -25,7 +25,7 @@ export function getShipClassName(raftLevel: number, warshipNuclearShield = false
 }
 
 export interface SeaRankInfo {
-  label: 'Rey de los Piratas' | 'Emperador del Mar' | 'Guerrero del Mar' | 'Súper Nova';
+  label: 'Rey Pirata' | 'Emperador del Mar' | 'Guerrero del Mar' | 'Supernova' | 'Pirata Novato';
   shortLabel: string;
   color: string;
   bgClass: string;
@@ -37,7 +37,7 @@ export interface SeaRankInfo {
 export function getSeaRankInfo(rank: number | null | undefined): SeaRankInfo {
   if (rank === 1) {
     return {
-      label: 'Rey de los Piratas',
+      label: 'Rey Pirata',
       shortLabel: 'Rey Pirata',
       color: '#fde047',
       bgClass: 'bg-amber-400/20',
@@ -60,22 +60,33 @@ export function getSeaRankInfo(rank: number | null | undefined): SeaRankInfo {
   if (typeof rank === 'number' && rank >= 6 && rank <= 12) {
     return {
       label: 'Guerrero del Mar',
-      shortLabel: 'Guerrero Mar',
+      shortLabel: 'Guerrero del Mar',
+      color: '#818cf8',
+      bgClass: 'bg-indigo-500/20',
+      borderClass: 'border-indigo-400/70',
+      textClass: 'text-indigo-200',
+      icon: '⚔️',
+    };
+  }
+  if (typeof rank === 'number' && rank >= 13 && rank <= 22) {
+    return {
+      label: 'Supernova',
+      shortLabel: 'Supernova',
       color: '#c084fc',
       bgClass: 'bg-purple-500/20',
       borderClass: 'border-purple-400/65',
       textClass: 'text-purple-200',
-      icon: '⚔️',
+      icon: '🌟',
     };
   }
   return {
-    label: 'Súper Nova',
-    shortLabel: 'Súper Nova',
+    label: 'Pirata Novato',
+    shortLabel: 'Novato',
     color: '#38bdf8',
     bgClass: 'bg-sky-500/20',
     borderClass: 'border-sky-400/60',
     textClass: 'text-sky-200',
-    icon: '🌟',
+    icon: '🏴‍☠️',
   };
 }
 
@@ -151,43 +162,110 @@ export const INITIAL_PIRATE_BOUNTIES: PirateBounty[] = [
     rewardOro: 44,
     rewardFame: 560,
     bountyValue: 360000000,
-    description: 'Navega en aguas profundas junto a hackers corsarios y leviatanes.',
+    description: 'Navega en aguas profundas junto a hackers corsarios y Reyes del Mar.',
     claimed: false,
     active: false,
   },
 ];
 
 export const WORLD_GOV_DECREES: string[] = [
-  'Decreto I: Patrullas de La Marina autorizadas a interceptar balsas sospechosas',
-  'Decreto II: Bloqueo Mundial — Recompensas activan capitanes navales élite',
-  'Decreto III: Ley del Siglo Vacío — Agentes del Gobierno custodian monolitos antiguos',
-  'Decreto IV: Estado de Calamidad — Fuerza conjunta Marina y Gobierno en alta mar',
+  'Decreto I: Aguas Libres — La Marina aún no emite orden de captura sobre ti',
+  'Decreto II: Patrullas de La Marina autorizadas a interceptar piratas emergentes',
+  'Decreto III: Alerta de Vicealmirante y Almirante sobre capitanes de alta recompensa',
+  'Decreto IV: Estado de Almirantazgo Máximo — El Gobierno Mundial despliega Agentes Élite',
 ];
 
 export function getMarineWantedLevel(state: PersistentState): {
-  stars: 1 | 2 | 3 | 4 | 5;
+  stars: 0 | 1 | 2 | 3 | 4 | 5;
   label: string;
+  rankLabel: string;
   color: string;
   threat: number;
+  pursuitActive: boolean;
   agentsActive: boolean;
+  highestMarineKind:
+    | 'marine_patrol'
+    | 'marine_captain'
+    | 'marine_vice_admiral'
+    | 'marine_admiral'
+    | 'marine_fleet_admiral';
 } {
   const baseThreat = typeof state.marineThreat === 'number' ? state.marineThreat : 10;
   const bountyScore = Math.floor((state.bounty || 0) / 18000000);
   const pillageScore = (state.stats?.villagesPillaged || 0) * 14;
   const threat = Math.max(0, Math.min(100, Math.round(baseThreat + bountyScore * 6 + pillageScore * 0.4)));
-  if (threat >= 82 || state.bounty >= 140000000) {
-    return { stars: 5, label: 'Objetivo Gobierno Mundial', color: '#f43f5e', threat, agentsActive: true };
+  const bounty = state.bounty || 0;
+
+  if (bounty >= 220000000 || threat >= 92) {
+    return {
+      stars: 5,
+      label: 'Límite Almirantazgo · Gobierno Mundial',
+      rankLabel: 'Gobierno Mundial',
+      color: '#f43f5e',
+      threat,
+      pursuitActive: true,
+      agentsActive: true,
+      highestMarineKind: 'marine_fleet_admiral',
+    };
   }
-  if (threat >= 60 || state.bounty >= 65000000) {
-    return { stars: 4, label: 'Alerta Máxima Marina', color: '#fb923c', threat, agentsActive: true };
+  if (bounty >= 155000000 || threat >= 80) {
+    return {
+      stars: 4,
+      label: 'Almirante de Flota en Persecución',
+      rankLabel: 'Almirante de Flota',
+      color: '#fb7185',
+      threat,
+      pursuitActive: true,
+      agentsActive: false,
+      highestMarineKind: 'marine_fleet_admiral',
+    };
   }
-  if (threat >= 38 || state.bounty >= 25000000) {
-    return { stars: 3, label: 'Persecución Naval', color: '#facc15', threat, agentsActive: false };
+  if (bounty >= 85000000 || threat >= 64) {
+    return {
+      stars: 3,
+      label: 'Persecución de Almirante',
+      rankLabel: 'Almirante',
+      color: '#fb923c',
+      threat,
+      pursuitActive: true,
+      agentsActive: false,
+      highestMarineKind: 'marine_admiral',
+    };
   }
-  if (threat >= 18) {
-    return { stars: 2, label: 'Bajo Vigilancia', color: '#38bdf8', threat, agentsActive: false };
+  if (bounty >= 38000000 || threat >= 42) {
+    return {
+      stars: 2,
+      label: 'Cacería de Vicealmirante',
+      rankLabel: 'Vicealmirante',
+      color: '#facc15',
+      threat,
+      pursuitActive: true,
+      agentsActive: false,
+      highestMarineKind: 'marine_vice_admiral',
+    };
   }
-  return { stars: 1, label: 'Sin Captura Prioritaria', color: '#94a3b8', threat, agentsActive: false };
+  if (bounty >= 12000000 || threat >= 22) {
+    return {
+      stars: 1,
+      label: 'Patrulla de Capitán Naval',
+      rankLabel: 'Capitán',
+      color: '#38bdf8',
+      threat,
+      pursuitActive: true,
+      agentsActive: false,
+      highestMarineKind: 'marine_captain',
+    };
+  }
+  return {
+    stars: 0,
+    label: 'Sin Persecución Naval',
+    rankLabel: 'Fuera de Radar',
+    color: '#94a3b8',
+    threat,
+    pursuitActive: false,
+    agentsActive: false,
+    highestMarineKind: 'marine_patrol',
+  };
 }
 
 export function generateDailyNewsArticles(
@@ -197,7 +275,7 @@ export function generateDailyNewsArticles(
   activeCultures: string[] = []
 ): NewsArticle[] {
   const playerTag = state.clan.founded ? `[${state.clan.tag}] ` : '';
-  const playerName = state.playerProfile.name || 'Capitán';
+  const playerName = state.playerProfile.name || 'Lufro D. Marea';
   const warKingdom = state.kingdoms.find((k) => k.atWar);
   const conqueredKingdom = state.kingdoms.find((k) => k.conquered);
   const activeBounty = state.pirateBounties.find((b) => !b.claimed);
@@ -223,7 +301,9 @@ export function generateDailyNewsArticles(
         ? `📰 ¡ÚLTIMA HORA! ${latestCombatLog.text}`
         : state.raft.level >= 7
           ? `☢️ ¡BUQUE NUCLEAR AVISTADO! El Gobierno Mundial vigila los movimientos de ${playerName}`
-          : `📰 ¡BOLETÍN DEL DÍA ${day}! ${playerTag}${playerName} sacude el archipiélago (${state.bounty.toLocaleString()} B)`;
+          : state.bounty > 0
+            ? `📰 ¡BOLETÍN DEL DÍA ${day}! ${playerTag}${playerName} surca One Pice (${state.bounty.toLocaleString()} B)`
+            : `📰 ¡BOLETÍN DEL DÍA ${day}! ${playerTag}${playerName} navega libremente por One Pice`;
 
   const recentSummaryText =
     recentLogs.length > 0
@@ -235,15 +315,19 @@ export function generateDailyNewsArticles(
 
   const portadaBody = conqueredKingdom
     ? `Con la caída de ${conqueredKingdom.id.toUpperCase()}, el navío "${getShipClassName(state.raft.level, state.warshipNuclearShield)}" obliga al Gobierno Mundial a reescribir sus cartas náuticas. ${recentSummaryText}`
-    : `${recentSummaryText} Nivel de búsqueda ante La Marina: ${wanted.label} (${wanted.stars}★).`;
+    : `${recentSummaryText} Estado ante La Marina: ${wanted.label} (${wanted.stars}★).`;
 
   const govHeadline = wanted.agentsActive
     ? `🏛️ ¡GOBIERNO MUNDIAL ACTIVA AGENTES ÉLITE CONTRA ${playerName.toUpperCase()}!`
-    : `⚓ ¡LA MARINA REFUERZA PUESTOS DE CONTROL! ${decree.split(':')[0]}`;
+    : wanted.pursuitActive
+      ? `⚓ ¡LA MARINA DESPLIEGA ${wanted.rankLabel.toUpperCase()}! ${decree.split(':')[0]}`
+      : `🌊 ¡MARES EN MOVIMIENTO! Piratas y Reyes del Mar dominan el cuadrante`;
 
   const govBody = wanted.agentsActive
-    ? `${decree}. El Almirantazgo y agentes encubiertos del Gobierno Mundial rastrean tu ${getShipClassName(state.raft.level, state.warshipNuclearShield)} por todo el cuadrante.`
-    : `${decree}. Patrullas de La Marina vigilan costas y rutas comerciales mientras persiguen piratas con cartel activo.`;
+    ? `${decree}. Tras superar el techo del Almirantazgo, agentes del Gobierno Mundial rastrean tu ${getShipClassName(state.raft.level, state.warshipNuclearShield)} por todo el océano.`
+    : wanted.pursuitActive
+      ? `${decree}. Escuadrones liderados por rango ${wanted.rankLabel} vigilan las rutas buscando interceptar tu navío.`
+      : `Al comienzo de tu travesía ni La Marina ni el Gobierno Mundial te persiguen; solo piratas y Reyes del Mar acechan las rutas abiertas.`;
 
   const weatherNews: Record<WeatherType, string> = {
     despejado:
@@ -258,6 +342,14 @@ export function generateDailyNewsArticles(
       '🌫️ ¡NIEBLA ESPESA! Contrabandistas y agentes del Gobierno maniobran fuera del radar.',
     oleaje:
       '🌊 ¡MAREJADA ALTA! Olas gigantes ponen a prueba cascos y fortificaciones costeras.',
+  };
+
+  const revOps = state.revolutionaryOps || {
+    liberatedIslands: 0,
+    activeFrontName: 'Costa de la Alborada',
+    momentum: 22,
+    lastSimDay: day,
+    commanderTitle: 'Dragón D. Marea · Comandante Supremo del Alba Libre',
   };
 
   const articles: NewsArticle[] = [
@@ -278,12 +370,18 @@ export function generateDailyNewsArticles(
     {
       id: `news_${day}_3`,
       category: 'CRÓNICA',
-      headline: latestExploreLog
-        ? `🧭 ¡CRÓNICA DE EXPEDICIÓN! ${latestExploreLog.text}`
-        : `🌍 Culturas de ${cultureFocus} fortalecen sus asentamientos`,
-      body: latestForgeLog
-        ? `En los talleres del archipiélago destacó un hito reciente: ${latestForgeLog.text}. Mientras tanto, ${discoveredMyst}/8 misterios antiguos han sido descifrados.`
-        : `Exploradores registran ${state.stats.islandsVisited} islas visitadas y ${discoveredMyst}/8 misterios antiguos desvelados en el océano mutante.`,
+      headline:
+        revOps.liberatedIslands > 0
+          ? `✊ ¡ALBA LIBRE AVANZA! ${revOps.liberatedIslands} isla(s) liberada(s) bajo Dragón D. Marea`
+          : latestExploreLog
+            ? `🧭 ¡CRÓNICA DE EXPEDICIÓN! ${latestExploreLog.text}`
+            : `🌍 Culturas de ${cultureFocus} fortalecen sus asentamientos`,
+      body:
+        revOps.liberatedIslands > 0
+          ? `Reporteros de campo confirman que el Ejército del Alba Libre opera en ${revOps.activeFrontName} enfrentando guarniciones de La Marina sin hostigar a navegantes libres.`
+          : latestForgeLog
+            ? `En los talleres del archipiélago destacó un hito reciente: ${latestForgeLog.text}. Mientras tanto, ${discoveredMyst}/8 misterios antiguos han sido descifrados.`
+            : `Exploradores registran ${state.stats.islandsVisited} islas visitadas y ${discoveredMyst}/8 misterios antiguos desvelados en One Pice.`,
       day,
     },
     {
@@ -292,9 +390,17 @@ export function generateDailyNewsArticles(
       headline: activeBounty
         ? `💰 ¡CARTEL DEL DÍA! ${activeBounty.name} — ${activeBounty.bountyValue.toLocaleString()} B`
         : '👑 ¡TODOS LOS CARTELES HISTÓRICOS CAÍDOS! Recompensas sobre Súper Novas',
-      body: activeBounty
-        ? `${activeBounty.description} La Marina y el Tribunal Marítimo ofrecen +${activeBounty.rewardOro} Oro y +${activeBounty.rewardFame} Fama por su captura.`
-        : `Con los corsarios clásicos derrotados, el Gobierno Mundial apunta directamente a la recompensa actual de ${playerName}: ${state.bounty.toLocaleString()} B.`,
+      body: `${
+        activeBounty
+          ? `${activeBounty.description} La Marina ofrece +${activeBounty.rewardOro} Oro y +${activeBounty.rewardFame} Fama.`
+          : state.bounty > 0
+            ? `El Gobierno Mundial apunta directamente a ${playerName}: ${state.bounty.toLocaleString()} B.`
+            : `${playerName} aún navega sin cartel criminal activo ante el Gobierno Mundial.`
+      }${
+        state.pressMeta?.postSaltoUnlocked || (state.bounty || 0) >= 220_000_000
+          ? ` Además, el Consorcio Cruzado eleva su contracartel a Nv.${state.crossGuildBountyLevel || 1}.`
+          : ' Las gaviotas mensajeras de El Correo del Horizonte actualizan los carteles cada amanecer.'
+      }`,
       day,
     },
     {
@@ -303,11 +409,11 @@ export function generateDailyNewsArticles(
       headline:
         swallowedCount > 0
           ? `🐋 ¡ALERTA ABISMAL! ${swallowedCount} islas devoradas · Barcos de rescate activos`
-          : '🗿 Jefes Abisales custodian sus territorios y Fragmentos de Fruta del Demonio',
+          : '📸 Fotógrafos y Cazarrecompensas reportan actividad en Niebla Maldita',
       body:
         swallowedCount > 0
-          ? `Operativos de rescate evacuan supervivientes hacia islas seguras mientras los Leviatanes Viejos patrullan las fosas profundas.`
-          : `Navegantes reportan fragmentos misteriosos de Frutas del Demonio caídos en combate y jefes abisales que defienden feroces sus guaridas.`,
+          ? `Operativos de rescate evacuan supervivientes hacia islas seguras mientras los Reyes del Mar Viejos patrullan las fosas profundas.`
+          : `Reporteros navales cubren choques entre La Marina, el Consorcio Cruzado y monstruos en sectores de Niebla Maldita y Glaciares.`,
       day,
     },
     {
@@ -322,6 +428,58 @@ export function generateDailyNewsArticles(
   return articles;
 }
 
+const REV_FRONTS = [
+  'Costa de la Alborada',
+  'Estrecho del Viento Verde',
+  'Isla Baluarte Gris',
+  'Archipiélago Libre del Sur',
+  'Puerto Rebelde Lulusia',
+];
+
+/**
+ * Off-camera world simulation: Ejército del Alba Libre (Dragón D. Marea), Consorcio Cruzado,
+ * Marina clashes and Field Reporters generating world news even when the player is far away.
+ */
+export function simulateBackgroundWorldFactions(
+  state: PersistentState,
+  _weather: WeatherType
+): { eventMessage?: string } {
+  if (!state.revolutionaryOps) {
+    state.revolutionaryOps = {
+      liberatedIslands: 0,
+      activeFrontName: REV_FRONTS[0],
+      momentum: 22,
+      lastSimDay: state.dayCount,
+      commanderTitle: 'Dragón D. Marea · Comandante Supremo del Alba Libre',
+    };
+  }
+  const rev = state.revolutionaryOps;
+  if (state.dayCount <= rev.lastSimDay) return {};
+
+  rev.lastSimDay = state.dayCount;
+  rev.momentum = Math.min(100, rev.momentum + 14 + Math.floor(Math.random() * 14));
+  state.crossGuildBountyLevel = Math.min(
+    10,
+    Math.max(state.crossGuildBountyLevel || 1, 1 + Math.floor((state.bounty || 0) / 45000000))
+  );
+
+  if (rev.momentum >= 58) {
+    rev.momentum = 20;
+    rev.liberatedIslands += 1;
+    rev.activeFrontName = REV_FRONTS[rev.liberatedIslands % REV_FRONTS.length];
+    return {
+      eventMessage: `✊ El Ejército del Alba Libre (Dragón D. Marea) liberó una guarnición en ${rev.activeFrontName}!`,
+    };
+  }
+
+  if (state.dayCount % 3 === 0) {
+    return {
+      eventMessage: `📸 Reportero de Campo: el Consorcio Cruzado subió contracarteles a Nv.${state.crossGuildBountyLevel} contra La Marina.`,
+    };
+  }
+  return {};
+}
+
 const VALID_NEWS_CATEGORIES = new Set<NewsArticle['category']>([
   'PORTADA',
   'MUNDO',
@@ -331,7 +489,57 @@ const VALID_NEWS_CATEGORIES = new Set<NewsArticle['category']>([
   'CRÓNICA',
   'PELIGRO',
   'GUERRA',
+  'ALBA LIBRE',
+  'FILTRACIÓN',
+  'DISTURBIO',
 ]);
+
+function parseNewspaperPayloadText(
+  rawText: string
+): { aiSummary?: string; articles?: Array<{ category?: string; headline?: string; body?: string }> } | null {
+  const trimmed = rawText.trim();
+  if (!trimmed || trimmed.startsWith('<')) return null;
+  const cleaned = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const objStart = cleaned.indexOf('{');
+    const objEnd = cleaned.lastIndexOf('}');
+    if (objStart !== -1 && objEnd > objStart) {
+      try {
+        return JSON.parse(cleaned.slice(objStart, objEnd + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+function mapRawArticles(
+  rawList: Array<{ category?: string; headline?: string; body?: string }> | undefined,
+  day: number
+): NewsArticle[] {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .filter((a) => Boolean(a?.headline && a?.body))
+    .slice(0, 8)
+    .map((a, idx) => {
+      const upper = String(a.category || 'MUNDO').toUpperCase() as NewsArticle['category'];
+      const category = VALID_NEWS_CATEGORIES.has(upper) ? upper : 'MUNDO';
+      return {
+        id: `ai_news_${day}_${Date.now()}_${idx}`,
+        category,
+        headline: String(a.headline).trim(),
+        body: String(a.body).trim(),
+        day,
+        viaAi: true,
+      };
+    });
+}
 
 export async function requestAiNewspaperArticles(
   state: PersistentState,
@@ -352,71 +560,74 @@ export async function requestAiNewspaperArticles(
   const activeBounty = state.pirateBounties.find((b) => !b.claimed);
   const wanted = getMarineWantedLevel(state);
   const completedMissionsCount = (state.storyMissions || []).filter((m) => m.status === 'completed').length;
+  const shipClass = getShipClassName(state.raft.level, state.warshipNuclearShield);
+  const warActive = state.kingdoms.some((k) => k.atWar);
+  const swallowedCount = state.swallowedIslands?.length || 0;
+  const discoveredMysteriesCount = state.discoveredMysteries?.length || 0;
+  const decree = state.worldGovDecree || WORLD_GOV_DECREES[day % WORLD_GOV_DECREES.length];
+
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 24000);
   try {
     const res = await fetch('/api/ai/newspaper', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
         day,
         playerName: state.playerProfile.name,
         difficulty: state.difficulty,
-        shipClass: getShipClassName(state.raft.level, state.warshipNuclearShield),
+        shipClass,
         bounty: state.bounty,
         kills: state.stats.kills,
         islandsVisited: state.stats.islandsVisited,
         weather,
-        warActive: state.kingdoms.some((k) => k.atWar),
-        swallowedCount: state.swallowedIslands?.length || 0,
+        warActive,
+        swallowedCount,
         cultures: activeCultures,
         activeBountyName: activeBounty ? `${activeBounty.name} (${activeBounty.bountyValue.toLocaleString()} B)` : '',
         worldEvents: recentEvents,
         recentEvents: recentEvents.map((ev) => `Día ${ev.day}: ${ev.text}`),
         marineThreat: wanted.threat,
         marineLabel: wanted.label,
-        worldGovDecree: state.worldGovDecree || WORLD_GOV_DECREES[day % WORLD_GOV_DECREES.length],
+        worldGovDecree: decree,
         ownedWeaponsCount: state.ownedWeapons?.length || 0,
         completedMissionsCount,
-        discoveredMysteriesCount: state.discoveredMysteries?.length || 0,
+        discoveredMysteriesCount,
       }),
     });
-    let payload: { ok?: boolean; error?: string; data?: { aiSummary?: string; articles?: Array<{ category?: string; headline?: string; body?: string }> } } | null = null;
-    try {
-      payload = await res.json();
-    } catch {
-      payload = null;
-    }
-    if (!res.ok || !payload?.ok || !payload?.data) {
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const rawBody = await res.text();
+    const trimmedBody = rawBody.trim();
+    if (trimmedBody.startsWith('<') || (!contentType.includes('application/json') && !trimmedBody.startsWith('{'))) {
       return {
         ok: false,
-        error: payload?.error || `Error del servidor de noticias IA (${res.status})`,
+        error: 'Edición dinámica local actualizada con los eventos recientes.',
       };
     }
-    const rawList = Array.isArray(payload.data.articles) ? payload.data.articles : [];
-    const mapped: NewsArticle[] = rawList
-      .filter((a) => Boolean(a?.headline && a?.body))
-      .slice(0, 8)
-      .map((a, idx) => {
-        const upper = String(a.category || 'MUNDO').toUpperCase() as NewsArticle['category'];
-        const category = VALID_NEWS_CATEGORIES.has(upper) ? upper : 'MUNDO';
-        return {
-          id: `ai_news_${day}_${Date.now()}_${idx}`,
-          category,
-          headline: String(a.headline).trim(),
-          body: String(a.body).trim(),
-          day,
-          viaAi: true,
-        };
-      });
+    const parsedEnvelope = parseNewspaperPayloadText(trimmedBody) as {
+      ok?: boolean;
+      error?: string;
+      data?: { aiSummary?: string; articles?: Array<{ category?: string; headline?: string; body?: string }> };
+    } | null;
+    if (!res.ok || !parsedEnvelope?.ok || !parsedEnvelope?.data) {
+      return {
+        ok: false,
+        error: parsedEnvelope?.error || 'Edición dinámica local sincronizada.',
+      };
+    }
+    const mapped = mapRawArticles(parsedEnvelope.data.articles, day);
     if (mapped.length === 0) {
       return { ok: false, error: 'La IA devolvió una edición vacía.' };
     }
     return {
       ok: true,
       articles: mapped,
-      aiSummary: typeof payload.data.aiSummary === 'string' ? payload.data.aiSummary : undefined,
+      aiSummary:
+        typeof parsedEnvelope.data.aiSummary === 'string'
+          ? parsedEnvelope.data.aiSummary
+          : undefined,
     };
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
@@ -494,14 +705,14 @@ export const TECH_PIECES_CATALOG: TechPieceDef[] = [
   {
     id: 'tech_radar',
     name: 'Radar de Peligros y Botín',
-    description: 'Módulo electrónico que amplía tu minimapa y detecta tesoros y leviatanes.',
+    description: 'Módulo electrónico que amplía tu minimapa y detecta tesoros y Reyes del Mar.',
     bonusText: '+25% alcance de minimapa · +20% botín raro',
     cost: { tec: 3, hie: 4, car: 3 },
   },
   {
     id: 'tech_escudo',
     name: 'Escudo Deflector de Casco',
-    description: 'Proyector de ondas que protege tu balsa o buque contra monstruos grandes y leviatanes.',
+    description: 'Proyector de ondas que protege tu balsa o buque contra monstruos grandes y Reyes del Mar.',
     bonusText: '-40% daño al casco del navío',
     cost: { tec: 4, hie: 6, tit: 2 },
   },
@@ -581,101 +792,294 @@ export const CLAN_PERKS_CATALOG = [
 export const TITLES_CATALOG: TitleDef[] = [
   {
     id: 'title_naufrago',
-    name: 'Náufrago Sobreviviente',
+    name: 'Pirata Sin Barco',
     tier: 'raro',
-    requirementText: 'Título inicial de partida.',
-    bonusText: '+5 HP máx.',
-    hpBonus: 5,
+    requirementText: 'Sobrevive 4 días, visita 4 islas y derrota 25 enemigos.',
+    bonusText: '+6 HP máx.',
+    hpBonus: 6,
+  },
+  {
+    id: 'title_cartografo_alba',
+    name: 'Cartógrafo de Mareas',
+    tier: 'raro',
+    requirementText: 'Descubre y pisa 10 islas distintas en tu Log Pose.',
+    bonusText: '+2% vel. naval · +6 HP',
+    raftSpeedBonus: 0.02,
+    hpBonus: 6,
+  },
+  {
+    id: 'title_cazador_carteles',
+    name: 'Cazador de Carteles',
+    tier: 'raro',
+    requirementText: 'Cobra 3 recompensas de capitanes pirata buscados.',
+    bonusText: '+2% daño a distancia · +8 HP',
+    rangedBonus: 0.02,
+    hpBonus: 8,
+  },
+  {
+    id: 'title_forjador_armero',
+    name: 'Aprendiz de la Forja Viva',
+    tier: 'raro',
+    requirementText: 'Reúne 12 armas distintas en tu arsenal.',
+    bonusText: '+2% daño cuerpo a cuerpo · +8 HP',
+    meleeBonus: 0.02,
+    hpBonus: 8,
+  },
+  {
+    id: 'title_sabio_monolitos',
+    name: 'Lector de Piedras Antiguas',
+    tier: 'raro',
+    requirementText: 'Descifra al menos 6 Misterios o Monolitos del Siglo Vacío.',
+    bonusText: '+10 HP · +2% daño total',
+    hpBonus: 10,
+    meleeBonus: 0.02,
+    rangedBonus: 0.02,
+  },
+  {
+    id: 'title_patriarca_mar',
+    name: 'Patriarca de los Siete Mares',
+    tier: 'raro',
+    requirementText: 'Forma una familia de al menos 2 hijos tras sobrevivir 25 días y fundar Base Segura.',
+    bonusText: '+10 HP · +3% velocidad naval',
+    hpBonus: 10,
+    raftSpeedBonus: 0.03,
+  },
+  {
+    id: 'title_testigo_cenizas',
+    name: 'Cronista de las Crónicas',
+    tier: 'raro',
+    requirementText: 'Completa al menos 10 misiones principales de Historia del Mundo.',
+    bonusText: '+10 HP · +3% daño total',
+    hpBonus: 10,
+    meleeBonus: 0.03,
+    rangedBonus: 0.03,
   },
   {
     id: 'title_capitan_guerra',
     name: 'Almirante del Buque Nuclear',
     tier: 'epico',
-    requirementText: 'Transforma tu balsa en Buque de Guerra Nuclear (Nivel 7+).',
-    bonusText: '+14% velocidad naval · +40 HP',
-    raftSpeedBonus: 0.14,
-    hpBonus: 40,
+    requirementText: 'Evoluciona tu navío a Nivel 8+ con Escudo Nv.2.',
+    bonusText: '+4% velocidad naval · +14 HP',
+    raftSpeedBonus: 0.04,
+    hpBonus: 14,
   },
   {
     id: 'title_azote_corsarios',
     name: 'Verdugo de la Hermandad Roja',
     tier: 'epico',
     requirementText: 'Derrota a 120 piratas, hackers y corsarios.',
-    bonusText: '+18% daño cuerpo a cuerpo · +25 HP',
-    meleeBonus: 0.18,
-    hpBonus: 25,
+    bonusText: '+4% daño cuerpo a cuerpo · +12 HP',
+    meleeBonus: 0.04,
+    hpBonus: 12,
+  },
+  {
+    id: 'title_supernova_mar',
+    name: 'Supernova de los Doscientos Millones',
+    tier: 'epico',
+    requirementText: 'Alcanza una recompensa de 200,000,000 B frente a La Marina.',
+    bonusText: '+4% daño total · +14 HP',
+    meleeBonus: 0.04,
+    rangedBonus: 0.04,
+    hpBonus: 14,
+  },
+  {
+    id: 'title_coleccionista_reliquias',
+    name: 'Custodio de Reliquias Antiguas',
+    tier: 'epico',
+    requirementText: 'Consigue 8 Reliquias del Mundo Antiguo.',
+    bonusText: '+4% vel. naval · +14 HP',
+    raftSpeedBonus: 0.04,
+    hpBonus: 14,
+  },
+  {
+    id: 'title_comandante_alba',
+    name: 'Aliado del Ejército del Alba',
+    tier: 'epico',
+    requirementText: 'Recluta 8 tripulantes legendarios bajo tu bandera.',
+    bonusText: '+4% daño total · +14 HP',
+    meleeBonus: 0.04,
+    rangedBonus: 0.04,
+    hpBonus: 14,
+  },
+  {
+    id: 'title_rompe_cuarteles',
+    name: 'Azote de Cuarteles Navales',
+    tier: 'epico',
+    requirementText: 'Destruye 4 Cuarteles Generales de La Marina.',
+    bonusText: '+5% daño total · +14 HP',
+    meleeBonus: 0.05,
+    rangedBonus: 0.05,
+    hpBonus: 14,
+  },
+  {
+    id: 'title_senor_clan',
+    name: 'Patriarca de Gran Flota',
+    tier: 'epico',
+    requirementText: 'Funda un clan y mejóralo al Nivel 5.',
+    bonusText: '+4% vel. naval · +4% daño melee · +12 HP',
+    raftSpeedBonus: 0.04,
+    meleeBonus: 0.04,
+    hpBonus: 12,
+  },
+  {
+    id: 'title_carpintero_water7',
+    name: 'Artífice de Water Seven',
+    tier: 'epico',
+    requirementText: 'Completa la misión de Water Seven y recluta a Kiko Carpintero.',
+    bonusText: '+4% daño melee · +14 HP · +4% vel. naval',
+    meleeBonus: 0.04,
+    hpBonus: 14,
+    raftSpeedBonus: 0.04,
+  },
+  {
+    id: 'title_musico_sombras',
+    name: 'Alma de Canción Eterna',
+    tier: 'epico',
+    requirementText: 'Rescata a Broko en el Reino de Sombras y súmalo a tu tripulación.',
+    bonusText: '+4% daño total · +12 HP',
+    meleeBonus: 0.04,
+    rangedBonus: 0.04,
+    hpBonus: 12,
+  },
+  {
+    id: 'title_mecenas_cenizas',
+    name: 'Mecenas del Horizonte',
+    tier: 'epico',
+    requirementText: 'Exclusivo de Apoyo Bre-B (@3155552964) verificado.',
+    bonusText: '+14 HP · +4% daño total · +4% vel. naval · Skins Doradas',
+    hpBonus: 14,
+    meleeBonus: 0.04,
+    rangedBonus: 0.04,
+    raftSpeedBonus: 0.04,
+  },
+  {
+    id: 'title_aliado_revolucion',
+    name: 'Viento del Alba Libre',
+    tier: 'epico',
+    requirementText: 'Completa la alianza con Sabo y alcanza 80%+ de impulso del Alba Libre.',
+    bonusText: '+5% daño total · +16 HP · +4% vel. naval',
+    meleeBonus: 0.05,
+    rangedBonus: 0.05,
+    hpBonus: 16,
+    raftSpeedBonus: 0.04,
   },
   {
     id: 'title_conquistador_islas',
     name: 'Emperador Demencial de Reinos',
     tier: 'legendario',
-    requirementText: 'Gana 10 Guerras de Flota o de Islas.',
-    bonusText: '+24% daño total · +55 HP',
-    meleeBonus: 0.24,
-    rangedBonus: 0.24,
-    hpBonus: 55,
+    requirementText: 'Gana 6 Guerras de Flota y 3 Guerras de Islas.',
+    bonusText: '+6% daño total · +20 HP',
+    meleeBonus: 0.06,
+    rangedBonus: 0.06,
+    hpBonus: 20,
   },
   {
     id: 'title_matador_ancianos',
-    name: 'Cazador de Leviatanes Viejos',
+    name: 'Cazador de Reyes del Mar Viejos',
     tier: 'legendario',
-    requirementText: 'Abate 3 Leviatanes Viejos colosales con tu Buque Nuclear.',
-    bonusText: '+35% daño total · +90 HP · +15% vel.',
-    meleeBonus: 0.35,
-    rangedBonus: 0.35,
-    hpBonus: 90,
-    raftSpeedBonus: 0.15,
+    requirementText: 'Abate 2 Reyes del Mar Viejos colosales en aguas abisales.',
+    bonusText: '+8% daño total · +26 HP · +5% vel.',
+    meleeBonus: 0.08,
+    rangedBonus: 0.08,
+    hpBonus: 26,
+    raftSpeedBonus: 0.05,
   },
   {
     id: 'title_forjador_celestial',
     name: 'Portador de la Forja Celestial',
     tier: 'legendario',
-    requirementText: 'Forja 2 armas Celestiales con Fragmentos Celestiales.',
-    bonusText: '+28% daño total · +45 HP',
-    meleeBonus: 0.28,
-    rangedBonus: 0.28,
-    hpBonus: 45,
+    requirementText: 'Forja 2 armas Celestiales/Divinas con Fragmentos Celestiales.',
+    bonusText: '+7% daño total · +20 HP',
+    meleeBonus: 0.07,
+    rangedBonus: 0.07,
+    hpBonus: 20,
+  },
+  {
+    id: 'title_maestro_haki',
+    name: 'Voluntad del Haki Supremo',
+    tier: 'legendario',
+    requirementText: 'Desbloquea el Haki y alcanza 15 niveles combinados entre sus ramas.',
+    bonusText: '+7% daño total · +22 HP',
+    meleeBonus: 0.07,
+    rangedBonus: 0.07,
+    hpBonus: 22,
+  },
+  {
+    id: 'title_explorador_mitico',
+    name: 'Descubridor de Islas Míticas',
+    tier: 'legendario',
+    requirementText: 'Desbloquea 6 Islas Míticas mediante misiones de historia.',
+    bonusText: '+6% vel. naval · +6% daño total · +20 HP',
+    raftSpeedBonus: 0.06,
+    meleeBonus: 0.06,
+    rangedBonus: 0.06,
+    hpBonus: 20,
+  },
+  {
+    id: 'title_centenario_mar',
+    name: 'Inmortal del Centenario',
+    tier: 'legendario',
+    requirementText: 'Sobrevive hasta el Día 100 enfrentando los mares abisales.',
+    bonusText: '+7% daño total · +26 HP · +6% vel. naval',
+    meleeBonus: 0.07,
+    rangedBonus: 0.07,
+    hpBonus: 26,
+    raftSpeedBonus: 0.06,
   },
   {
     id: 'title_leyenda_szs',
     name: 'Portador del Milagro SZS',
-    tier: 'legendario',
-    requirementText: 'Encuentra una reliquia Rango SZS.',
-    bonusText: '+30% daño total · +60 HP · +15% vel.',
-    meleeBonus: 0.3,
-    rangedBonus: 0.3,
-    hpBonus: 60,
-    raftSpeedBonus: 0.15,
+    tier: 'mitico',
+    requirementText: 'Encuentra y posee una reliquia Rango SZS.',
+    bonusText: '+9% daño total · +28 HP · +6% vel.',
+    meleeBonus: 0.09,
+    rangedBonus: 0.09,
+    hpBonus: 28,
+    raftSpeedBonus: 0.06,
   },
   {
-    id: 'title_patriarca_mar',
-    name: 'Patriarca de los Siete Mares',
-    tier: 'legendario',
-    requirementText: 'Forma una familia y ten al menos 1 hijo.',
-    bonusText: '+35 HP · +10% velocidad naval',
-    hpBonus: 35,
-    raftSpeedBonus: 0.1,
+    id: 'title_yonko_marea',
+    name: 'Emperador del Horizonte Eterno',
+    tier: 'mitico',
+    requirementText: 'Supera 750,000,000 B de recompensa y alcanza el Nivel 25.',
+    bonusText: '+10% daño total · +30 HP · +6% vel.',
+    meleeBonus: 0.1,
+    rangedBonus: 0.1,
+    hpBonus: 30,
+    raftSpeedBonus: 0.06,
   },
   {
-    id: 'title_mecenas_cenizas',
-    name: 'Mecenas del Horizonte',
-    tier: 'legendario',
-    requirementText: 'Exclusivo para donadores vía Bre-B / Nequi (@3155552964).',
-    bonusText: '+25 HP · +12% daño total · +12% vel. naval · Skins Doradas',
-    hpBonus: 25,
+    id: 'title_despertar_aegis',
+    name: 'Heredero de Aegis Solis',
+    tier: 'mitico',
+    requirementText: 'Despierta el Arma Ancestral Aegis Solis y el Blindaje Nuclear.',
+    bonusText: '+10% daño total · +34 HP · +7% vel. naval',
+    meleeBonus: 0.1,
+    rangedBonus: 0.1,
+    hpBonus: 34,
+    raftSpeedBonus: 0.07,
+  },
+  {
+    id: 'title_rey_one_pice',
+    name: 'Rey Pirata de One Pice',
+    tier: 'mitico',
+    requirementText: 'Completa todas las misiones principales de historia y alcanza el One Piece.',
+    bonusText: '+12% daño total · +38 HP · +8% vel. naval',
     meleeBonus: 0.12,
     rangedBonus: 0.12,
-    raftSpeedBonus: 0.12,
+    hpBonus: 38,
+    raftSpeedBonus: 0.08,
   },
   {
-    id: 'title_testigo_cenizas',
-    name: 'Testigo de las Cenizas',
-    tier: 'legendario',
-    requirementText: 'Completa las 4 misiones dramáticas de El Último Rumbo.',
-    bonusText: '+30 HP · +15% daño total',
-    hpBonus: 30,
-    meleeBonus: 0.15,
-    rangedBonus: 0.15,
+    id: 'title_maestro_reliquias_15',
+    name: 'Archivista del Siglo Vacío',
+    tier: 'mitico',
+    requirementText: 'Reúne 15 Reliquias del Mundo Antiguo en tu colección.',
+    bonusText: '+9% daño total · +28 HP · +6% vel. naval',
+    meleeBonus: 0.09,
+    rangedBonus: 0.09,
+    hpBonus: 28,
+    raftSpeedBonus: 0.06,
   },
 ];
 
@@ -690,7 +1094,7 @@ export const KINGDOMS_CATALOG: KingdomDef[] = [
     ruler: 'Reina Marisol III',
     specialty: 'Pescado, Granja y Comercio Pacífico',
     color: '#38bdf8',
-    description: 'Aldeas pesqueras y granjas costeñas; grandes socios comerciales o presa fácil.',
+    description: 'Reino vasallo que rinde tributo celestial al Gobierno Mundial, aunque sus puertos negocian con navegantes libres.',
   },
   {
     id: 'hierro',
@@ -698,7 +1102,7 @@ export const KINGDOMS_CATALOG: KingdomDef[] = [
     ruler: 'Maestre Tuerca',
     specialty: 'Hierro, Carbón y Piezas Tech',
     color: '#94a3b8',
-    description: 'Astilleros mineros con tecnología del mundo antiguo. Defienden con fuerza.',
+    description: 'Astilleros mineros subordinados al Gobierno Mundial bajo vigilancia naval; defienden sus reservas con rigor.',
   },
   {
     id: 'dorado',
@@ -706,7 +1110,7 @@ export const KINGDOMS_CATALOG: KingdomDef[] = [
     ruler: 'Príncipe Aurelio',
     specialty: 'Oro, Desiertos y Reliquias',
     color: '#fbbf24',
-    description: 'Mercaderes adinerados en islas tropicales y desiertos llenos de oro.',
+    description: 'Principado tributario del Gobierno Mundial cuyos mercaderes y tabernas mueven oro por todo el océano.',
   },
   {
     id: 'escarlata',
@@ -734,9 +1138,43 @@ export const KINGDOMS_CATALOG: KingdomDef[] = [
     description:
       'Máxima autoridad planetaria. Dicta leyes marítimas globales, censura el Siglo Vacío y envía agentes élite cuando subes de amenaza.',
   },
+  {
+    id: 'ejercito_alba',
+    name: 'Ejército del Alba Libre',
+    ruler: 'Dragón D. Marea y Sabo (Hermano Jurado)',
+    specialty: 'Liberación de Islas y Lucha Contra La Marina',
+    color: '#34d399',
+    description:
+      'Fuerza revolucionaria aliada contigo: Dragón D. Marea y Sabo (hermano jurado de Lufro) liberan islas de La Marina sin hostigar a navegantes libres.',
+  },
+  {
+    id: 'consorcio_cruzado',
+    name: 'El Consorcio Cruzado',
+    ruler: 'Triunvirato del Espadachín y el Payaso',
+    specialty: 'Contracarteles de Marina y Ejecutores Mercenarios',
+    color: '#fb7185',
+    description:
+      'Sindicato que puso recompensas sobre oficiales de La Marina. Envía ejecutores implacables cuando disputas sus rutas.',
+  },
 ];
 
 export const INITIAL_ACQUAINTANCES: AcquaintanceState[] = [
+  {
+    id: 'acq_dragon',
+    name: 'Dragón D. Marea',
+    role: 'Comandante Supremo · Ejército del Alba Libre',
+    status: 'amigo',
+    affinity: 50,
+    bio: 'Padre del protagonista y líder revolucionario. Observa desde los vientos del este cómo su hijo sacude los mares.',
+  },
+  {
+    id: 'acq_sabo',
+    name: 'Sabo',
+    role: 'Jefe de Estado Mayor · Hermano Jurado de Lufro',
+    status: 'amigo',
+    affinity: 65,
+    bio: 'Hermano jurado de Lufro D. Marea y 2.º al mando del Ejército del Alba Libre. Protege a Lufro y combate al Gobierno Mundial desde las sombras.',
+  },
   {
     id: 'acq_valeria',
     name: 'Valeria la Mercader',
@@ -848,6 +1286,6 @@ export const CHILD_TRAITS: string[] = [
 export const CHILD_QUOTES: string[] = [
   '¡Papá/Mamá, pesqué una bota pirata del tamaño de mi cabeza!',
   '¡Cuando crezca quiero mandar el Buque de Guerra Nuclear!',
-  '¡El tío Kiko casi incendia la vela otra vez, jeje!',
+  '¡El tío Franko casi incendia la vela otra vez, jeje!',
   '¡Hoy aprendí a hacer nudos marineros sin enredarme los dedos!',
 ];

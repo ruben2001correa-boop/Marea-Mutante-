@@ -70,6 +70,27 @@ export function WeaponIcon({ weaponId, category, className = 'w-5 h-5' }: Weapon
           />
         </svg>
       );
+    case 'guantes':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+          <path
+            d="M6.5 10.5V7.5a1.5 1.5 0 0 1 3 0v2m0-2.5a1.5 1.5 0 0 1 3 0v2.5m0-2a1.5 1.5 0 0 1 3 0v2m0-1a1.4 1.4 0 0 1 2.5.8V14c0 3.2-2.4 5.5-5.8 5.5H10c-2.6 0-4.5-1.7-4.5-4.3v-3.2c0-.9.5-1.5 1-1.5z"
+            fill={
+              weaponId === 'punos_solares'
+                ? '#38f8e2'
+                : weaponId === 'guanteletes_titan'
+                  ? '#fbbf24'
+                  : weaponId === 'guantes_impacto'
+                    ? '#c084fc'
+                    : '#94a3b8'
+            }
+            stroke="#f8fafc"
+            strokeWidth="1.3"
+            strokeLinejoin="round"
+          />
+          <path d="M7.5 16h8" stroke="#0f172a" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      );
     case 'arco':
       return (
         <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">

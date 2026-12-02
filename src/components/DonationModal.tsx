@@ -1,104 +1,93 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
-  Check,
   CheckCircle2,
   Clock,
   Copy,
-  CreditCard,
   Heart,
   KeyRound,
+  Lock,
   RefreshCw,
   ShieldCheck,
-  Smartphone,
   Sparkles,
   X,
   XCircle,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { readJsonSafe } from '../game/netUtils';
 
-export const BRE_B_KEY = '@3155552964';
-export const NEQUI_NUMBER = '3155552964';
-export const NEQUI_CARD_RAW = '4525160122517220';
-export const NEQUI_CARD_FORMATTED = '4525 1601 2251 7220';
-export const GAME_CREATOR_NAME = 'Rubén Darío Correa Cuellar';
+export interface BrebRewardPayload {
+  oro?: number;
+  extraLives?: number;
+  donorUnlock?: boolean;
+  gui?: number;
+  mad?: number;
+  hie?: number;
+  tit?: number;
+  cri?: number;
+  tec?: number;
+  frag_epico?: number;
+  frag_legendario?: number;
+  frag_divino?: number;
+}
 
-interface DonationEntry {
+interface DonationWallRecord {
   id: string;
   donorName: string;
   amountCop: number;
   channel: string;
   reference: string;
   message: string;
-  verificationStatus?: string;
+  purpose: 'donation' | 'extra_life';
+  grantedExtraLife?: boolean;
+  grantedDonationRewards?: boolean;
   createdAt: number;
 }
 
-interface PaymentIntentClient {
+interface MyBrebRequest {
   id: string;
   code: string;
   donorName: string;
-  amountCop: number;
   purpose: 'donation' | 'extra_life';
-  method: string;
-  status: 'pending' | 'awaiting_review' | 'verified' | 'rejected';
-  reference?: string;
-  rejectReason?: string;
+  amountCop: number;
+  reference: string;
+  status: 'pending' | 'approved' | 'rejected';
+  grantExtraLife: boolean;
+  grantDonationRewards: boolean;
+  claimedByClient: boolean;
+  decisionNote?: string;
   createdAt: number;
-  expiresAt: number;
+  reviewedAt?: number;
+}
+
+interface DevBrebRequest extends MyBrebRequest {
+  playerProfileId: string;
+  message: string;
 }
 
 interface DonationModalProps {
   open: boolean;
   purpose?: 'donation' | 'extra_life';
-  playerProfileId?: string;
+  playerProfileId: string;
   defaultDonorName: string;
   donorUnlocked: boolean;
   donorSkinEnabled: boolean;
   onToggleDonorSkin: () => void;
   onClose: () => void;
-  onDonationRecorded?: (
+  onDonationRecorded: (
     amountCop: number,
     donorName: string,
-    verifiedPurpose?: 'donation' | 'extra_life'
+    verifiedPurpose?: 'donation' | 'extra_life',
+    rewards?: BrebRewardPayload | null,
+    summaryLabel?: string
   ) => void;
 }
 
-const AMOUNT_PRESETS = [5000, 10000, 20000, 50000, 100000];
-
-const PAYMENT_CHANNELS = [
-  {
-    id: 'Bre-B (@3155552964)',
-    label: 'Llave Bre-B',
-    hint: 'Desde Nequi, Bancolombia, Daviplata o Nu → Transferir por Llave Bre-B → @3155552964.',
-  },
-  {
-    id: 'Nequi Directo (3155552964)',
-    label: 'Nequi 3155552964',
-    hint: 'Entra a Nequi → Enviar plata → 3155552964. Incluye el código MM-... en el mensaje.',
-  },
-  {
-    id: 'Tarjeta Nequi (4525...7220)',
-    label: 'Tarjeta Nequi',
-    hint: 'Transferencia / abono a Tarjeta Nequi 4525 1601 2251 7220 a nombre de Rubén Darío Correa Cuellar.',
-  },
-  {
-    id: 'Pasarela Wompi Colombia',
-    label: 'Wompi / PSE / Tarjeta',
-    hint: 'Si Wompi está configurado en el servidor, ingresa el ID de transacción Wompi para verificación automática en vivo.',
-  },
-];
-
-function formatCop(value: number): string {
-  return new Intl.NumberFormat('es-CO', {
-    style: 'currency',
-    currency: 'COP',
-    maximumFractionDigits: 0,
-  }).format(value);
-}
+export const GAME_CREATOR_NAME = 'Rubén Darío Correa Cuellar';
+const BREB_KEY_FALLBACK = '@3155552964';
 
 export function DonationModal({
   open,
   purpose = 'donation',
-  playerProfileId = '',
+  playerProfileId,
   defaultDonorName,
   donorUnlocked,
   donorSkinEnabled,
@@ -106,796 +95,887 @@ export function DonationModal({
   onClose,
   onDonationRecorded,
 }: DonationModalProps) {
-  const [selectedAmount, setSelectedAmount] = useState<number>(20000);
-  const [customAmount, setCustomAmount] = useState<string>('20000');
-  const [selectedChannel, setSelectedChannel] = useState<string>(PAYMENT_CHANNELS[0].id);
-  const [donorName, setDonorName] = useState<string>(defaultDonorName || '');
-  const [reference, setReference] = useState<string>('');
-  const [cardLast4, setCardLast4] = useState<string>('');
-  const [message, setMessage] = useState<string>('');
-  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [tab, setTab] = useState<'pay' | 'dev'>('pay');
+  const [selectedPurpose, setSelectedPurpose] = useState<'donation' | 'extra_life'>(purpose);
+  const [donorName, setDonorName] = useState(defaultDonorName || 'Capitán');
+  const [amountCop, setAmountCop] = useState<string>(purpose === 'extra_life' ? '1000' : '20000');
+  const [reference, setReference] = useState('');
+  const [message, setMessage] = useState('');
 
-  const [activeIntent, setActiveIntent] = useState<PaymentIntentClient | null>(null);
-  const [verificationModeLabel, setVerificationModeLabel] = useState<string>('');
-  const [gatewayConfigured, setGatewayConfigured] = useState<boolean>(false);
+  const [brebKey, setBrebKey] = useState(BREB_KEY_FALLBACK);
+  const [creatorName, setCreatorName] = useState(GAME_CREATOR_NAME);
+  const [donations, setDonations] = useState<DonationWallRecord[]>([]);
+  const [myRequests, setMyRequests] = useState<MyBrebRequest[]>([]);
+  const [totalCop, setTotalCop] = useState(0);
+  const [supporterCount, setSupporterCount] = useState(0);
 
-  const [donations, setDonations] = useState<DonationEntry[]>([]);
-  const [totalCop, setTotalCop] = useState<number>(0);
-  const [supporterCount, setSupporterCount] = useState<number>(0);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [claiming, setClaiming] = useState(false);
+  const [copiedKey, setCopiedKey] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [infoNotice, setInfoNotice] = useState<string | null>(null);
-  const [successNotice, setSuccessNotice] = useState<string | null>(null);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
-  // Creator Verification Console state
-  const [creatorPanelOpen, setCreatorPanelOpen] = useState(false);
-  const [creatorPin, setCreatorPin] = useState('');
-  const [creatorQueue, setCreatorQueue] = useState<PaymentIntentClient[]>([]);
-  const [creatorMsg, setCreatorMsg] = useState<string | null>(null);
-
-  const effectiveAmount = useMemo(() => {
-    const parsed = Math.round(Number(customAmount.replace(/[^0-9]/g, '')) || 0);
-    return parsed > 0 ? parsed : selectedAmount;
-  }, [customAmount, selectedAmount]);
-
-  const activeChannelObj = useMemo(
-    () => PAYMENT_CHANNELS.find((c) => c.id === selectedChannel) || PAYMENT_CHANNELS[0],
-    [selectedChannel]
-  );
-
-  const fetchDonations = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/api/donations');
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.donations)) setDonations(data.donations);
-        if (typeof data.totalCop === 'number') setTotalCop(data.totalCop);
-        if (typeof data.supporterCount === 'number') setSupporterCount(data.supporterCount);
-        if (typeof data.verificationMode === 'string') setVerificationModeLabel(data.verificationMode);
-        setGatewayConfigured(Boolean(data.gatewayConfigured));
-      }
-    } catch {
-      // Ignore network errors cleanly
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const claimIntentReward = useCallback(
-    async (intent: PaymentIntentClient, updatedList?: DonationEntry[], nextTotal?: number, nextCount?: number) => {
-      try {
-        const cRes = await fetch(`/api/payments/claim/${encodeURIComponent(intent.id)}`, {
-          method: 'POST',
-        });
-        const cData = await cRes.json();
-        if (cRes.ok && cData.ok && !cData.alreadyClaimed) {
-          if (Array.isArray(updatedList)) setDonations(updatedList);
-          if (typeof nextTotal === 'number') setTotalCop(nextTotal);
-          if (typeof nextCount === 'number') setSupporterCount(nextCount);
-          setSuccessNotice(
-            intent.purpose === 'extra_life'
-              ? `¡Pago verificado! +1 Vida Extra activada para ${intent.donorName} (${formatCop(intent.amountCop)}).`
-              : `¡Pago verificado! Recompensas de Mecenas activadas para ${intent.donorName} (${formatCop(intent.amountCop)}).`
-          );
-          setInfoNotice(null);
-          onDonationRecorded?.(intent.amountCop, intent.donorName, intent.purpose);
-        }
-      } catch {
-        // Ignore claim error
-      }
-    },
-    [onDonationRecorded]
-  );
-
-  const checkPendingProfileRewards = useCallback(async () => {
-    if (!playerProfileId) return;
-    try {
-      const res = await fetch(`/api/payments/rewards/${encodeURIComponent(playerProfileId)}`);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.pendingRewards) && data.pendingRewards.length > 0) {
-        for (const rewardIntent of data.pendingRewards as PaymentIntentClient[]) {
-          await claimIntentReward(rewardIntent);
-        }
-        await fetchDonations();
-      }
-    } catch {
-      // Ignore
-    }
-  }, [playerProfileId, claimIntentReward, fetchDonations]);
+  // Developer verification state (validated solely on server)
+  const [devPasskey, setDevPasskey] = useState('');
+  const [devToken, setDevToken] = useState<string | null>(null);
+  const [devRequests, setDevRequests] = useState<DevBrebRequest[]>([]);
+  const [devChoices, setDevChoices] = useState<
+    Record<string, { grantExtraLife: boolean; grantDonationRewards: boolean }>
+  >({});
+  const [devLoading, setDevLoading] = useState(false);
+  const [devMsg, setDevMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
-    setDonorName((prev) => prev || defaultDonorName || 'Capitán Solidario');
-    if (purpose === 'extra_life') {
-      setSelectedAmount(5000);
-      setCustomAmount('5000');
-    }
+    setSelectedPurpose(purpose);
+    setAmountCop(purpose === 'extra_life' ? '1000' : '20000');
     setErrorMsg(null);
-    setInfoNotice(null);
-    setSuccessNotice(null);
-    fetchDonations();
-    checkPendingProfileRewards();
-  }, [open, purpose, defaultDonorName, fetchDonations, checkPendingProfileRewards]);
+    setFeedbackMsg(null);
+  }, [open, purpose]);
 
-  // Poll status automatically while intent is in awaiting_review
-  useEffect(() => {
-    if (!open || !activeIntent || activeIntent.status !== 'awaiting_review') return;
-    const timer = window.setInterval(async () => {
+  const claimApprovedNow = useCallback(
+    async (silent = true) => {
+      if (!playerProfileId) return;
+      if (!silent) setClaiming(true);
       try {
-        const res = await fetch(`/api/payments/status/${encodeURIComponent(activeIntent.id)}`);
-        if (!res.ok) return;
-        const data = await res.json();
-        if (data.intent) setActiveIntent(data.intent);
-        if (data.verified && data.grantReward && data.intent) {
-          await claimIntentReward(data.intent, data.donations, data.totalCop, data.supporterCount);
-        } else if (data.rejected && data.intent) {
-          setInfoNotice(null);
-          setErrorMsg(data.intent.rejectReason || 'El comprobante fue rechazado.');
+        const res = await fetch('/api/breb/claim-approved', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ playerProfileId }),
+        });
+        const parsed = await readJsonSafe<{
+          ok?: boolean;
+          claimedCount?: number;
+          mergedRewards?: BrebRewardPayload | null;
+          extraLivesGranted?: number;
+          donationRewardGranted?: boolean;
+          lastDonorName?: string;
+          lastAmountCop?: number;
+          myRequests?: MyBrebRequest[];
+          donations?: DonationWallRecord[];
+          totalCop?: number;
+          supporterCount?: number;
+        }>(res);
+        if (res.ok && parsed.data) {
+          if (Array.isArray(parsed.data.myRequests)) setMyRequests(parsed.data.myRequests);
+          if (Array.isArray(parsed.data.donations)) setDonations(parsed.data.donations);
+          if (typeof parsed.data.totalCop === 'number') setTotalCop(parsed.data.totalCop);
+          if (typeof parsed.data.supporterCount === 'number') {
+            setSupporterCount(parsed.data.supporterCount);
+          }
+          if ((parsed.data.claimedCount || 0) > 0 && parsed.data.mergedRewards) {
+            const rewardSummary = [
+              parsed.data.extraLivesGranted ? `+${parsed.data.extraLivesGranted} Vida Extra` : '',
+              parsed.data.donationRewardGranted ? 'Premios Mecenas + Cofre' : '',
+            ]
+              .filter(Boolean)
+              .join(' · ');
+            onDonationRecorded(
+              parsed.data.lastAmountCop || 0,
+              parsed.data.lastDonorName || donorName,
+              parsed.data.extraLivesGranted ? 'extra_life' : 'donation',
+              parsed.data.mergedRewards,
+              rewardSummary || 'Bre-B Aprobado'
+            );
+            setFeedbackMsg(`✅ ¡Aprobación recibida y acreditada: ${rewardSummary}!`);
+          }
         }
-      } catch {
-        // Ignore transient polling failures
+      } finally {
+        if (!silent) setClaiming(false);
       }
-    }, 4500);
-    return () => window.clearInterval(timer);
-  }, [open, activeIntent, claimIntentReward]);
+    },
+    [donorName, onDonationRecorded, playerProfileId]
+  );
+
+  const loadDonationsAndRequests = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(
+        `/api/breb/config?playerProfileId=${encodeURIComponent(playerProfileId || '')}`,
+        { cache: 'no-store' }
+      );
+      const parsed = await readJsonSafe<{
+        brebKey?: string;
+        creatorName?: string;
+        donations?: DonationWallRecord[];
+        myRequests?: MyBrebRequest[];
+        totalCop?: number;
+        supporterCount?: number;
+      }>(res);
+      if (res.ok && parsed.data) {
+        if (parsed.data.brebKey) setBrebKey(parsed.data.brebKey);
+        if (parsed.data.creatorName) setCreatorName(parsed.data.creatorName);
+        if (Array.isArray(parsed.data.donations)) setDonations(parsed.data.donations);
+        if (Array.isArray(parsed.data.myRequests)) setMyRequests(parsed.data.myRequests);
+        if (typeof parsed.data.totalCop === 'number') setTotalCop(parsed.data.totalCop);
+        if (typeof parsed.data.supporterCount === 'number') {
+          setSupporterCount(parsed.data.supporterCount);
+        }
+      }
+      await claimApprovedNow(true);
+    } finally {
+      setLoading(false);
+    }
+  }, [claimApprovedNow, playerProfileId]);
+
+  useEffect(() => {
+    if (!open) return;
+    void loadDonationsAndRequests();
+  }, [open, loadDonationsAndRequests]);
+
+  const loadDevRequests = useCallback(async (token: string) => {
+    setDevLoading(true);
+    setDevMsg(null);
+    try {
+      const res = await fetch('/api/dev/breb/requests', {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      });
+      const parsed = await readJsonSafe<{
+        ok?: boolean;
+        requests?: DevBrebRequest[];
+        error?: string;
+      }>(res);
+      if (res.status === 401) {
+        setDevToken(null);
+        setDevMsg('Sesión de desarrollador expirada. Ingresa la clave nuevamente.');
+        return;
+      }
+      if (!res.ok || !parsed.data?.requests) {
+        setDevMsg(parsed.data?.error || 'No se pudieron cargar las solicitudes.');
+        return;
+      }
+      const list = parsed.data.requests;
+      setDevRequests(list);
+      setDevChoices((prev) => {
+        const next = { ...prev };
+        for (const r of list) {
+          if (!next[r.id]) {
+            next[r.id] = {
+              grantExtraLife: r.purpose === 'extra_life' || r.grantExtraLife,
+              grantDonationRewards: r.purpose === 'donation' || r.grantDonationRewards,
+            };
+          }
+        }
+        return next;
+      });
+    } finally {
+      setDevLoading(false);
+    }
+  }, []);
 
   if (!open) return null;
 
-  const copyValue = (id: string, value: string) => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(value).catch(() => {});
-    }
-    setCopiedField(id);
-    window.setTimeout(() => setCopiedField(null), 1800);
-  };
-
-  const handleCreateIntent = async () => {
-    setErrorMsg(null);
-    setInfoNotice(null);
-    setSuccessNotice(null);
-
-    if (effectiveAmount < (purpose === 'extra_life' ? 5000 : 1000)) {
-      setErrorMsg(
-        purpose === 'extra_life'
-          ? 'La Vida Extra requiere mínimo $5.000 COP.'
-          : 'El monto mínimo válido es $1.000 COP.'
-      );
-      return;
-    }
-
-    setSubmitting(true);
+  const handleCopyBrebKey = () => {
     try {
-      const res = await fetch('/api/payments/intent', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          donorName: donorName.trim() || 'Capitán Solidario',
-          playerProfileId,
-          amountCop: effectiveAmount,
-          purpose,
-          method: selectedChannel,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'No se pudo generar la orden de pago.');
-        return;
-      }
-      setActiveIntent(data.intent);
-      setInfoNotice(
-        `Orden ${data.intent.code} generada. Realiza tu transferencia poniendo "${data.intent.code}" en el mensaje y luego ingresa tu comprobante real abajo.`
-      );
+      void navigator.clipboard.writeText(brebKey);
+      setCopiedKey(true);
+      setTimeout(() => setCopiedKey(false), 1800);
     } catch {
-      setErrorMsg('Error de conexión al generar la orden.');
-    } finally {
-      setSubmitting(false);
+      // ignore clipboard errors
     }
   };
 
-  const handleVerifyPayment = async (e: React.FormEvent) => {
+  const handleSubmitBreb = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    setSuccessNotice(null);
-
-    let intentToUse = activeIntent;
-    if (!intentToUse) {
-      setErrorMsg('Primero presiona "Generar Orden de Pago" para crear tu código único MM-...');
-      return;
-    }
-
-    if (reference.trim().length < 6) {
-      setErrorMsg('Ingresa el número real de comprobante o CUS de Nequi/Bre-B (mínimo 6 caracteres).');
+    setFeedbackMsg(null);
+    const cleanRef = reference.trim();
+    if (cleanRef.length < 4) {
+      setErrorMsg('Ingresa la referencia o número de comprobante Bre-B (mínimo 4 caracteres).');
       return;
     }
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/payments/verify', {
+      const res = await fetch('/api/breb/submit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          intentId: intentToUse.id,
+          playerProfileId,
           donorName: donorName.trim() || 'Capitán Solidario',
-          reference: reference.trim(),
-          cardNumberOrLast4: cardLast4.trim(),
+          purpose: selectedPurpose,
+          amountCop: Number(amountCop) || (selectedPurpose === 'extra_life' ? 1000 : 20000),
+          reference: cleanRef,
           message: message.trim(),
         }),
       });
-      const data = await res.json();
-      if (!res.ok && res.status !== 202) {
-        setErrorMsg(data.error || 'No se pudo verificar el comprobante.');
+      const parsed = await readJsonSafe<{
+        ok?: boolean;
+        error?: string;
+        request?: MyBrebRequest;
+        myRequests?: MyBrebRequest[];
+      }>(res);
+      if (!res.ok || !parsed.data?.ok) {
+        setErrorMsg(parsed.data?.error || 'No se pudo registrar el comprobante Bre-B.');
         return;
       }
-
-      if (data.intent) setActiveIntent(data.intent);
-
-      if (data.verified && data.grantReward && data.intent) {
-        await claimIntentReward(data.intent, data.donations, data.totalCop, data.supporterCount);
-        setReference('');
-        setCardLast4('');
-        setMessage('');
-      } else if (data.awaitingReview) {
-        setInfoNotice(
-          data.message ||
-            'Comprobante enviado a revisión. No se otorgarán premios ni Vida Extra hasta confirmar el ingreso real.'
-        );
+      if (Array.isArray(parsed.data.myRequests)) {
+        setMyRequests(parsed.data.myRequests);
       }
-    } catch {
-      setErrorMsg('Error de red al verificar el pago.');
+      setReference('');
+      setMessage('');
+      setFeedbackMsg(
+        `⏳ Comprobante ${parsed.data.request?.code || ''} enviado y marcado "En revisión". Las recompensas o Vida Extra se activarán cuando el desarrollador apruebe tu pago.`
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleLoadCreatorQueue = async () => {
-    setCreatorMsg(null);
+  const handleDevAuth = async (e: FormEvent) => {
+    e.preventDefault();
+    setDevMsg(null);
+    if (!devPasskey.trim()) {
+      setDevMsg('Ingresa la clave de desarrollador.');
+      return;
+    }
+    setDevLoading(true);
     try {
-      const res = await fetch('/api/payments/pending', {
-        headers: { 'x-creator-pin': creatorPin.trim() },
+      const res = await fetch('/api/dev/breb/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passkey: devPasskey }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setCreatorMsg(data.error || 'PIN inválido.');
+      const parsed = await readJsonSafe<{ ok?: boolean; devToken?: string; error?: string }>(res);
+      if (!res.ok || !parsed.data?.devToken) {
+        setDevMsg(parsed.data?.error || 'Clave de desarrollador incorrecta.');
         return;
       }
-      setCreatorQueue(data.intents || []);
-      setCreatorMsg(`Cargadas ${(data.intents || []).length} órdenes recientes.`);
-    } catch {
-      setCreatorMsg('Error conectando con el servidor.');
+      setDevToken(parsed.data.devToken);
+      setDevPasskey('');
+      await loadDevRequests(parsed.data.devToken);
+    } finally {
+      setDevLoading(false);
     }
   };
 
-  const handleCreatorDecision = async (intentId: string, action: 'approve' | 'reject') => {
-    setCreatorMsg(null);
+  const handleDevDecision = async (
+    requestId: string,
+    decision: 'approve' | 'reject'
+  ) => {
+    if (!devToken) return;
+    const choice = devChoices[requestId] || {
+      grantExtraLife: false,
+      grantDonationRewards: false,
+    };
+    setDevLoading(true);
+    setDevMsg(null);
     try {
-      const res = await fetch(`/api/payments/admin/${action}`, {
+      const res = await fetch('/api/dev/breb/decide', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-creator-pin': creatorPin.trim(),
+          Authorization: `Bearer ${devToken}`,
         },
-        body: JSON.stringify({ intentId }),
+        body: JSON.stringify({
+          requestId,
+          decision,
+          grantExtraLife: decision === 'approve' ? choice.grantExtraLife : false,
+          grantDonationRewards: decision === 'approve' ? choice.grantDonationRewards : false,
+        }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setCreatorMsg(data.error || 'No se pudo procesar.');
+      const parsed = await readJsonSafe<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !parsed.data?.ok) {
+        setDevMsg(parsed.data?.error || 'No se pudo guardar la decisión.');
         return;
       }
-      setCreatorMsg(
-        action === 'approve'
-          ? 'Pago aprobado y recompensa habilitada para el jugador.'
-          : 'Comprobante rechazado.'
+      setDevMsg(
+        decision === 'approve'
+          ? '✅ Solicitud aprobada. El jugador recibirá exactamente los ítems marcados en Sí.'
+          : '❌ Solicitud rechazada.'
       );
-      await handleLoadCreatorQueue();
-      await fetchDonations();
-      if (activeIntent && activeIntent.id === intentId && action === 'approve' && data.intent) {
-        setActiveIntent(data.intent);
-        await claimIntentReward(data.intent, data.donations, data.totalCop, data.supporterCount);
-      }
-    } catch {
-      setCreatorMsg('Error de red.');
+      await loadDevRequests(devToken);
+      await loadDonationsAndRequests();
+    } finally {
+      setDevLoading(false);
     }
   };
 
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-50 bg-[#030b14]/88 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 safe-p-all"
+      className="fixed inset-0 z-50 bg-[#030b14]/90 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 safe-p-all"
     >
-      <div className="w-full max-w-4xl max-h-[92dvh] rounded-2xl bg-[#071625] border border-[#285075] shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-4xl max-h-[92dvh] rounded-2xl bg-[#071625] border border-[#2a547a] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 bg-[#0a1f33] border-b border-[#1b3c58]">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-400/40 flex items-center justify-center shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-[#0a1e31] border-b border-[#1c3d5b]">
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-400/50 flex items-center justify-center">
               <Heart className="w-5 h-5 text-rose-400" />
             </div>
-            <div className="min-w-0">
-              <h2 className="font-display text-base sm:text-lg font-bold text-slate-50 truncate">
-                {purpose === 'extra_life'
-                  ? 'Vida Extra Verificada · Nequi / Bre-B'
-                  : 'Pagos y Donaciones Verificadas · Nequi / Bre-B'}
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-50">
+                Apoyo Directo Bre-B & Vida Extra
               </h2>
-              <p className="text-xs text-slate-300 truncate">
-                Titular: <b className="text-amber-300">{GAME_CREATOR_NAME}</b> ·{' '}
-                <span className="text-emerald-300">{verificationModeLabel || 'Verificación real'}</span>
+              <p className="text-xs text-slate-300">
+                Llave Bre-B <b className="text-amber-300">{brebKey}</b> · Verificación manual del creador
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-[#112c44] hover:bg-[#1a4163] text-slate-200 flex items-center justify-center cursor-pointer shrink-0"
-            aria-label="Cerrar donaciones"
-          >
-            <X className="w-5 h-5" />
-          </button>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setTab('pay')}
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                tab === 'pay'
+                  ? 'bg-rose-500/25 border-rose-400 text-rose-100'
+                  : 'bg-[#081726] border-[#1f4263] text-slate-300'
+              }`}
+            >
+              Pagar con Bre-B
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('dev')}
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1 cursor-pointer ${
+                tab === 'dev'
+                  ? 'bg-amber-400/20 border-amber-300 text-amber-200'
+                  : 'bg-[#081726] border-[#1f4263] text-slate-300'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Verificación de Desarrollador</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Cerrar Bre-B"
+              className="min-w-[40px] min-h-[40px] rounded-xl bg-[#112c44] hover:bg-[#1a4163] text-slate-200 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto deck-scroll p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* Left: Official Credentials (NO QR) + Amount + Channels */}
-          <div className="lg:col-span-6 space-y-3">
-            <div className="rounded-xl bg-[#0b1f31] border border-emerald-500/35 p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Cuentas Oficiales Directas (Colombia)</span>
-                </div>
-                <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-[10px] font-bold text-emerald-200">
-                  {gatewayConfigured ? 'Wompi API Activa' : 'Nequi / Bre-B Directo'}
-                </span>
-              </div>
-
-              {/* Bre-B Key + Nequi Phone + Nequi Card (NO QR CODE) */}
-              <div className="space-y-2">
-                <div className="rounded-lg bg-[#06131f] border border-[#244a6e] p-2.5 flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                      Llave Bre-B Colombia
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto deck-scroll p-4">
+          {tab === 'pay' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              {/* Left: Bre-B Payment Form & My Requests */}
+              <div className="lg:col-span-7 space-y-3">
+                {/* Key card */}
+                <div className="rounded-xl bg-gradient-to-br from-[#102b44] to-[#081928] border border-amber-400/55 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <div className="text-[11px] uppercase tracking-wider font-bold text-amber-300">
+                        Llave Oficial Bre-B (Colombia)
+                      </div>
+                      <div className="font-mono-num text-xl font-extrabold text-white mt-0.5">
+                        {brebKey}
+                      </div>
+                      <div className="text-xs text-slate-300">
+                        Titular: <b className="text-slate-100">{creatorName}</b>
+                      </div>
                     </div>
-                    <div className="font-mono-num text-lg font-extrabold text-amber-300">
-                      {BRE_B_KEY}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyBrebKey}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{copiedKey ? '¡Copiada!' : 'Copiar Llave'}</span>
+                    </button>
                   </div>
+                  <p className="text-[11px] text-slate-300 leading-snug">
+                    1. Transfiere desde tu app bancaria usando la llave <b>{brebKey}</b>. 2. Elige si es{' '}
+                    <b>Donación</b> o <b>Vida Extra</b> y escribe tu referencia. 3. Tu solicitud quedará{' '}
+                    <b className="text-amber-300">En revisión</b> hasta que el desarrollador la valide.
+                  </p>
+                </div>
+
+                {/* Purpose Selection */}
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => copyValue('breb', BRE_B_KEY)}
-                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
+                    onClick={() => {
+                      setSelectedPurpose('donation');
+                      setAmountCop('20000');
+                    }}
+                    className={`min-h-[52px] p-2.5 rounded-xl border text-left cursor-pointer ${
+                      selectedPurpose === 'donation'
+                        ? 'bg-rose-500/20 border-rose-400 text-rose-100'
+                        : 'bg-[#0b1f31] border-[#1f4263] text-slate-300'
+                    }`}
                   >
-                    {copiedField === 'breb' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                    <span>{copiedField === 'breb' ? 'Copiada' : 'Copiar'}</span>
+                    <div className="text-xs font-extrabold flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                      <span>Donación de Apoyo</span>
+                    </div>
+                    <div className="text-[10.5px] text-slate-300 mt-0.5">
+                      Mecenas Dorado + Cofre si se aprueba
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPurpose('extra_life');
+                      setAmountCop('1000');
+                    }}
+                    className={`min-h-[52px] p-2.5 rounded-xl border text-left cursor-pointer ${
+                      selectedPurpose === 'extra_life'
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                        : 'bg-[#0b1f31] border-[#1f4263] text-slate-300'
+                    }`}
+                  >
+                    <div className="text-xs font-extrabold flex items-center gap-1.5">
+                      <Heart className="w-3.5 h-3.5 text-emerald-300" />
+                      <span>Vida Extra (+1 · 1.000 COP)</span>
+                    </div>
+                    <div className="text-[10.5px] text-slate-300 mt-0.5">
+                      Revive tu partida tras aprobación
+                    </div>
                   </button>
                 </div>
 
-                <div className="rounded-lg bg-[#06131f] border border-[#244a6e] p-2.5 flex items-center justify-between gap-2">
+                {/* Form */}
+                <form
+                  onSubmit={handleSubmitBreb}
+                  className="rounded-xl bg-[#0b1f31] border border-[#1f4263] p-3.5 space-y-2.5"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                        Tu Nombre / Capitán
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={36}
+                        value={donorName}
+                        onChange={(e) => setDonorName(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-[#071522] border border-[#22476a] text-xs text-slate-100"
+                        placeholder="Nombre del capitán"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                        Monto enviado (COP)
+                      </label>
+                      <input
+                        type="number"
+                        min={1000}
+                        step={1000}
+                        value={amountCop}
+                        onChange={(e) => setAmountCop(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-[#071522] border border-[#22476a] text-xs font-mono-num text-amber-300"
+                      />
+                    </div>
+                  </div>
+
                   <div>
-                    <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                      Número Nequi
-                    </div>
-                    <div className="font-mono-num text-base font-extrabold text-emerald-300">
-                      {NEQUI_NUMBER}
-                    </div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                      Referencia / Comprobante Bre-B *
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={64}
+                      required
+                      value={reference}
+                      onChange={(e) => setReference(e.target.value)}
+                      className="w-full min-h-[42px] px-3 py-1.5 rounded-lg bg-[#071522] border border-[#22476a] text-xs font-mono-num text-slate-100 focus:outline-none focus:border-amber-400"
+                      placeholder="Ej: M12345678 / CUS / últimos dígitos"
+                    />
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => copyValue('nequi', NEQUI_NUMBER)}
-                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#102940] hover:bg-[#173b5c] border border-[#2a557c] text-sky-200 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {copiedField === 'nequi' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                    <span>{copiedField === 'nequi' ? 'Copiado' : 'Copiar'}</span>
-                  </button>
-                </div>
 
-                <div className="rounded-lg bg-[#06131f] border border-[#244a6e] p-2.5 flex items-center justify-between gap-2">
                   <div>
-                    <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold flex items-center gap-1">
-                      <CreditCard className="w-3 h-3 text-sky-300" />
-                      <span>Tarjeta Nequi</span>
-                    </div>
-                    <div className="font-mono-num text-sm sm:text-base font-extrabold text-sky-200">
-                      {NEQUI_CARD_FORMATTED}
-                    </div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                      Nota opcional para el creador
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={140}
+                      value={message}
+                      onChange={(e) => setMessage(e.target.value)}
+                      className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-[#071522] border border-[#22476a] text-xs text-slate-100"
+                      placeholder="¡Gran juego pirata!"
+                    />
                   </div>
+
+                  {errorMsg && (
+                    <div className="rounded-lg bg-rose-950/60 border border-rose-500/60 px-3 py-2 text-xs text-rose-200">
+                      {errorMsg}
+                    </div>
+                  )}
+                  {feedbackMsg && (
+                    <div className="rounded-lg bg-amber-950/45 border border-amber-400/55 px-3 py-2 text-xs text-amber-100">
+                      {feedbackMsg}
+                    </div>
+                  )}
+
                   <button
-                    type="button"
-                    onClick={() => copyValue('card', NEQUI_CARD_RAW)}
-                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#102940] hover:bg-[#173b5c] border border-[#2a557c] text-sky-200 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
+                    type="submit"
+                    disabled={submitting}
+                    className="w-full min-h-[46px] rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-extrabold text-sm cursor-pointer"
                   >
-                    {copiedField === 'card' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                    <span>{copiedField === 'card' ? 'Copiada' : 'Copiar'}</span>
+                    {submitting
+                      ? 'Enviando comprobante...'
+                      : 'Enviar Referencia Bre-B (Queda En Revisión)'}
                   </button>
-                </div>
-              </div>
+                </form>
 
-              {/* Amount Presets */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-200">Monto a Transferir (COP)</span>
-                  <span className="font-mono-num font-bold text-emerald-300">
-                    {formatCop(effectiveAmount)}
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
-                  {AMOUNT_PRESETS.map((amt) => {
-                    const active = effectiveAmount === amt;
-                    return (
-                      <button
-                        key={amt}
-                        type="button"
-                        onClick={() => {
-                          setSelectedAmount(amt);
-                          setCustomAmount(String(amt));
-                        }}
-                        className={`min-h-[40px] px-2 py-1.5 rounded-lg text-xs font-mono-num font-bold border transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
-                            : 'bg-[#081726] border-[#1f4263] text-slate-300 hover:border-sky-400/60'
-                        }`}
-                      >
-                        ${(amt / 1000).toFixed(0)}k
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="flex items-center gap-2 pt-1">
-                  <span className="text-xs font-mono-num text-slate-400">COP $</span>
-                  <input
-                    type="number"
-                    min={purpose === 'extra_life' ? 5000 : 1000}
-                    step={1000}
-                    value={customAmount}
-                    onChange={(e) => setCustomAmount(e.target.value)}
-                    placeholder="Otro valor"
-                    className="flex-1 min-h-[44px] px-3 py-2 rounded-lg bg-[#06131f] border border-[#274f73] text-xs font-mono-num text-slate-100 focus:outline-none focus:border-emerald-400"
-                  />
-                </div>
-              </div>
-
-              {/* Channel Selector */}
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                  <Smartphone className="w-3.5 h-3.5 text-sky-300" />
-                  <span>Medio de Pago</span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {PAYMENT_CHANNELS.map((ch) => {
-                    const active = selectedChannel === ch.id;
-                    return (
-                      <button
-                        key={ch.id}
-                        type="button"
-                        onClick={() => setSelectedChannel(ch.id)}
-                        className={`min-h-[40px] px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
-                          active
-                            ? 'bg-sky-500/25 border-sky-400 text-sky-100'
-                            : 'bg-[#071522] border-[#1f4263] text-slate-300 hover:border-sky-400/50'
-                        }`}
-                      >
-                        {ch.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="rounded-lg bg-[#06131f] border border-[#1d3d5c] p-2.5 text-xs text-slate-300 leading-relaxed">
-                  <b className="text-amber-300">Instrucción ({activeChannelObj.label}):</b>{' '}
-                  {activeChannelObj.hint}
-                </div>
-              </div>
-
-              {/* Donor Perks */}
-              <div className="rounded-lg bg-amber-500/10 border border-amber-400/40 p-3 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
-                    <Sparkles className="w-4 h-4" />
-                    <span>Premios al Verificar el Pago</span>
+                {/* Player's Bre-B requests */}
+                <div className="rounded-xl bg-[#0b1f31] border border-[#1f4263] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-sky-300">
+                      Tus Solicitudes Bre-B
+                    </span>
+                    <button
+                      type="button"
+                      disabled={claiming || loading}
+                      onClick={() => void claimApprovedNow(false)}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#081726] hover:bg-[#112c45] border border-[#244c70] text-[11px] font-bold text-emerald-300 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${claiming || loading ? 'animate-spin' : ''}`} />
+                      <span>Comprobar Aprobación</span>
+                    </button>
                   </div>
+
+                  {myRequests.length === 0 ? (
+                    <p className="text-[11px] text-slate-400">
+                      Aún no enviaste comprobantes desde este perfil.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-44 overflow-y-auto deck-scroll">
+                      {myRequests.map((reqItem) => (
+                        <div
+                          key={reqItem.id}
+                          className="rounded-lg bg-[#071522] border border-[#193855] px-2.5 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-100 truncate">
+                              {reqItem.purpose === 'extra_life' ? '❤️ Vida Extra' : '🎁 Donación'} ·{' '}
+                              <span className="font-mono-num text-amber-300">
+                                ${reqItem.amountCop.toLocaleString('es-CO')} COP
+                              </span>
+                            </div>
+                            <div className="text-[10.5px] text-slate-400 font-mono-num truncate">
+                              Ref: {reqItem.reference} · {reqItem.code}
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10.5px] font-extrabold shrink-0 inline-flex items-center gap-1 ${
+                              reqItem.status === 'pending'
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-400/50'
+                                : reqItem.status === 'approved'
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/50'
+                                  : 'bg-rose-500/20 text-rose-300 border border-rose-400/50'
+                            }`}
+                          >
+                            {reqItem.status === 'pending' && (
+                              <>
+                                <Clock className="w-3 h-3" /> En revisión
+                              </>
+                            )}
+                            {reqItem.status === 'approved' && (
+                              <>
+                                <CheckCircle2 className="w-3 h-3" />{' '}
+                                {reqItem.claimedByClient ? 'Acreditado' : 'Aprobado'}
+                              </>
+                            )}
+                            {reqItem.status === 'rejected' && (
+                              <>
+                                <XCircle className="w-3 h-3" /> Rechazado
+                              </>
+                            )}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right: Mecenas Status & Wall */}
+              <div className="lg:col-span-5 space-y-3">
+                <div className="rounded-xl bg-[#0b1f31] border border-[#1f4263] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-amber-300">
+                      Aspecto Mecenas Dorado
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        donorUnlocked
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {donorUnlocked ? 'DESBLOQUEADO' : 'BLOQUEADO'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-snug">
+                    Se desbloquea cuando el desarrollador aprueba premios por donación sobre tu comprobante Bre-B.
+                  </p>
                   {donorUnlocked && (
                     <button
                       type="button"
                       onClick={onToggleDonorSkin}
-                      className={`px-2.5 py-1 rounded text-[11px] font-bold border cursor-pointer ${
-                        donorSkinEnabled
-                          ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
-                          : 'bg-[#081726] border-[#29537a] text-slate-300'
-                      }`}
+                      className="w-full min-h-[40px] rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/60 text-amber-200 font-bold text-xs cursor-pointer"
                     >
-                      {donorSkinEnabled ? 'Skin Mecenas: ACTIVA' : 'Skin Mecenas: OFF'}
+                      {donorSkinEnabled
+                        ? '✨ Skin Dorada Activa (Pulsa para alternar)'
+                        : 'Activar Skin Dorada Mecenas'}
                     </button>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-200">
-                  {purpose === 'extra_life'
-                    ? 'Al verificarse el pago: +1 Vida Extra inmediata + Aspecto Dorado y Título Mecenas.'
-                    : 'Al verificarse el pago: Refugio Santuario Dorado, Capitán Dorado y Título Mecenas del Horizonte.'}
-                </p>
-              </div>
-            </div>
-          </div>
 
-          {/* Right: 2-Step Verification Form + Creator Review Console + Supporters Wall */}
-          <div className="lg:col-span-6 space-y-3 flex flex-col">
-            <form
-              onSubmit={handleVerifyPayment}
-              className="rounded-xl bg-[#0b1f31] border border-[#1f4263] p-3.5 space-y-2.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Verificación Real de Pago</span>
-                </div>
-                {activeIntent && (
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-mono-num font-bold ${
-                      activeIntent.status === 'verified'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : activeIntent.status === 'awaiting_review'
-                          ? 'bg-amber-500/20 text-amber-200'
-                          : activeIntent.status === 'rejected'
-                            ? 'bg-rose-500/20 text-rose-300'
-                            : 'bg-sky-500/20 text-sky-200'
-                    }`}
-                  >
-                    {activeIntent.code} ·{' '}
-                    {activeIntent.status === 'verified'
-                      ? 'VERIFICADO'
-                      : activeIntent.status === 'awaiting_review'
-                        ? 'EN REVISIÓN'
-                        : activeIntent.status === 'rejected'
-                          ? 'RECHAZADO'
-                          : 'PENDIENTE'}
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    Tu Nombre o Capitán
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={32}
-                    value={donorName}
-                    onChange={(e) => setDonorName(e.target.value)}
-                    placeholder="Ej. Capitán Mateo"
-                    className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-[#06131f] border border-[#274f73] text-xs text-slate-100 focus:outline-none focus:border-amber-400"
-                  />
-                </div>
-                <div className="flex items-end">
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={handleCreateIntent}
-                    className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-extrabold text-xs cursor-pointer"
-                  >
-                    {activeIntent ? `Nueva Orden (${activeIntent.code})` : '1. Generar Orden MM-...'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    Comprobante / CUS / ID Wompi *
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={32}
-                    value={reference}
-                    onChange={(e) => setReference(e.target.value)}
-                    placeholder="Ej. M94827104 o ID Wompi"
-                    className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-[#06131f] border border-[#274f73] text-xs font-mono-num text-slate-100 focus:outline-none focus:border-amber-400"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    Últimos 4 dígitos tarjeta (opc.)
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={19}
-                    value={cardLast4}
-                    onChange={(e) => setCardLast4(e.target.value)}
-                    placeholder="Ej. 7220"
-                    className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-[#06131f] border border-[#274f73] text-xs font-mono-num text-slate-100 focus:outline-none focus:border-amber-400"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                  Mensaje para {GAME_CREATOR_NAME} (opcional)
-                </label>
-                <input
-                  type="text"
-                  maxLength={120}
-                  value={message}
-                  onChange={(e) => setMessage(e.target.value)}
-                  placeholder="¡Gran juego! Apoyo al desarrollo..."
-                  className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-[#06131f] border border-[#274f73] text-xs text-slate-100 focus:outline-none focus:border-amber-400"
-                />
-              </div>
-
-              {errorMsg && (
-                <div className="rounded-lg bg-rose-500/15 border border-rose-500/40 px-3 py-2 text-xs text-rose-200 flex items-start gap-1.5">
-                  <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                  <span>{errorMsg}</span>
-                </div>
-              )}
-
-              {infoNotice && (
-                <div className="rounded-lg bg-amber-500/15 border border-amber-400/45 px-3 py-2 text-xs text-amber-200 flex items-start gap-1.5">
-                  <Clock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                  <span>{infoNotice}</span>
-                </div>
-              )}
-
-              {successNotice && (
-                <div className="rounded-lg bg-emerald-500/15 border border-emerald-400/40 px-3 py-2 text-xs text-emerald-200 flex items-start gap-1.5">
-                  <Sparkles className="w-4 h-4 shrink-0 text-amber-300 mt-0.5" />
-                  <span>{successNotice}</span>
-                </div>
-              )}
-
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="submit"
-                  disabled={submitting || !activeIntent}
-                  className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 font-extrabold text-xs cursor-pointer transition-colors"
-                >
-                  {submitting
-                    ? 'Validando...'
-                    : `2. Verificar Comprobante (${formatCop(Math.max(1000, effectiveAmount))})`}
-                </button>
-                <button
-                  type="button"
-                  onClick={checkPendingProfileRewards}
-                  title="Comprobar si ya te aprobaron pagos anteriores"
-                  className="min-h-[44px] px-3 py-2 rounded-xl bg-[#102940] hover:bg-[#173b5c] border border-[#2a557c] text-sky-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Reclamar</span>
-                </button>
-              </div>
-            </form>
-
-            {/* Creator Verification Panel (PIN Protected) */}
-            <div className="rounded-xl bg-[#091a2a] border border-[#1f4263] p-3 space-y-2">
-              <button
-                type="button"
-                onClick={() => setCreatorPanelOpen((v) => !v)}
-                className="w-full flex items-center justify-between text-xs font-bold text-slate-300 hover:text-amber-300 cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Panel del Creador (Confirmar transferencias Nequi / Bre-B)</span>
-                </span>
-                <span>{creatorPanelOpen ? 'Ocultar' : 'Abrir'}</span>
-              </button>
-
-              {creatorPanelOpen && (
-                <div className="space-y-2 pt-1 border-t border-[#183550]">
-                  <div className="flex gap-2">
-                    <input
-                      type="password"
-                      value={creatorPin}
-                      onChange={(e) => setCreatorPin(e.target.value)}
-                      placeholder="PIN del creador (CREATOR_VERIFY_PIN)"
-                      className="flex-1 min-h-[40px] px-2.5 py-1.5 rounded-lg bg-[#06131f] border border-[#274f73] text-xs text-slate-100"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleLoadCreatorQueue}
-                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer"
-                    >
-                      Revisar
-                    </button>
+                <div className="rounded-xl bg-[#0b1f31] border border-[#1f4263] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-rose-300">
+                      Muro de Mecenas Bre-B
+                    </span>
+                    <span className="text-[11px] font-mono-num text-amber-300 font-bold">
+                      {supporterCount} aportes · ${totalCop.toLocaleString('es-CO')} COP
+                    </span>
                   </div>
-                  {creatorMsg && <div className="text-[11px] text-sky-300">{creatorMsg}</div>}
-                  <div className="space-y-1.5 max-h-40 overflow-y-auto deck-scroll">
-                    {creatorQueue.map((q) => (
-                      <div
-                        key={q.id}
-                        className="rounded-lg bg-[#06131f] border border-[#1b3c58] p-2 flex items-center justify-between gap-2 text-[11px]"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-bold text-slate-100 truncate">
-                            {q.code} · {q.donorName} ({formatCop(q.amountCop)})
-                          </div>
-                          <div className="font-mono-num text-slate-400 truncate">
-                            Ref: {q.reference || '—'} · {q.purpose === 'extra_life' ? 'Vida Extra' : 'Donación'} · [{q.status}]
-                          </div>
-                        </div>
-                        {q.status === 'awaiting_review' && (
-                          <div className="flex gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleCreatorDecision(q.id, 'approve')}
-                              className="px-2 py-1 rounded bg-emerald-500 text-slate-950 font-bold cursor-pointer"
-                            >
-                              Aprobar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleCreatorDecision(q.id, 'reject')}
-                              className="px-2 py-1 rounded bg-rose-600 text-white font-bold cursor-pointer"
-                            >
-                              Rechazar
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Supporters Wall */}
-            <div className="rounded-xl bg-[#0b1f31] border border-[#1f4263] p-3.5 flex-1 flex flex-col min-h-[170px]">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#193855]">
-                <div>
-                  <h3 className="text-xs font-bold text-slate-100">Muro de Apoyos Verificados</h3>
-                  <p className="text-[10px] text-slate-400">
-                    {supporterCount} {supporterCount === 1 ? 'apoyo verificado' : 'apoyos verificados'}
-                  </p>
-                </div>
-                <div className="px-2.5 py-1 rounded bg-emerald-500/15 border border-emerald-400/35 text-xs font-mono-num font-bold text-emerald-300">
-                  Total: {formatCop(totalCop)}
-                </div>
-              </div>
-
-              <div className="mt-2 flex-1 overflow-y-auto deck-scroll space-y-1.5 max-h-[190px]">
-                {loading && donations.length === 0 ? (
-                  <div className="text-xs text-slate-400 py-4 text-center">Cargando...</div>
-                ) : donations.length === 0 ? (
-                  <div className="text-xs text-slate-400 py-5 text-center leading-relaxed">
-                    Aún no hay apoyos verificados. ¡Transfiere a Bre-B{' '}
-                    <span className="font-mono-num text-emerald-300">{BRE_B_KEY}</span> o Nequi{' '}
-                    <span className="font-mono-num text-sky-300">{NEQUI_NUMBER}</span> y valida tu recibo!
-                  </div>
-                ) : (
-                  donations.map((d) => (
-                    <div
-                      key={d.id}
-                      className="rounded-lg bg-[#071522] border border-[#1c3d5b] px-2.5 py-2 flex items-start justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-bold text-slate-100 truncate">
-                            {d.donorName}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/30 text-[9px] text-sky-200">
-                            {d.channel}
-                          </span>
-                          {d.reference && (
-                            <span className="text-[9px] font-mono-num text-slate-400">
-                              Ref: {d.reference}
+                  {donations.length === 0 ? (
+                    <p className="text-xs text-slate-400 py-3 text-center">
+                      Sé el primer capitán verificado por Bre-B en figurar en este muro.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-72 overflow-y-auto deck-scroll">
+                      {donations.map((d) => (
+                        <div
+                          key={d.id}
+                          className="rounded-lg bg-[#071522] border border-[#173652] px-2.5 py-2 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-amber-200 truncate">{d.donorName}</span>
+                            <span className="font-mono-num text-emerald-300 font-bold shrink-0">
+                              ${(d.amountCop || 0).toLocaleString('es-CO')} COP
                             </span>
+                          </div>
+                          {d.message && (
+                            <p className="text-[10.5px] text-slate-300 mt-0.5 italic">“{d.message}”</p>
                           )}
                         </div>
-                        {d.message && (
-                          <p className="text-[11px] text-slate-300 mt-0.5 break-words">
-                            “{d.message}”
-                          </p>
-                        )}
-                      </div>
-                      <div className="text-right shrink-0">
-                        <div className="font-mono-num text-xs font-bold text-emerald-300">
-                          {formatCop(d.amountCop)}
-                        </div>
-                        <div className="text-[9px] text-slate-500">
-                          {new Date(d.createdAt).toLocaleDateString('es-CO')}
-                        </div>
-                      </div>
+                      ))}
                     </div>
-                  ))
-                )}
+                  )}
+                </div>
               </div>
             </div>
-          </div>
+          ) : (
+            /* Developer Verification Panel */
+            <div className="max-w-3xl mx-auto space-y-4">
+              {!devToken ? (
+                <form
+                  onSubmit={handleDevAuth}
+                  className="rounded-xl bg-[#0b1f31] border border-amber-400/50 p-5 space-y-3"
+                >
+                  <div className="flex items-center gap-2 text-amber-300 font-bold text-sm">
+                    <Lock className="w-4 h-4" />
+                    <span>Acceso Exclusivo · Verificación de Desarrollador</span>
+                  </div>
+                  <p className="text-xs text-slate-300">
+                    Ingresa la clave única de desarrollador en el servidor para revisar comprobantes Bre-B y
+                    decidir si otorgar Vida Extra y/o Premios por Donación.
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="password"
+                      value={devPasskey}
+                      onChange={(e) => setDevPasskey(e.target.value)}
+                      placeholder="Clave única de desarrollador"
+                      className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-[#071522] border border-[#244c70] text-sm text-slate-100 focus:outline-none focus:border-amber-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={devLoading}
+                      className="min-h-[44px] px-5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm cursor-pointer"
+                    >
+                      {devLoading ? 'Verificando...' : 'Desbloquear Panel'}
+                    </button>
+                  </div>
+                  {devMsg && (
+                    <div className="rounded-lg bg-rose-950/60 border border-rose-500/60 px-3 py-2 text-xs text-rose-200">
+                      {devMsg}
+                    </div>
+                  )}
+                </form>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 text-sm font-bold text-emerald-300">
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Panel de Verificación Bre-B Activo</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={devLoading}
+                      onClick={() => void loadDevRequests(devToken)}
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0b1f31] border border-[#244c70] text-xs font-bold text-sky-300 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${devLoading ? 'animate-spin' : ''}`} />
+                      <span>Actualizar Cola</span>
+                    </button>
+                  </div>
+
+                  {devMsg && (
+                    <div className="rounded-lg bg-emerald-950/50 border border-emerald-500/50 px-3 py-2 text-xs text-emerald-200">
+                      {devMsg}
+                    </div>
+                  )}
+
+                  {devRequests.length === 0 ? (
+                    <div className="rounded-xl bg-[#0b1f31] border border-[#1f4263] p-6 text-center text-xs text-slate-400">
+                      No hay solicitudes Bre-B registradas por ahora.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {devRequests.map((reqItem) => {
+                        const choice = devChoices[reqItem.id] || {
+                          grantExtraLife: reqItem.purpose === 'extra_life',
+                          grantDonationRewards: reqItem.purpose === 'donation',
+                        };
+                        return (
+                          <div
+                            key={reqItem.id}
+                            className="rounded-xl bg-[#0b1f31] border border-[#1f4263] p-3.5 space-y-2.5"
+                          >
+                            <div className="flex items-start justify-between gap-2 flex-wrap">
+                              <div>
+                                <div className="text-sm font-extrabold text-slate-100">
+                                  {reqItem.donorName}{' '}
+                                  <span className="font-mono-num text-amber-300">
+                                    · ${reqItem.amountCop.toLocaleString('es-CO')} COP
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-slate-300 font-mono-num">
+                                  Ref: <b>{reqItem.reference}</b> · Solicitud: {reqItem.purpose === 'extra_life' ? 'Vida Extra' : 'Donación'} · {reqItem.code}
+                                </div>
+                                {reqItem.message && (
+                                  <div className="text-[11px] text-slate-400 italic mt-0.5">
+                                    “{reqItem.message}”
+                                  </div>
+                                )}
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[11px] font-extrabold ${
+                                  reqItem.status === 'pending'
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : reqItem.status === 'approved'
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-rose-500/20 text-rose-300'
+                                }`}
+                              >
+                                {reqItem.status === 'pending'
+                                  ? 'En revisión'
+                                  : reqItem.status === 'approved'
+                                    ? 'Aprobado'
+                                    : 'Rechazado'}
+                              </span>
+                            </div>
+
+                            {/* Sí / No controls for Extra Life & Donation Rewards */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                              <div className="rounded-lg bg-[#071522] border border-[#193855] p-2 flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-200">Dar Vida Extra</span>
+                                <div className="flex gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDevChoices((prev) => ({
+                                        ...prev,
+                                        [reqItem.id]: { ...choice, grantExtraLife: true },
+                                      }))
+                                    }
+                                    className={`px-2.5 py-1 rounded text-[11px] font-extrabold cursor-pointer ${
+                                      choice.grantExtraLife
+                                        ? 'bg-emerald-500 text-slate-950'
+                                        : 'bg-[#0f253a] text-slate-300'
+                                    }`}
+                                  >
+                                    Sí
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDevChoices((prev) => ({
+                                        ...prev,
+                                        [reqItem.id]: { ...choice, grantExtraLife: false },
+                                      }))
+                                    }
+                                    className={`px-2.5 py-1 rounded text-[11px] font-extrabold cursor-pointer ${
+                                      !choice.grantExtraLife
+                                        ? 'bg-slate-600 text-white'
+                                        : 'bg-[#0f253a] text-slate-300'
+                                    }`}
+                                  >
+                                    No
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="rounded-lg bg-[#071522] border border-[#193855] p-2 flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-200">
+                                  Premios Donación
+                                </span>
+                                <div className="flex gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDevChoices((prev) => ({
+                                        ...prev,
+                                        [reqItem.id]: { ...choice, grantDonationRewards: true },
+                                      }))
+                                    }
+                                    className={`px-2.5 py-1 rounded text-[11px] font-extrabold cursor-pointer ${
+                                      choice.grantDonationRewards
+                                        ? 'bg-amber-400 text-slate-950'
+                                        : 'bg-[#0f253a] text-slate-300'
+                                    }`}
+                                  >
+                                    Sí
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDevChoices((prev) => ({
+                                        ...prev,
+                                        [reqItem.id]: { ...choice, grantDonationRewards: false },
+                                      }))
+                                    }
+                                    className={`px-2.5 py-1 rounded text-[11px] font-extrabold cursor-pointer ${
+                                      !choice.grantDonationRewards
+                                        ? 'bg-slate-600 text-white'
+                                        : 'bg-[#0f253a] text-slate-300'
+                                    }`}
+                                  >
+                                    No
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={devLoading}
+                                onClick={() => void handleDevDecision(reqItem.id, 'reject')}
+                                className="min-h-[36px] px-3 py-1 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/60 text-xs font-bold text-rose-200 cursor-pointer"
+                              >
+                                Rechazar
+                              </button>
+                              <button
+                                type="button"
+                                disabled={devLoading}
+                                onClick={() => void handleDevDecision(reqItem.id, 'approve')}
+                                className="min-h-[36px] px-4 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer"
+                              >
+                                Confirmar Decisión
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -23,10 +23,14 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { computeSurvivalScore } from '../game/constants';
-import { COUNTRY_OPTIONS, getSeaRankInfo } from '../game/socialAndKingdoms';
+import { ACHIEVEMENTS_CATALOG } from '../game/destinyTree';
+import { ROGER_HISTORICAL_LEGEND } from '../game/factionDirector';
+import { computePlayerOnePieceProgress } from '../game/onePieceEndgame';
+import { COUNTRY_OPTIONS, TITLES_CATALOG, TITLE_MAP, getSeaRankInfo } from '../game/socialAndKingdoms';
+import { pickCreatorSupportPrompt } from '../game/supportPrompts';
 import type { LeaderboardEntry, PersistentState } from '../game/types';
 import { CustomSelect } from './CustomSelect';
-import { BRE_B_KEY, GAME_CREATOR_NAME } from './DonationModal';
+import { GAME_CREATOR_NAME } from './DonationModal';
 import { PullToRefresh } from './PullToRefresh';
 
 interface ProfileLeaderboardModalProps {
@@ -98,6 +102,7 @@ export function ProfileLeaderboardModal({
 
   const currentScore = computeSurvivalScore(state);
   const maxScore = Math.max(state.playerProfile.maxScore, currentScore);
+  const onePiecePct = computePlayerOnePieceProgress(state);
 
   const myIndex = useMemo(
     () => leaderboard.findIndex((p) => p.id === state.playerProfile.id),
@@ -143,7 +148,7 @@ export function ProfileLeaderboardModal({
 
   const handleSaveSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const cleanName = nameInput.trim().slice(0, 22) || 'Capitán Náufrago';
+    const cleanName = nameInput.trim().slice(0, 22) || 'Lufro D. Marea';
     const cleanCountry = countryInput || 'CO';
     setNameInput(cleanName);
     onSaveProfile(cleanName, cleanCountry);
@@ -245,9 +250,9 @@ export function ProfileLeaderboardModal({
               </h3>
               <p className="text-xs sm:text-sm text-slate-200 mt-2 max-w-xl mx-auto leading-relaxed">
                 Obra original creada por <b className="text-amber-200">{GAME_CREATOR_NAME}</b>:
-                narrativa de <span className="text-sky-300 font-semibold">El Océano de las Cenizas Saladas</span>,
-                construcción imperial AoE, buques de guerra nucleares, fragmentos divinos y combates contra
-                piratas y leviatanes.
+                narrativa de <span className="text-sky-300 font-semibold">La Gran Línea del Horizonte</span>,
+                construcción imperial AoE, buques de guerra avanzados, fragmentos divinos y combates contra
+                piratas y Reyes del Mar.
               </p>
             </div>
 
@@ -259,7 +264,7 @@ export function ProfileLeaderboardModal({
                 </div>
                 <div className="text-xs font-bold text-slate-100">{GAME_CREATOR_NAME}</div>
                 <p className="text-[11px] text-slate-400">
-                  Cinemática de inicio nadando a la deriva, encuentro con la Vice-Capitana Vega, misiones morales y diálogos vivos.
+                  Cinemática de inicio nadando a la deriva, encuentro con Vega, misiones morales y diálogos vivos.
                 </p>
               </div>
               <div className="rounded-xl bg-[#0b1f31] border border-[#1f4263] p-3.5 space-y-1">
@@ -269,7 +274,7 @@ export function ProfileLeaderboardModal({
                 </div>
                 <div className="text-xs font-bold text-slate-100">{GAME_CREATOR_NAME}</div>
                 <p className="text-[11px] text-slate-400">
-                  Construcción de pueblos/imperios, buque nuclear, forja con NPCs especializados y donaciones Bre-B ({BRE_B_KEY}).
+                  Construcción de pueblos/imperios, buque avanzado, forja con NPCs especializados y apoyo directo vía Bre-B (@3155552964).
                 </p>
               </div>
             </div>
@@ -310,10 +315,14 @@ export function ProfileLeaderboardModal({
                   </span>
                 </div>
                 <div className="text-[10px] text-slate-300">
-                  Jerarquía del Ranking: <b className="text-amber-300">#1 Rey de los Piratas</b> ·{' '}
-                  <b className="text-rose-300">#2–5 Emperador del Mar</b> ·{' '}
-                  <b className="text-purple-300">#6–12 Guerrero del Mar</b> ·{' '}
-                  <b className="text-sky-300">#13+ Súper Nova</b> (aparte de tu Título equipado).
+                  Jerarquía Activa: <b className="text-amber-300">#1 Rey Pirata (1)</b> ·{' '}
+                  <b className="text-rose-300">#2–5 Emperador del Mar (máx. 4)</b> ·{' '}
+                  <b className="text-indigo-300">#6–12 Guerrero del Mar (máx. 7)</b> ·{' '}
+                  <b className="text-purple-300">#13–22 Supernova (máx. 10)</b> ·{' '}
+                  <b className="text-sky-300">#23+ Pirata Novato</b>.
+                </div>
+                <div className="text-[10.5px] font-mono-num text-cyan-200 font-bold">
+                  🧭 Ruta al One Pice: {onePiecePct}% completada
                 </div>
                 <p className="text-[11px] text-slate-200 leading-snug">
                   {myIndex === 0
@@ -413,13 +422,91 @@ export function ProfileLeaderboardModal({
                 <div className="rounded-lg bg-[#071522] border border-[#18344d] p-2">
                   <div className="text-[10px] text-slate-400">Logros / Títulos</div>
                   <div className="font-mono-num text-xs font-bold text-amber-300 mt-0.5">
-                    {state.achievementsUnlocked.length} logros · {state.unlockedTitles.length} tít.
+                    {state.achievementsUnlocked.length}/{ACHIEVEMENTS_CATALOG.length} logros · {state.unlockedTitles.length}/{TITLES_CATALOG.length} tít.
                   </div>
                 </div>
                 <div className="rounded-lg bg-[#071522] border border-[#18344d] p-2">
                   <div className="text-[10px] text-slate-400">Recompensa</div>
                   <div className="font-mono-num text-xs font-bold text-rose-300 mt-0.5">
-                    {(state.bounty / 1000000).toFixed(1)}M B
+                    {state.bounty > 0 ? `${(state.bounty / 1000000).toFixed(1)}M B` : '0 B · Sin cartel'}
+                  </div>
+                </div>
+                {(() => {
+                  const sp = pickCreatorSupportPrompt(state.dayCount || 1, 'profile');
+                  return (
+                    <div className="col-span-2 rounded-lg bg-[#081726] border border-amber-400/25 px-2.5 py-2 text-[10.5px] text-slate-300 leading-snug">
+                      <span className="font-bold text-amber-300">{sp.title}: </span>
+                      {sp.body}
+                    </div>
+                  );
+                })()}
+                <div className="col-span-2 rounded-lg bg-[#071522] border border-[#18344d] p-2 space-y-1.5">
+                  <div className="text-[10px] text-amber-300 font-bold">
+                    Títulos & Logros Obtenidos
+                  </div>
+                  {state.unlockedTitles.length === 0 && state.achievementsUnlocked.length === 0 ? (
+                    <p className="text-[10px] text-slate-400">
+                      Aún no tienes títulos ni logros. Revisa los requisitos aquí abajo para ganarlos en alta mar.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1">
+                      {state.unlockedTitles.slice(0, 6).map((tid) => (
+                        <span
+                          key={tid}
+                          className="px-1.5 py-0.5 rounded bg-amber-400/15 border border-amber-400/40 text-[9.5px] font-semibold text-amber-200"
+                        >
+                          🎖️ {TITLE_MAP[tid]?.name || tid}
+                        </span>
+                      ))}
+                      {state.achievementsUnlocked.slice(0, 6).map((aid) => {
+                        const def = ACHIEVEMENTS_CATALOG.find((a) => a.id === aid);
+                        return (
+                          <span
+                            key={aid}
+                            className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-[9.5px] font-semibold text-emerald-200"
+                          >
+                            🏆 {def?.title || aid}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="col-span-2 rounded-lg bg-[#071522] border border-[#18344d] p-2 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-bold text-cyan-300">
+                    <span>Catálogo de Títulos y Cómo Conseguirlos</span>
+                    <span className="font-mono-num text-slate-400">
+                      {state.unlockedTitles.length}/{TITLES_CATALOG.length}
+                    </span>
+                  </div>
+                  <div className="max-h-36 overflow-y-auto deck-scroll space-y-1 pr-1">
+                    {TITLES_CATALOG.map((td) => {
+                      const has = state.unlockedTitles.includes(td.id);
+                      const isActive = state.activeTitleId === td.id;
+                      return (
+                        <div
+                          key={td.id}
+                          className={`rounded border px-2 py-1 text-[10px] ${
+                            has
+                              ? 'bg-emerald-500/10 border-emerald-400/40 text-slate-100'
+                              : 'bg-[#05101b] border-[#15314a] text-slate-400'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className={`font-bold ${has ? 'text-amber-300' : 'text-slate-300'}`}>
+                              {has ? '✓ ' : '🔒 '}
+                              {td.name}
+                              {isActive ? ' (Equipado)' : ''}
+                            </span>
+                            <span className="text-[9px] font-mono-num text-cyan-300">{td.bonusText}</span>
+                          </div>
+                          <div className="text-[9.5px] text-slate-300/90 mt-0.5">
+                            Requisito: {td.requirementText}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -427,6 +514,44 @@ export function ProfileLeaderboardModal({
 
             {/* Right: Observable World Leaderboard */}
             <div className="lg:col-span-7 flex flex-col min-h-0 space-y-2.5">
+              {/* Historical Memorial of Rogerio D. Oro (Deceased, Excluded from Active Ranking) */}
+              <div className="rounded-xl bg-gradient-to-r from-[#1a1306] via-[#121622] to-[#0a1a2b] border border-amber-500/45 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[9px] font-extrabold text-amber-200 uppercase">
+                      🕯️ Leyenda Histórica (Fallecido)
+                    </span>
+                    <span className="text-xs font-extrabold text-amber-300">
+                      [{ROGER_HISTORICAL_LEGEND.clanTag}] {ROGER_HISTORICAL_LEGEND.name}
+                    </span>
+                    <span className="text-[10px] text-slate-300">· {ROGER_HISTORICAL_LEGEND.shipClass}</span>
+                  </div>
+                  <div className="text-[10px] text-slate-300 italic mt-0.5">
+                    {ROGER_HISTORICAL_LEGEND.legacyQuote}
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-[9.5px] text-amber-200/80 uppercase font-bold">
+                    {ROGER_HISTORICAL_LEGEND.titleName}
+                  </div>
+                  <div className="font-mono-num text-xs font-extrabold text-amber-300">
+                    {ROGER_HISTORICAL_LEGEND.bounty.toLocaleString()} B
+                  </div>
+                </div>
+              </div>
+
+              {state.onePieceWinner && (
+                <div className="rounded-xl bg-gradient-to-r from-amber-500/20 via-yellow-500/15 to-cyan-500/15 border border-amber-400/70 px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+                  <div className="text-xs font-extrabold text-amber-200">
+                    👑 ONE PICE CONQUISTADO · {state.onePieceWinner.winnerName}{' '}
+                    {state.onePieceWinner.isBot ? '(BOT)' : '(Capitán)'} · Día {state.onePieceWinner.day}
+                  </div>
+                  <span className="text-[10px] font-mono-num text-cyan-200">
+                    {(state.onePieceWinner.bounty / 1_000_000).toFixed(0)}M B · Mundo abierto activo
+                  </span>
+                </div>
+              )}
+
               {top3.length > 0 && (
                 <div className="grid grid-cols-3 gap-2">
                   {top3.map((leader, idx) => {
@@ -456,12 +581,17 @@ export function ProfileLeaderboardModal({
                           {leader.clanTag ? `[${leader.clanTag}] ` : ''}
                           {leader.name}
                         </span>
+                        {leader.isBot && (
+                          <span className="px-1 py-0.2 rounded bg-cyan-500/25 border border-cyan-400/50 text-[8.5px] font-extrabold text-cyan-200 shrink-0">
+                            BOT
+                          </span>
+                        )}
                       </div>
                       <div className={`text-[10px] font-bold truncate ${seaRank.textClass}`}>
                         {seaRank.icon} {seaRank.label}
                       </div>
                       <div className="text-[10px] text-slate-400 truncate">
-                        Tít: {leader.titleName || 'Náufrago'} · {leader.achievementsCount ?? 0}🏆
+                        Tít: {leader.titleName || 'Sin título aún'} · {leader.achievementsCount ?? 0}🏆
                       </div>
                       <div className="font-mono-num text-xs font-extrabold text-amber-300 mt-1">
                         {leader.maxScore.toLocaleString()} pts
@@ -522,6 +652,11 @@ export function ProfileLeaderboardModal({
                             {inspectedEntry.clanTag ? `[${inspectedEntry.clanTag}] ` : ''}
                             {inspectedEntry.name}
                           </span>
+                          {inspectedEntry.isBot && (
+                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/25 border border-cyan-400/55 text-[9px] font-extrabold text-cyan-200">
+                              BOT · {inspectedEntry.botRoleLabel || 'Capitán NPC'}
+                            </span>
+                          )}
                           {(inspectedEntry.flameTier || 0) > 0 && (
                             <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[9px] font-bold text-amber-200">
                               <Flame className="w-2.5 h-2.5" /> Llama Nv.{inspectedEntry.flameTier}
@@ -545,7 +680,7 @@ export function ProfileLeaderboardModal({
                           </span>
                         </div>
                         <div className="text-[11px] text-amber-200">
-                          Puesto en el Mar: <b className={getSeaRankInfo(leaderboard.findIndex((p) => p.id === inspectedEntry.id) + 1).textClass}>{getSeaRankInfo(leaderboard.findIndex((p) => p.id === inspectedEntry.id) + 1).icon} {getSeaRankInfo(leaderboard.findIndex((p) => p.id === inspectedEntry.id) + 1).label}</b> · Título: <b>{inspectedEntry.titleName || 'Náufrago'}</b> · País: {inspectedEntry.country}
+                          Puesto en el Mar: <b className={getSeaRankInfo(leaderboard.findIndex((p) => p.id === inspectedEntry.id) + 1).textClass}>{getSeaRankInfo(leaderboard.findIndex((p) => p.id === inspectedEntry.id) + 1).icon} {getSeaRankInfo(leaderboard.findIndex((p) => p.id === inspectedEntry.id) + 1).label}</b> · Título: <b>{inspectedEntry.titleName || 'Sin título aún'}</b> · País: {inspectedEntry.country}
                         </div>
                       </div>
                     </div>
@@ -583,6 +718,27 @@ export function ProfileLeaderboardModal({
                       </span>
                     </div>
                   </div>
+                  {((inspectedEntry.unlockedTitlesPreview?.length || 0) > 0 ||
+                    (inspectedEntry.unlockedAchievementsPreview?.length || 0) > 0) && (
+                    <div className="pt-1 border-t border-[#183854] flex flex-wrap gap-1">
+                      {(inspectedEntry.unlockedTitlesPreview || []).map((tName) => (
+                        <span
+                          key={tName}
+                          className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-[9.5px] font-semibold text-amber-200"
+                        >
+                          🎖️ {tName}
+                        </span>
+                      ))}
+                      {(inspectedEntry.unlockedAchievementsPreview || []).map((aName) => (
+                        <span
+                          key={aName}
+                          className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-[9.5px] font-semibold text-emerald-200"
+                        >
+                          🏆 {aName}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -650,13 +806,29 @@ export function ProfileLeaderboardModal({
                                   {entry.clanTag ? `[${entry.clanTag}] ` : ''}
                                   {entry.name}
                                 </span>
+                                {entry.isBot && (
+                                  <span className="px-1 py-0.2 rounded bg-cyan-500/25 border border-cyan-400/50 text-[8.5px] font-extrabold text-cyan-200 shrink-0">
+                                    BOT
+                                  </span>
+                                )}
                                 {entry.donorUnlocked && (
                                   <Heart className="w-3 h-3 text-rose-400 shrink-0" />
                                 )}
                               </div>
                               <div className="font-mono-num text-[10px] text-slate-400 pl-3.5 truncate">
-                                <span className={`font-bold ${seaRank.textClass}`}>{seaRank.icon} {seaRank.label}</span> · {entry.titleName || 'Náufrago'} · {entry.achievementsCount ?? 0}🏆
+                                <span className={`font-bold ${seaRank.textClass}`}>{seaRank.icon} {seaRank.label}</span> · {entry.titleName || 'Sin título aún'} · {entry.achievementsCount ?? 0}🏆 · {entry.titlesCount ?? 0}🎖️
                               </div>
+                              {((entry.unlockedAchievementsPreview?.length || 0) > 0 ||
+                                (entry.unlockedTitlesPreview?.length || 0) > 0) && (
+                                <div className="pl-3.5 text-[9.5px] text-emerald-300/90 truncate">
+                                  {(entry.unlockedAchievementsPreview || []).slice(0, 2).map((a) => `🏆 ${a}`).join(' · ')}
+                                  {(entry.unlockedAchievementsPreview?.length || 0) > 0 &&
+                                  (entry.unlockedTitlesPreview?.length || 0) > 0
+                                    ? ' · '
+                                    : ''}
+                                  {(entry.unlockedTitlesPreview || []).slice(0, 1).map((t) => `🎖️ ${t}`).join('')}
+                                </div>
+                              )}
                             </div>
                             <div className="col-span-2 text-center font-mono-num text-[11px] font-bold text-sky-300">
                               {entry.country}

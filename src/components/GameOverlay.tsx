@@ -1,29 +1,22 @@
 import {
   Award,
   BookmarkCheck,
-  Flame,
   Globe,
   Heart,
-  Maximize2,
-  Minimize2,
   Play,
-  RotateCcw,
   ShieldAlert,
-  Skull,
   Sliders,
   UserCheck,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import {
-  DIFFICULTY_CATALOG,
   MAX_FREE_DEATHS,
-  getDifficultyModifiers,
   getRemainingLives,
 } from '../game/constants';
 import { t } from '../game/i18n';
+import type { RoomUiSnapshot } from '../game/multiplayer';
 import type { DifficultyLevel, GameMode, PersistentState } from '../game/types';
 import { InstallAppButton } from './InstallAppModal';
+import { TitleMenuView } from './TitleMenuView';
 
 interface GameOverlayProps {
   mode: GameMode;
@@ -40,10 +33,12 @@ interface GameOverlayProps {
   onToggleSound?: () => void;
   onChangeLanguage?: (lang: 'es' | 'en') => void;
   onRespawnCheckpoint: () => void;
-  onBuyExtraLifeBreB: () => void;
+  onBuyExtraLife: () => void;
   onOpenDonations?: () => void;
   onOpenCredits?: () => void;
   onOpenInstall?: () => void;
+  onOpenMultiplayer?: () => void;
+  roomSnapshot?: RoomUiSnapshot;
   isFullscreen?: boolean;
   fullscreenSupported?: boolean;
   onToggleFullscreen?: () => void;
@@ -64,10 +59,12 @@ export function GameOverlay({
   onToggleSound,
   onChangeLanguage,
   onRespawnCheckpoint,
-  onBuyExtraLifeBreB,
+  onBuyExtraLife,
   onOpenDonations,
   onOpenCredits,
   onOpenInstall,
+  onOpenMultiplayer,
+  roomSnapshot,
   isFullscreen = false,
   fullscreenSupported = false,
   onToggleFullscreen,
@@ -78,7 +75,6 @@ export function GameOverlay({
   const hasWarehouse = state.islandStructures.some((s) => s.kind === 'warehouse');
   const livesLeft = getRemainingLives(state);
   const totalLives = MAX_FREE_DEATHS + (state.extraLivesPurchased || 0);
-  const currentDiff = getDifficultyModifiers(state.difficulty);
 
   return (
     <div
@@ -86,220 +82,25 @@ export function GameOverlay({
       className="fixed inset-0 z-40 flex items-center justify-center bg-[#030b14]/88 backdrop-blur-sm p-3 sm:p-5 safe-p-all overflow-y-auto"
     >
       {mode === 'TITLE_MENU' && (
-        <div className="w-full max-w-2xl rounded-2xl bg-[#081726] border border-[#264d72] p-4 sm:p-6 shadow-2xl space-y-3.5 my-auto">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-300 mb-0.5">
-                <Skull className="w-3.5 h-3.5" />
-                <span>Lobby · {t(lang, 'underworldMenu')}</span>
-              </div>
-              <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-50">
-                {t(lang, 'gameTitle')}
-              </h2>
-              <p className="text-xs sm:text-sm text-sky-200/90 mt-0.5">
-                {t(lang, 'subtitle')}
-              </p>
-            </div>
-            <div className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/40 text-xs font-mono-num font-bold text-emerald-300 shrink-0">
-              ♥ {livesLeft}/{totalLives}
-            </div>
-          </div>
-
-          <p className="text-xs text-slate-300 leading-relaxed">
-            Despierta nadando en el mar sin balsa, rescata tu destino junto a la Vice-Capitana Vega,
-            enfrenta 11 Semi-Bosses y Bosses Abismales, forja armas Épicas/Legendarias/Divinas con
-            Armeros y Forjadores, y levanta imperios amurallados estilo AoE.
-          </p>
-
-          {/* Lobby Difficulty Selector (up to Infernal) */}
-          <div className="rounded-xl p-3 bg-[#06121f] border border-[#1a3a57] space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-300">
-                <Flame className="w-3.5 h-3.5 text-rose-400" />
-                Dificultad de Expedición
-              </span>
-              <span
-                className="text-[11px] font-extrabold px-2 py-0.5 rounded border"
-                style={{
-                  color: currentDiff.badgeColor,
-                  borderColor: `${currentDiff.badgeColor}66`,
-                  backgroundColor: `${currentDiff.badgeColor}18`,
-                }}
-              >
-                {currentDiff.label} · {currentDiff.graceDays}d Tregua
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-              {DIFFICULTY_CATALOG.map((d) => {
-                const active = (state.difficulty || 'superviviente') === d.id;
-                return (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() => onChangeDifficulty?.(d.id)}
-                    className={`min-h-[40px] px-2 py-1.5 rounded-lg border text-center transition-all cursor-pointer ${
-                      active
-                        ? 'bg-[#122e47] shadow-md scale-[1.01]'
-                        : 'bg-[#091a2a] hover:bg-[#0e263d] opacity-80 hover:opacity-100'
-                    }`}
-                    style={{
-                      borderColor: active ? d.badgeColor : '#1d3e5e',
-                    }}
-                  >
-                    <div
-                      className="text-[11px] font-extrabold leading-tight"
-                      style={{ color: d.badgeColor }}
-                    >
-                      {d.label}
-                    </div>
-                    <div className="text-[9px] font-mono-num text-slate-300 mt-0.5">
-                      x{d.enemyHpMult.toFixed(1)} HP · x{d.xpFameMult.toFixed(1)} XP
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              <span>{currentDiff.description}</span>
-              <span className="font-mono-num text-[10px] text-cyan-300">
-                Daño x{currentDiff.enemyDmgMult} · Recursos x{currentDiff.resourceMult} · Botín +{Math.round(currentDiff.fragLuckBonus * 100)}%
-              </span>
-            </div>
-          </div>
-
-          {/* Quick Lobby Game Settings Row */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 bg-[#071522] border border-[#183750]">
-            <span className="text-[11px] font-bold text-slate-300">Ajustes de Lobby:</span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {onToggleSound && (
-                <button
-                  type="button"
-                  onClick={onToggleSound}
-                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0d2338] hover:bg-[#143452] border border-[#244c70] text-[11px] font-bold text-slate-100 cursor-pointer"
-                >
-                  {state.sound ? <Volume2 className="w-3.5 h-3.5 text-amber-300" /> : <VolumeX className="w-3.5 h-3.5 text-slate-400" />}
-                  <span>{state.sound ? 'Audio ON' : 'Mute'}</span>
-                </button>
-              )}
-              {onChangeLanguage && (
-                <button
-                  type="button"
-                  onClick={() => onChangeLanguage(lang === 'es' ? 'en' : 'es')}
-                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0d2338] hover:bg-[#143452] border border-[#244c70] text-[11px] font-bold text-cyan-200 cursor-pointer"
-                >
-                  <Globe className="w-3.5 h-3.5 text-cyan-300" />
-                  <span>{lang === 'es' ? 'Español' : 'English'}</span>
-                </button>
-              )}
-              {onOpenSettings && (
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0d2338] hover:bg-[#143452] border border-[#244c70] text-[11px] font-bold text-amber-200 cursor-pointer"
-                >
-                  <Sliders className="w-3.5 h-3.5 text-amber-300" />
-                  <span>{t(lang, 'settings')}</span>
-                </button>
-              )}
-              {onOpenAccount && (
-                <button
-                  type="button"
-                  onClick={onOpenAccount}
-                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0d2338] hover:bg-[#143452] border border-[#244c70] text-[11px] font-bold text-sky-200 cursor-pointer"
-                >
-                  <UserCheck className="w-3.5 h-3.5 text-sky-300" />
-                  <span>{t(lang, 'account')}</span>
-                </button>
-              )}
-              {fullscreenSupported && onToggleFullscreen && (
-                <button
-                  type="button"
-                  onClick={onToggleFullscreen}
-                  className={`min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
-                    isFullscreen
-                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                      : 'bg-[#0d2338] hover:bg-[#143452] border-[#244c70] text-slate-100'
-                  }`}
-                >
-                  {isFullscreen ? (
-                    <Minimize2 className="w-3.5 h-3.5 text-emerald-300" />
-                  ) : (
-                    <Maximize2 className="w-3.5 h-3.5 text-cyan-300" />
-                  )}
-                  <span>{isFullscreen ? t(lang, 'exitFullscreen') : t(lang, 'fullscreen')}</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Main Underworld Menu Actions */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {hasSave && (
-              <button
-                type="button"
-                onClick={onContinue}
-                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer shadow-lg"
-              >
-                <Play className="w-4 h-4" />
-                <span>
-                  {t(lang, 'continueGame')} (Día {state.dayCount} · Nv.{state.level})
-                </span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={onStartNew}
-              className={`min-h-[48px] px-4 py-2.5 rounded-xl font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer ${
-                hasSave
-                  ? 'bg-[#122e47] hover:bg-[#194061] border border-[#2d5e88] text-slate-100'
-                  : 'sm:col-span-2 bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-lg'
-              }`}
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span>{t(lang, 'newGame')} ({currentDiff.label})</span>
-            </button>
-          </div>
-
-          <div className="pt-2.5 border-t border-[#183750] grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-slate-300">
-            <div><b className="text-amber-300">Mover:</b> WASD / Joystick / Mando</div>
-            <div><b className="text-amber-300">Atacar:</b> Clic / Espacio / Auto-Mira</div>
-            <div><b className="text-amber-300">Timón / NPC:</b> F / G</div>
-            <div><b className="text-amber-300">Puertas:</b> Entra por el lado Sur</div>
-          </div>
-
-          <div className="pt-2.5 border-t border-[#183750] flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="text-slate-300">
-              <span className="text-slate-400">Autor:</span>{' '}
-              <b className="text-amber-300">Rubén Darío Correa Cuellar</b>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <InstallAppButton onOpenGuide={onOpenInstall} />
-              {onOpenCredits && (
-                <button
-                  type="button"
-                  onClick={onOpenCredits}
-                  className="min-h-[40px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/45 text-amber-200 font-semibold text-xs cursor-pointer"
-                >
-                  <Award className="w-3.5 h-3.5 text-amber-300" />
-                  <span>{t(lang, 'credits')}</span>
-                </button>
-              )}
-              {onOpenDonations && (
-                <button
-                  type="button"
-                  onClick={onOpenDonations}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-200 font-semibold text-xs cursor-pointer"
-                >
-                  <Heart className="w-3.5 h-3.5 text-rose-400" />
-                  <span>Donar (@3155552964)</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
+        <TitleMenuView
+          state={state}
+          hasSave={hasSave}
+          onStartNew={onStartNew}
+          onContinue={onContinue}
+          onOpenSettings={onOpenSettings}
+          onOpenAccount={onOpenAccount}
+          onChangeDifficulty={onChangeDifficulty}
+          onToggleSound={onToggleSound}
+          onChangeLanguage={onChangeLanguage}
+          onOpenDonations={onOpenDonations}
+          onOpenCredits={onOpenCredits}
+          onOpenInstall={onOpenInstall}
+          onOpenMultiplayer={onOpenMultiplayer}
+          roomSnapshot={roomSnapshot}
+          isFullscreen={isFullscreen}
+          fullscreenSupported={fullscreenSupported}
+          onToggleFullscreen={onToggleFullscreen}
+        />
       )}
 
       {mode === 'PAUSED' && (
@@ -356,6 +157,20 @@ export function GameOverlay({
                   <span>{t(lang, 'account')}</span>
                 </button>
               )}
+              {onOpenMultiplayer && (
+                <button
+                  type="button"
+                  onClick={onOpenMultiplayer}
+                  className="col-span-2 min-h-[44px] px-3 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/50 text-cyan-200 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Globe className="w-4 h-4 text-cyan-300" />
+                  <span>
+                    {roomSnapshot?.status === 'connected' && roomSnapshot.roomName
+                      ? `Sala Multijugador: ${roomSnapshot.roomName} (${roomSnapshot.players.length + 1}/6)`
+                      : 'Modo: Un Jugador / Salas Multijugador'}
+                  </span>
+                </button>
+              )}
             </div>
 
             <button
@@ -386,7 +201,7 @@ export function GameOverlay({
                 className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-400/40 text-rose-200 font-semibold cursor-pointer"
               >
                 <Heart className="w-3.5 h-3.5 text-rose-400" />
-                <span>Donar Bre-B</span>
+                <span>Apoyo Bre-B</span>
               </button>
             )}
           </div>
@@ -466,9 +281,9 @@ export function GameOverlay({
                 <span>Ya consumiste tus {totalLives} vidas en esta partida</span>
               </div>
               <p className="text-slate-200 leading-relaxed">
-                Para revivir con tu barco, imperios y armas actuales, adquiere una{' '}
-                <b className="text-amber-300">Vida Extra vía Nequi / Bre-B (@3155552964)</b> (se
-                desbloquea tras verificar el pago) o inicia una nueva partida.
+                Para revivir con tu barco, imperios y armas actuales, solicita una{' '}
+                <b className="text-amber-300">Vida Extra vía Bre-B (@3155552964)</b> (queda{' '}
+                <b>En revisión</b> hasta que el desarrollador la apruebe) o inicia una nueva partida.
               </p>
             </div>
           )}
@@ -500,11 +315,11 @@ export function GameOverlay({
             ) : (
               <button
                 type="button"
-                onClick={onBuyExtraLifeBreB}
+                onClick={onBuyExtraLife}
                 className="flex-1 min-h-[48px] px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm cursor-pointer inline-flex items-center justify-center gap-1.5"
               >
                 <Heart className="w-4 h-4" />
-                <span>Pagar Vida Extra (Nequi / Bre-B)</span>
+                <span>Solicitar Vida Extra (Bre-B)</span>
               </button>
             )}
             <button

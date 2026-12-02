@@ -31,6 +31,8 @@ interface StoryMissionsModalProps {
   open: boolean;
   canStartMissions: boolean;
   state: PersistentState;
+  playerX?: number;
+  playerY?: number;
   onClose: () => void;
   onStartMission: (missionId: StoryMissionId) => void;
   onAbandonMission?: (missionId: StoryMissionId) => void;
@@ -43,6 +45,8 @@ export function StoryMissionsModal({
   open,
   canStartMissions,
   state,
+  playerX,
+  playerY,
   onClose,
   onStartMission,
   onAbandonMission,
@@ -110,10 +114,10 @@ export function StoryMissionsModal({
             </div>
             <div className="min-w-0">
               <h2 className="font-display text-base sm:text-lg font-bold text-slate-50 truncate">
-                Crónicas de las Cenizas Saladas · Misiones ({totalMissions})
+                Crónicas de One Pice · Misiones ({totalMissions})
               </h2>
               <p className="text-xs text-slate-300">
-                El Último Rumbo · Completadas:{' '}
+                La Gran Línea del Horizonte · Completadas:{' '}
                 <b className="font-mono-num text-amber-300">
                   {completedCount}/{totalMissions}
                 </b>
@@ -409,12 +413,31 @@ export function StoryMissionsModal({
                             <b className="text-slate-100">Objetivo:</b> {def.objectiveText}
                           </span>
                         </div>
-                        {isActive && typeof prog.markerX === 'number' && typeof prog.markerY === 'number' && (
-                          <span className="inline-flex items-center gap-1 font-mono-num text-[10px] font-bold text-amber-300">
-                            <MapPin className="w-3 h-3" />
-                            Evento ({Math.round(prog.markerX)}, {Math.round(prog.markerY)})
+                        {isActive && typeof prog.markerX === 'number' && typeof prog.markerY === 'number' ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                prog.arrivedAtTarget
+                                  ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                                  : 'bg-sky-500/15 border-sky-400/45 text-sky-200'
+                              }`}
+                            >
+                              <MapPin className="w-3 h-3" />
+                              {prog.arrivedAtTarget
+                                ? `✓ En zona: ${prog.targetZoneName || 'Objetivo'}`
+                                : `🧭 Navega hacia: ${prog.targetZoneName || 'Destino marcado'}`}
+                            </span>
+                            {typeof playerX === 'number' && typeof playerY === 'number' && (
+                              <span className="font-mono-num text-[10px] font-bold text-amber-300">
+                                {Math.round(Math.hypot(prog.markerX - playerX, prog.markerY - playerY) / 10)}m · ({Math.round(prog.markerX)}, {Math.round(prog.markerY)})
+                              </span>
+                            )}
+                          </div>
+                        ) : !isDone ? (
+                          <span className="text-[10px] font-semibold text-sky-300/90">
+                            Requiere navegar al punto marcado
                           </span>
-                        )}
+                        ) : null}
                       </div>
 
                       {isPending && (

@@ -16,9 +16,9 @@ export const UPCOMING_LANGUAGES: UpcomingLanguageOption[] = [
 
 const DICTIONARY: Record<SupportedLanguage, Record<string, string>> = {
   es: {
-    gameTitle: 'Marea Mutante',
-    subtitle: 'El Océano de las Cenizas Saladas · Menú de Ultratumba',
-    underworldMenu: 'Menú de Ultratumba',
+    gameTitle: 'One Pice',
+    subtitle: 'La Gran Era Pirata · Rumbo al Tesoro del Horizonte',
+    underworldMenu: 'Menú del Gran Mar',
     newGame: 'Nueva Partida',
     continueGame: 'Continuar Partida',
     saveGame: 'Guardar Partida',
@@ -26,7 +26,7 @@ const DICTIONARY: Record<SupportedLanguage, Record<string, string>> = {
     settings: 'Configuraciones',
     account: 'Cuenta de Usuario',
     languages: 'Idiomas',
-    donations: 'Donaciones Bre-B / Nequi',
+    donations: 'Apoyos Bre-B & Vida Extra',
     credits: 'Créditos',
     installApp: 'Instalar App / APK',
     comingSoon: 'Próximamente',
@@ -49,9 +49,9 @@ const DICTIONARY: Record<SupportedLanguage, Record<string, string>> = {
     autoFullscreen: 'Pantalla Completa Automática (Ocultar barra móvil)',
   },
   en: {
-    gameTitle: 'Mutant Tide',
-    subtitle: 'Ocean of Salted Ashes · Underworld Menu',
-    underworldMenu: 'Underworld Menu',
+    gameTitle: 'One Pice',
+    subtitle: 'The Great Pirate Era · Voyage to the Horizon Treasure',
+    underworldMenu: 'Grand Sea Menu',
     newGame: 'New Game',
     continueGame: 'Continue Game',
     saveGame: 'Save Game',
@@ -59,7 +59,7 @@ const DICTIONARY: Record<SupportedLanguage, Record<string, string>> = {
     settings: 'Settings',
     account: 'User Account',
     languages: 'Languages',
-    donations: 'Donations Bre-B / Nequi',
+    donations: 'Bre-B Support & Extra Life',
     credits: 'Credits',
     installApp: 'Install App / APK',
     comingSoon: 'Coming Soon',

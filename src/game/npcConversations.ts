@@ -1,5 +1,8 @@
 import { SURVIVORS_CATALOG } from './destinyTree';
 import { MOOD_META, createInitialVitals, shiftPlayerMood } from './needsAndPsychology';
+import { readJsonSafe } from './netUtils';
+import { getPressDialogueHooks } from './pressEngine';
+import { npcFallbackReplyCache, safeSubsystemRun } from './runtimeCache';
 import type {
   EmotionalMood,
   NpcAnimState,
@@ -7,9 +10,131 @@ import type {
   NpcHistoryEntry,
   NpcMoodState,
   PersistentState,
+  ResourceKey,
   WeatherType,
   WorldNpcEntity,
 } from './types';
+
+export interface LiveInventoryTotals {
+  gui: number;
+  pez: number;
+  veg: number;
+  agu: number;
+  alc: number;
+  mad: number;
+  cht: number;
+  car: number;
+  hie: number;
+  tit: number;
+  cri: number;
+  tec: number;
+  mad_adan: number;
+  oro: number;
+  frag_epico: number;
+  frag_legendario: number;
+  frag_divino: number;
+  cel_frag: number;
+  nuc_frag: number;
+  totalFragments: number;
+}
+
+const INVENTORY_KEYS: Array<keyof LiveInventoryTotals> = [
+  'gui',
+  'pez',
+  'veg',
+  'agu',
+  'alc',
+  'mad',
+  'cht',
+  'car',
+  'hie',
+  'tit',
+  'cri',
+  'tec',
+  'mad_adan',
+  'oro',
+  'frag_epico',
+  'frag_legendario',
+  'frag_divino',
+  'cel_frag',
+  'nuc_frag',
+];
+
+export function buildLiveInventoryManifest(state: PersistentState): {
+  totals: LiveInventoryTotals;
+  summaryText: string;
+} {
+  const totals: LiveInventoryTotals = {
+    gui: 0,
+    pez: 0,
+    veg: 0,
+    agu: 0,
+    alc: 0,
+    mad: 0,
+    cht: 0,
+    car: 0,
+    hie: 0,
+    tit: 0,
+    cri: 0,
+    tec: 0,
+    mad_adan: 0,
+    oro: 0,
+    frag_epico: 0,
+    frag_legendario: 0,
+    frag_divino: 0,
+    cel_frag: 0,
+    nuc_frag: 0,
+    totalFragments: 0,
+  };
+
+  const addBag = (bag?: Partial<Record<ResourceKey, number>>) => {
+    if (!bag) return;
+    for (const k of INVENTORY_KEYS) {
+      if (k === 'totalFragments') continue;
+      const val = Number(bag[k as ResourceKey]) || 0;
+      if (val > 0) totals[k] += Math.floor(val);
+    }
+  };
+
+  addBag(state.resources);
+  addBag(state.shipCargo);
+  for (const wh of Object.values(state.islandWarehouses || {})) {
+    addBag(wh);
+  }
+  totals.totalFragments =
+    totals.frag_epico +
+    totals.frag_legendario +
+    totals.frag_divino +
+    totals.cel_frag +
+    totals.nuc_frag;
+
+  const holdLv = state.shipHoldLevel || 1;
+  const summaryText = [
+    `Barco Nv.${state.raft.level} (Bodega Nv.${holdLv})`,
+    `Armas:${state.ownedWeapons.length} Reliquias:${state.relicsOwned.length}`,
+    `Provisiones:${totals.gui} guisos, ${totals.pez} pez, ${totals.veg} veg, ${totals.agu} agua, ${totals.alc} ron`,
+    `Mats:${totals.mad} mad, ${totals.cht} cht, ${totals.hie} hie, ${totals.tit} tit, ${totals.cri} cri, ${totals.tec} tec, ${totals.mad_adan} adán, ${totals.oro} oro`,
+    `Frags:${totals.totalFragments} (Ep:${totals.frag_epico} Leg:${totals.frag_legendario} Div:${totals.frag_divino} Cel:${totals.cel_frag} Nuc:${totals.nuc_frag})`,
+  ]
+    .join(' | ')
+    .slice(0, 355);
+
+  return { totals, summaryText };
+}
+
+export const CREW_PERSONA_PROFILES: Record<string, string> = {
+  vega: 'Navegante disciplinada, sarcástica pero leal; cuida el rumbo, el casco y al capitán con temple.',
+  pipo: 'Usopo "Nariz de Pólvora": vigía dramático, fanfarrón ("¡mis 8.000 seguidores!"), tiembla ante abismos pero tiene puntería e ingenio con pólvora.',
+  beto: 'Sanjo "Pierna Negra": cocinero caballeroso y apasionado, obsesionado con guisos calientes, especias y patadas de fuego.',
+  kiko: 'Franko "Casco de Hierro": carpintero cibernético ruidoso y entusiasta ("¡SÚPER!"), amante de remaches, calderas y Árbol de Adán.',
+  nerea: 'Nani "Ladera del Clima": cartógrafa astuta y pragmática; vigila el oro, el clima, las rutas y cada cofre.',
+  morgana: 'Zoru "Cazador de Reyes del Mar": espadachín serio de tres sables, tenaz, duerme siestas y jura que "la isla giró" cuando se pierde.',
+  choppo: 'Choppo "Médico del Alba": médico tierno y entusiasta ("¡no me halagues, idiota!"), prepara bálsamos y teme hundirse por su Fruta.',
+  robina: 'Robina "Cronista Abisal": arqueóloga serena, culta y misteriosa; descifra monolitos antiguos y observa al Gobierno Mundial.',
+  broko: 'Broko "Alma de Huesos": esqueleto músico caballeroso ("¡Yohohoho!"), bromea con no tener piel ni corazón y toca el violín.',
+  jinbo: 'Jinbo "Timón de Marea": timonel honorable y sereno, maestro de corrientes marinas y protector de quienes tienen Fruta.',
+  aldeano: 'Habitante isleño práctico y atento al comercio, la cosecha y la seguridad costera.',
+};
 
 export interface PausedDialogueLine {
   id: string;
@@ -82,10 +207,25 @@ export interface WorldDialogueContext {
   }>;
 }
 
+const NPC_GENDER: Record<string, 'f' | 'm'> = {
+  vega: 'f',
+  nerea: 'f',
+  robina: 'f',
+};
+
+function isFemaleNpc(npcId?: string): boolean {
+  return Boolean(npcId && NPC_GENDER[npcId] === 'f');
+}
+
 interface TopicTemplate {
   id: string;
   npcLines: Record<NpcAttitudeMood, string[]>;
-  buildChoices: (npcName: string, npcMood: NpcAttitudeMood, state: PersistentState) => NpcDialogueChoice[];
+  buildChoices: (
+    npcName: string,
+    npcMood: NpcAttitudeMood,
+    state: PersistentState,
+    npcId?: string
+  ) => NpcDialogueChoice[];
 }
 
 export function createInitialNpcMoods(): Record<string, NpcMoodState> {
@@ -124,6 +264,30 @@ export function createInitialNpcMoods(): Record<string, NpcMoodState> {
       mood: 'soberbia',
       affinity: 10,
       reason: 'Cree que pocos entienden la ciencia verdadera de las reliquias.',
+      chatsCompleted: 0,
+    },
+    choppo: {
+      mood: 'felicidad',
+      affinity: 20,
+      reason: 'Entusiasmado por preparar remedios nuevos para toda la tripulación.',
+      chatsCompleted: 0,
+    },
+    robina: {
+      mood: 'equilibrio',
+      affinity: 14,
+      reason: 'Analiza con calma los grabados de antiguos monolitos.',
+      chatsCompleted: 0,
+    },
+    broko: {
+      mood: 'felicidad',
+      affinity: 16,
+      reason: 'Afinando su violín entre chistes de huesos... ¡Yohohoho!',
+      chatsCompleted: 0,
+    },
+    jinbo: {
+      mood: 'orgullo',
+      affinity: 18,
+      reason: 'Orgulloso de mantener el timón firme entre las corrientes.',
       chatsCompleted: 0,
     },
     aldeano: {
@@ -178,78 +342,105 @@ function sanitizeToneKind(raw: unknown): 'empatica' | 'pragmatica' | 'humor' | '
 
 const CHARACTER_SIGNATURE_LINES: Record<string, string[]> = {
   vega: [
-    'En la Academia Naval nos enseñaron a leer estrellas; hoy solo quedan cenizas y boyas oxidadas.',
-    'Mientras quede una tabla firme bajo nuestros pies, no dejaré que el mar nos borre del mapa.',
-    'Capitán, revisé las bitácoras de la flota perdida... demasiados nombres, demasiado silencio.',
-    'La gente olvida que los piratas también fueron vecinos nuestros antes de que el hambre los rompiera.',
-    'A veces me tiembla el pulso al mirar las aguas negras, pero si yo flaqueo, toda la cubierta cae.',
-    'Si logramos fundar un puerto seguro en una isla firme, dormiré tranquila por primera vez en años.',
+    'En la Academia Naval me enseñaron a seguir órdenes; contigo aprendí a leer la libertad en el horizonte.',
+    'Mientras quede una tabla firme bajo nuestros pies, ningún bloque de La Marina borrará nuestra bandera.',
+    'Capitán Lufro, revisé las bitácoras de la ruta sur... hay varias islas esperando por nuestra brújula.',
+    'Muchos piratas atacan por codicia; nosotros navegamos para conquistar el océano sin perder el honor.',
+    'Aunque el Almirantazgo ponga precio a nuestras cabezas, aquí nadie baja la guardia.',
+    'Tu padre, Dragón D. Marea, y tu hermano jurado Sabo comandan el Ejército del Alba Libre; jamás nos atacarán.',
+    'Cuando conquistemos One Pice, brindaremos en todos los puertos libres.',
   ],
   kiko: [
-    'Esta caldera protesta como una mula vieja, ¡pero mientras tenga carbón y chatarra la hago rugir!',
-    'Le ajusté tres milímetros al cañón de babor; ahora parte mástiles piratas como palillos.',
-    'A veces sueño con talleres limpios sin salitre comiéndose cada tornillo en dos días.',
-    'Si encuentras tecnología del Viejo Mundo en esas ruinas, tráemela antes de que se oxide más.',
-    'Dicen que un búnker nuclear bien armado puede herir incluso a un leviatán... ¡quiero ver eso!',
+    '¡Súper! Esta caldera ruge mejor que un acorazado oficial de La Marina.',
+    'Le ajusté tres milímetros al cañón de babor; ahora parte barcos corsarios como palillos.',
+    '¡Dame buena madera, hierro y pólvora y te construyo el barco más épico de los Cuatro Mares!',
+    'Si encuentras tecnología perdida del Siglo Vacío en las islas, tráemela directo al taller.',
+    'Solo la madera sagrada del Árbol de Adán aguanta mejoras reales del navío; ¡no crece en cualquier árbol común!',
+    'Dicen que solo un arsenal pesado puede tumbar a un Rey del Mar viejo... ¡quiero probarlo!',
   ],
   nerea: [
-    'El olor del mar cambió tras el hundimiento, pero todavía reconozco dónde se esconde un buen banco de peces.',
-    'Llevo mi arpón amarrado a la muñeca; en el agua mutante un descuido cuesta la vida entera.',
-    'Vi nadar a un leviatán bajo nosotros hace semanas... su sombra tapó el sol durante un minuto completo.',
-    'Pescamos para vivir hoy, pero ojalá algún día pesquemos solo por placer como antes.',
-    'Si notas aletas cortando la espuma cerca del casco, avísame antes de que muerdan.',
+    'La brisa cambió hace cinco minutos; se acerca una corriente rica y un banco de peces plateados.',
+    'Cada milla que cartografiamos vale su peso en oro puro, capitán.',
+    'Vi pasar la sombra de un Rey del Mar bajo nosotros... medía más que dos islas juntas.',
+    'Cuidado con las zonas de Niebla Maldita y los Glaciares: ¡el Log Pose tiembla al acercarse!',
+    'Mantén el timón hacia esas islas sin mapa: ahí es donde se esconden los verdaderos tesoros.',
   ],
   beto: [
-    'Un buen guiso caliente puede salvar más corazones que diez escudos de acero, Capitán.',
-    'Guardo especias secas del puerto antiguo solo para cuando tengamos motivos reales de celebrar.',
-    'Cuando alguien llega llorando o temblando de frío, un plato humeante le recuerda que sigue siendo humano.',
-    'Cultivar tomates y maíz marino en la cubierta fue la mejor idea que tuvimos en meses.',
-    'A veces me duele ver raciones tan justas, pero mientras yo cocine nadie pasará hambre en silencio.',
+    'Un buen guiso caliente puede levantar más moral que diez cañones nuevos, Capitán.',
+    'Guardo especias de los mares del norte para el banquete cuando venzamos a los Emperadores.',
+    'Nadie de nuestra tripulación peleará jamás con el estómago vacío mientras yo esté en la cocina.',
+    'Cultivar ingredientes frescos a bordo nos mantiene listos para cualquier travesía larga.',
+    'Comer bien es la regla sagrada de alta mar; el que desperdicie comida se lleva una buena patada.',
   ],
   pipo: [
-    'Antes del colapso cartografiaba bahías turísticas; ahora dibujo zonas tóxicas y guaridas piratas.',
-    'Mis mapas viejos ya no sirven: las corrientes hundieron ciudades enteras en una sola noche.',
-    'Si nos perdemos en la niebla, sigue la brújula y el color del agua... el abismo siempre avisa.',
-    'Me gustaría volver a ver a mi hermana en algún archipiélago del sur, si es que sigue en pie.',
-    'Cada isla que exploramos merece un nombre nuevo y una esperanza distinta.',
+    '¡Ojo, Capitán! Jura mi catalejo que acabo de ver siluetas moviéndose cerca del arrecife.',
+    'Antes dibujaba historias en la costa; ahora las vivimos de verdad en el Gran Océano.',
+    'Si nos atrapa la niebla, sigue la brújula y el color del agua... ¡yo jamás tiemblo... bueno, casi nunca!',
+    '¿Escuchas eso? ¡Tengo 8.000 aliados listos para respaldarnos en el próximo desembarco!',
+    'Cada isla nueva merece un relato épico con nosotros saliendo victoriosos.',
   ],
   morgana: [
-    'Estas reliquias vibran con una física que la vieja humanidad apenas comprendía antes de ahogarse.',
-    'No subestimes el cristal abisal; dentro late energía capaz de encender un reino entero.',
-    'La mayoría ve chatarra flotante; yo veo piezas de la próxima era de la civilización.',
-    'Ten cuidado con la soberbia al manipular núcleos nucleares: el océano no perdona errores tontos.',
-    'Si mantienes la mente despejada, te enseñaré a combinar reliquias de rango alto.',
+    'Un buen espadachín no corta solo la ola, corta la duda antes de entrar en combate.',
+    '¡Oye! Yo iba directo hacia la proa, es culpa del pasillo si aparecí en la bodega.',
+    'Trae acero mejorado y fragmentos; quiero medir mis tres filos contra un Emperador del Mar.',
+    'Si el Consorcio Cruzado envía ejecutores por nuestra recompensa, mejor para mi entrenamiento.',
+    '¿Reyes del Mar? Mientras no estorben mi siesta en cubierta, los partiremos en dos.',
+  ],
+  choppo: [
+    '¡No me digas que soy buen médico, idiota! Aunque sí, mis ungüentos salvan vidas en alta mar.',
+    '¡Cada isla tiene raíces raras! Si me das tiempo, destilo el mejor bálsamo del océano.',
+    '¡Yo comí Fruta del Demonio así que no sé nadar! Pero si hieren a alguien, peleo primero.',
+  ],
+  robina: [
+    'Cada monolito antiguo es una huella que el Gobierno Mundial intentó hundir en el olvido.',
+    'Disculpa si soy brusca al pelear... pero nadie tocará los textos ni a nuestra tripulación.',
+    'Tu padre, Dragón D. Marea, y tu hermano jurado Sabo salvaron las crónicas de muchas islas con el Alba Libre.',
+    'Solo yo puedo traducir los Monolitos Antiguos; acércame a cada piedra sagrada cuando estemos en tierra.',
+    'Aunque la Fruta del Demonio me prohíba nadar, mis ojos alcanzan secretos más profundos que el abismo.',
+  ],
+  broko: [
+    '¡Yohohoho! ¡Qué brisa tan fresca... aunque a mí se me cuela directo por las costillas!',
+    '¡Prometí tocar una última canción en el horizonte de One Pice junto a esta tripulación!',
+    'Con mi Fruta del Demonio no puedo nadar... ¡además, solo huesos no flotan muy bien! ¡Yohohoho!',
+    'Una buena melodía en cubierta devuelve las fuerzas hasta al guerrero más cansado.',
+    '¡Tengan cuidado con mis estocadas musicales: cortan más rápido que un suspiro!',
+  ],
+  jinbo: [
+    'Si el viento cambia de golpe, deja el timón en mis manos, Capitán Lufro.',
+    'Las corrientes me hablan como viejas amigas; ningún remolino hundirá este navío.',
+    'Los reporteros de campo ya siguen tu bandera desde el Estrecho hasta el Nuevo Mundo.',
+    'Cuidaré las espaldas de quienes comieron Fruta del Demonio si algún día caen al agua.',
   ],
   aldeano: [
-    'Aquí en el muelle intercambiamos hasta clavos doblados; cada día sin saqueo pirata es un milagro.',
-    'Oímos rumores de un capitán que levanta pueblos y enfrenta a los señores de la chatarra. ¿Eres tú?',
-    'A veces las campanas de alarma suenan de noche porque alguien vio brillar ojos gigantes bajo el agua.',
-    'Por favor, si comercias con nosotros de forma justa, correremos la voz por todas las islas libres.',
-    'Muchos niños aquí nunca han visto una ciudad sin muros ni vigías armados.',
+    'Aquí en el muelle intercambiamos provisiones frescas; cada día sin bloqueo pirata es una bendición.',
+    'Oímos rumores de la banda de Lufro D. Marea recorriendo el archipiélago. ¿Eres tú el capitán?',
+    'Ayer pasó un fotógrafo del Correo contando cómo el Alba Libre expulsó a La Marina de otra isla.',
+    'Dicen que el Consorcio Cruzado puso precio hasta a los oficiales navales... el mar está loco.',
+    'Los marineros cuentan historias increíbles sobre Islas Celestes y glaciares ocultos más allá del horizonte.',
   ],
   armero: [
-    'Un filo común se rompe contra el caparazón de un Leviatán; solo la forja con fragmentos resiste.',
-    'Trae acero, oro y fragmentos épicos o legendarios: mi yunque convertirá chatarra en gloria.',
+    'Un filo común se rompe contra la coraza de un Rey del Mar; solo la forja con fragmentos resiste.',
+    'Trae acero, oro y fragmentos épicos o legendarios: mi yunque convertirá tu equipo en leyenda.',
   ],
   forjador: [
     'El fuego astral consume a los impacientes. Con fragmentos divinos forjaremos armas eternas.',
     'Si te sobran fragmentos épicos o legendarios, puedo transmutarlos en una esencia superior.',
   ],
   mercader: [
-    'Agua limpia, madera seca y comida caliente valen más que diez coronas en el océano mutante.',
-    'Compro lo que te sobre y te abastezco para cruzar hasta la Zona de Calamidad.',
+    'Agua limpia, madera seca y comida caliente valen más que diez coronas en alta mar.',
+    'Compro lo que te sobre y te abastezco para cruzar hasta las aguas más bravas.',
   ],
   alquimista: [
-    'Un sorbo de elixir correcto limpia hasta la radiación abisal y calma la mente fracturada.',
+    'Un sorbo de elixir correcto limpia venenos marinos y calma la mente antes de un gran duelo.',
     'Guarda siempre cristal y agua pura: son la base de toda alquimia marítima.',
   ],
   cartografo: [
-    'Ningún capitán sobrevive sin saber dónde hay un yunque seguro o una guarida de bestias.',
-    'Tengo cartas actualizadas de forjadores, armeros y leviatanes por unas pocas monedas.',
+    'Ningún capitán conquista el mar sin saber dónde hay un yunque seguro o guaridas de Reyes del Mar.',
+    'Tengo cartas actualizadas de forjadores, armeros y colosos por unas pocas monedas.',
   ],
   chatarrero: [
-    'Entre restos del Viejo Mundo aún laten circuitos intactos para radios y reactores.',
-    'El titanio y las piezas tecnológicas son el corazón del buque de guerra moderno.',
+    'Entre restos de flotas antiguas aún laten circuitos intactos para radios y turbinas.',
+    'El titanio y las piezas tecnológicas son el corazón de un buen navío pirata moderno.',
   ],
 };
 
@@ -290,7 +481,9 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
         'Me duelen hasta los nudillos, Capitán. Un minuto más remando sin agua y me desplomo sobre los barriles.',
       ],
     },
-    buildChoices: (npcName, npcMood) => [
+    buildChoices: (npcName, npcMood, _state, npcId) => {
+      const fem = isFemaleNpc(npcId);
+      return [
       {
         id: 'empatica',
         toneLabel: 'Empatía',
@@ -303,7 +496,7 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
               : 'Lo que perdimos duele, pero mientras sigamos vivos honramos su memoria cuidándonos entre nosotros.',
         npcReply:
           npcMood === 'soberbia'
-            ? `${npcName} baja un poco la guardia: «Mmm... quizá fui demasiado duro. Se agradece que no me des la espalda.»`
+            ? `${npcName} baja un poco la guardia: «Mmm... quizá fui demasiado ${fem ? 'dura' : 'duro'}. Se agradece que no me des la espalda.»`
             : `${npcName} exhala hondo con alivio: «Tienes razón, Capitán. Hablarlo contigo me quitó un peso de encima.»`,
         npcNextMood: npcMood === 'tristeza' || npcMood === 'cansancio' ? 'equilibrio' : 'felicidad',
         affinityDelta: 12,
@@ -319,7 +512,7 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
           'Cada tabla y cada ración cuentan. Mantengamos la mente fría y las armas listas para el próximo cruce.',
         npcReply:
           npcMood === 'tristeza'
-            ? `${npcName} asiente serio: «Frío como el acero... supongo que es la única forma de seguir a flote hoy.»`
+            ? `${npcName} asiente ${fem ? 'seria' : 'serio'}: «Fría lógica de acero... supongo que es la única forma de seguir a flote hoy.»`
             : `${npcName} cuadra los hombros: «Entendido. Disciplina y rumbo fijo, como debe ser en cubierta.»`,
         npcNextMood: 'equilibrio',
         affinityDelta: 5,
@@ -332,7 +525,7 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
         toneLabel: 'Aliento / Humor',
         toneKind: 'humor',
         playerText:
-          'Si sobrevivimos a agua mutante, piratas locos y leviatanes, ¡el fin del mundo ya nos debe una fiesta!',
+          'Si sobrevivimos a mares bravos, piratas locos y Reyes del Mar, ¡esta aventura ya merece una fiesta!',
         npcReply:
           npcMood === 'enojo'
             ? `${npcName} suelta una carcajada seca: «¡Ja! Está bien, tienes un humor endiablado... me hiciste reír a la fuerza.»`
@@ -352,14 +545,15 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
         npcReply:
           npcMood === 'soberbia'
             ? `${npcName} te mira desafiante: «¿Tu genio? ¡Ja! Ten cuidado con esa arrogancia o la marea te enseñará humildad.»`
-            : `${npcName} frunce el ceño molesto: «Si piensas tratarnos como peones desechables, Capitán, la lealtad no durará mucho.»`,
+            : `${npcName} frunce el ceño con molestia: «Si piensas tratarnos como peones desechables, Capitán, la lealtad no durará mucho.»`,
         npcNextMood: 'enojo',
         affinityDelta: -15,
         mentalDelta: -6,
         playerNextMood: 'soberbia',
         outcomeNote: '-6 Salud Mental · NPC molesto (Soberbia)',
       },
-    ],
+    ];
+    },
   },
   {
     id: 'raciones_y_descanso',
@@ -369,7 +563,7 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
         'El agua potable es nuestro verdadero oro, Capitán. ¿Cómo sientes el cuerpo tras tantas horas al sol salado?',
       ],
       felicidad: [
-        '¡Huele a guiso caliente y madera seca! Hoy hasta los cangrejos mutantes parecen menos feos.',
+        '¡Huele a guiso caliente y madera seca! Hoy hasta los cangrejos acorazados parecen menos feos.',
         'Cuando todos comemos y dormimos bien, el navío se siente casi invencible.',
       ],
       tristeza: [
@@ -397,7 +591,8 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
         'Si no pegamos ojo aunque sea unas horas, vamos a cometer un error fatal en la tormenta.',
       ],
     },
-    buildChoices: (npcName, npcMood, state) => {
+    buildChoices: (npcName, npcMood, state, npcId) => {
+      const fem = isFemaleNpc(npcId);
       const hasNeeds =
         state.vitals.thirst <= 45 || state.vitals.hunger <= 45 || state.vitals.sleepiness <= 45;
       return [
@@ -408,7 +603,7 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
           playerText: hasNeeds
             ? 'Tienes razón: yo mismo estoy sediento y agotado. Vamos a cuidar agua, comida y descanso juntos.'
             : 'Primero aseguremos que tú y la tripulación estén hidratados y descansados. Sin equipo no hay barco.',
-          npcReply: `${npcName} asiente agradecido: «Ese es el capitán al que seguiría hasta el fin del abismo. Cuenta conmigo.»`,
+          npcReply: `${npcName} asiente ${fem ? 'agradecida' : 'agradecido'}: «Ese es el capitán al que seguiría hasta el fin del abismo. Cuenta conmigo.»`,
           npcNextMood: 'felicidad',
           affinityDelta: 11,
           mentalDelta: 9,
@@ -432,7 +627,7 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
           toneLabel: 'Broma de Taberna',
           toneKind: 'humor',
           playerText:
-            '¡Cuando todo esto mejore te prometo un banquete sin algas ni pescado mutante por una semana entera!',
+            '¡Cuando todo esto mejore te prometo un banquete en la taberna sin algas ni pescado salado por una semana entera!',
           npcReply: `${npcName} se ríe con ganas: «¡Trato hecho! Te cobraré esa promesa en cuanto toquemos puerto firme.»`,
           npcNextMood: 'felicidad',
           affinityDelta: 9,
@@ -460,31 +655,31 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
     id: 'leviatan_y_destino',
     npcLines: {
       equilibrio: [
-        'Los leviatanes son grandes como islas enteras... Solo un búnker o buque nuclear podría herir a uno. ¿Te atreverías?',
-        'Entre piratas, reinos e islas peligrosas, cada decisión nos cambia por dentro. ¿Cuál es nuestro límite?',
+        'Los Reyes del Mar son grandes como islas enteras... Solo un armamento poderoso o buque nuclear podría tumbar a uno. ¿Te atreverías?',
+        'Entre piratas, reinos e islas peligrosas, cada decisión forja nuestra leyenda. ¿Cuál es nuestro límite?',
       ],
       felicidad: [
-        'Incluso con monstruos del tamaño de montañas en el abismo, siento que contigo al timón encontraremos salida.',
-        'Es curioso: en medio de tanta ruina, seguimos siendo personas capaces de reír y construir pueblos.',
+        'Incluso con monstruos del tamaño de montañas en el abismo, siento que contigo al timón conquistaremos el horizonte.',
+        'Es curioso: en medio de tantos peligros, seguimos riendo y haciendo aliados en cada puerto.',
       ],
       tristeza: [
-        'A veces siento que somos hormigas flotando sobre astillas frente a bestias imposibles...',
-        'Me aterra que un día un leviatán emerja bajo nuestra isla y se trague todo lo que levantamos.',
+        'A veces siento que somos un cascarón frente a bestias imposibles...',
+        'Me preocupa que un día un Rey del Mar emerja bajo nuestra isla y destruya todo lo que levantamos.',
       ],
       enojo: [
-        '¡Un día construiremos un arsenal nuclear y haremos que esas bestias y los reyes piratas paguen cada susto!',
-        '¡Estoy cansado de sentir miedo! Quiero acero, cañones y venganza contra quienes destruyeron todo.',
+        '¡Un día forjaremos el mejor arsenal y haremos que esas bestias y los corsarios rivales nos respeten!',
+        '¡Estoy harto de retroceder! Quiero acero, cañones y gloria abierta en cada ruta.',
       ],
       orgullo: [
-        'Muchos huyen solo de oír el canto de un leviatán; nosotros seguimos trazando rutas y fundando territorios.',
+        'Muchos huyen solo de oír el rugido de un Rey del Mar; nosotros seguimos trazando rutas y fundando territorios.',
         'Con nuestro equipo y nuestras armas, este océano acabará recordando nuestros nombres.',
       ],
       soberbia: [
-        'Hasta los leviatanes deberían apartarse de nuestra ruta. ¡Yo nací para dominar estas aguas, no para temerlas!',
-        'El miedo es para náufragos mediocres. Nosotros estamos destinados a imperios.',
+        'Hasta los Reyes del Mar deberían apartarse de nuestra ruta. ¡Nosotros nacimos para conquistar el océano!',
+        'El miedo es para navegantes mediocres. Estamos destinados a gobernar los mares.',
       ],
       lokito: [
-        '¡Escucha! Si construimos una ciudad encima de un leviatán dormido nadie podrá cobrarnos impuestos... ¡jaja!',
+        '¡Escucha! Si construimos una fortaleza encima de un Rey del Mar dormido nadie podrá cobrarnos impuestos... ¡jaja!',
         'Mi cabeza zumba... veo piratas con cara de cangrejo bailando sobre el mástil.',
       ],
       cansancio: [
@@ -498,7 +693,7 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
         toneLabel: 'Sabiduría / Humildad',
         toneKind: 'empatica',
         playerText:
-          'Sentir miedo ante lo colosal nos mantiene vivos. Construiremos pueblos y defensas con cabeza, paso a paso.',
+          'Sentir respeto ante lo colosal nos mantiene vivos. Construiremos pueblos y defensas con cabeza, paso a paso.',
         npcReply: `${npcName} te mira con respeto: «Palabras sabias. La valentía no es ser ciego al peligro, sino seguir juntos.»`,
         npcNextMood: 'equilibrio',
         affinityDelta: 11,
@@ -511,11 +706,11 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
         toneLabel: 'Orgullo Heroico',
         toneKind: 'pragmatica',
         playerText:
-          'Alzaremos un reino en las islas y forjaremos tecnología nuclear para proteger a los inocentes del abismo.',
+          'Alzaremos un reino en las islas y forjaremos tecnología superior para proteger las rutas libres.',
         npcReply:
           npcMood === 'tristeza'
-            ? `${npcName} recupera chispa en la mirada: «Si levantamos un refugio digno, al fin valdrá la pena luchar.»`
-            : `${npcName} golpea la barandilla con entusiasmo: «¡Ese es el espíritu que hace historia en estas cenizas!»`,
+            ? `${npcName} recupera chispa en la mirada: «Si levantamos un puerto digno, al fin valdrá la pena luchar.»`
+            : `${npcName} golpea la barandilla con entusiasmo: «¡Ese es el espíritu que hace historia en estos mares!»`,
         npcNextMood: 'orgullo',
         affinityDelta: 9,
         mentalDelta: 6,
@@ -527,7 +722,7 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
         toneLabel: 'Optimismo',
         toneKind: 'humor',
         playerText:
-          '¡Tranquilo! Mientras nadie intente pescar un leviatán con caña de madera, tenemos el día controlado.',
+          '¡Tranquilo! Mientras nadie intente pescar un Rey del Mar con caña de madera, tenemos el día controlado.',
         npcReply: `${npcName} suelta una risa sincera: «¡Prometo no lanzar el arpón a ninguna isla que respire!»`,
         npcNextMood: 'felicidad',
         affinityDelta: 10,
@@ -541,7 +736,7 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
         toneKind: 'soberbia',
         playerText:
           '¡Nadie en este océano está a mi nivel! Con o sin ayuda, doblegaré islas, piratas y monstruos por igual.',
-        npcReply: `${npcName} niega con la cabeza decepcionado: «Cuidado, Capitán. La soberbia hunde más barcos que las tormentas.»`,
+        npcReply: `${npcName} niega con la cabeza con decepción: «Cuidado, Capitán. La soberbia hunde más barcos que las tormentas.»`,
         npcNextMood: npcMood === 'soberbia' ? 'enojo' : 'tristeza',
         affinityDelta: -15,
         mentalDelta: -8,
@@ -727,13 +922,13 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
         'Ver banderas propias ondear sobre una isla recuperada me llena de esperanza real.',
       ],
       tristeza: [
-        '¿De qué sirve levantar torres si un día otro bando o un leviatán puede reducirlo todo a escombros?',
+        '¿De qué sirve levantar torres si un día otro bando o un Rey del Mar puede reducirlo todo a escombros?',
       ],
       enojo: [
-        '¡Fortalezas y búnkeres nucleares! Que los clanes piratas se estrellen contra nuestros muros.',
+        '¡Fortalezas y cañones! Que los clanes piratas se estrellen contra nuestros muros.',
       ],
       orgullo: [
-        'Pronto nuestro nombre resonará como el del único imperio capaz de poner orden en las cenizas.',
+        'Pronto nuestro nombre resonará por todos los mares de One Pice.',
       ],
       soberbia: [
         'El mundo entero debería arrodillarse ante el imperio que vamos a alzar. Todos nos necesitarán.',
@@ -745,14 +940,16 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
         'Cargar madera y piedra bajo el sol para levantar asentamientos deja a cualquiera exhausto...',
       ],
     },
-    buildChoices: (npcName) => [
+    buildChoices: (npcName, _npcMood, _state, npcId) => {
+      const fem = isFemaleNpc(npcId);
+      return [
       {
         id: 'hogar',
         toneLabel: 'Refugio para Todos',
         toneKind: 'empatica',
         playerText:
           'No construimos para presumir coronas, sino para que las familias tengan escuelas, comida y paz por la noche.',
-        npcReply: `${npcName} asiente conmovido: «Por un hogar así vale la pena cargar cien piedras más.»`,
+        npcReply: `${npcName} asiente ${fem ? 'conmovida' : 'conmovido'}: «Por un hogar así vale la pena cargar cien piedras más.»`,
         npcNextMood: 'felicidad',
         affinityDelta: 13,
         mentalDelta: 11,
@@ -791,14 +988,15 @@ const TOPIC_TEMPLATES: TopicTemplate[] = [
         toneKind: 'soberbia',
         playerText:
           'Los súbditos obedecerán sin chistar. Quien funde un imperio manda y los demás sirven.',
-        npcReply: `${npcName} te mira frío: «Si vas a crear otra tiranía, no cuentes con mi entusiasmo.»`,
+        npcReply: `${npcName} te mira con frialdad: «Si vas a crear otra tiranía, no cuentes con mi entusiasmo.»`,
         npcNextMood: 'enojo',
         affinityDelta: -15,
         mentalDelta: -7,
         playerNextMood: 'soberbia',
         outcomeNote: '-7 Salud Mental · Rechazo a la tiranía',
       },
-    ],
+    ];
+    },
   },
   {
     id: 'suenos_y_locura',
@@ -1025,7 +1223,7 @@ function buildContextualGreeting(
     return `[${moodLabel}] «Te ves pálido y te tiemblan las manos, Capitán. Bebe agua y come algo caliente o vas a desplomarte.»`;
   }
   if (world?.nearLeviathan) {
-    return `[${moodLabel}] «¿Sientes esa vibración en el casco? Hay un leviatán gigante cerca... Hablar mantiene los nervios bajo control.»`;
+    return `[${moodLabel}] «¿Sientes esa vibración en el casco? Hay un Rey del Mar gigante cerca... Hablar mantiene los nervios bajo control.»`;
   }
   if (world?.weather === 'tormenta') {
     return `[${moodLabel}] «¡Qué tormenta brutal! Entre relámpagos y olas negras, dime cómo ves el rumbo.»`;
@@ -1066,7 +1264,7 @@ export function getRichNpcAmbientDialogue(
   if (world.nearLeviathan && Math.random() < 0.45) {
     return pick([
       '¡Silencio! Siento un gigante desplazando corrientes allá abajo...',
-      'No dispares al leviatán sin un arma nuclear... ¡mira el tamaño de su lomo!',
+      'No dispares al Rey del Mar sin un arma poderosa... ¡mira el tamaño de su lomo!',
     ]);
   }
   if (world.weather === 'tormenta' && Math.random() < 0.45) {
@@ -1103,7 +1301,7 @@ export function startNpcConversation(
     wNpc && Math.random() < 0.65
       ? `[${MOOD_META[npcMood.mood]?.shortLabel || 'Sereno'}] «${wNpc.greeting}»`
       : buildContextualGreeting(moodKey, npcName, npcMood.mood, state, world);
-  const choices = withVegaSecretOption(topic.buildChoices(npcName, npcMood.mood, state), npcId, state);
+  const choices = withVegaSecretOption(topic.buildChoices(npcName, npcMood.mood, state, npcId), npcId, state);
 
   return {
     npcId,
@@ -1224,7 +1422,7 @@ export function chooseNpcDialogueOption(
 
   return {
     ...session,
-    npcRole: isVegaMarriageChoice ? 'Esposa y Vice-Capitana ❤️' : session.npcRole,
+    npcRole: isVegaMarriageChoice ? 'Esposa y Navegante ❤️' : session.npcRole,
     stage: 'reading_reply',
     latestReply: choice.npcReply,
     latestOutcomeNote: `${choice.outcomeNote} · ${session.npcName}: ${MOOD_META[choice.npcNextMood].shortLabel}`,
@@ -1257,8 +1455,9 @@ function applyThreeTurnMilestoneIfDue(
         ? `✨ Charla sanadora (3/3): +16 Salud Mental · +12 Energía · +1 Agua · +1 Guiso · +15 Fama`
         : `✨ Buena charla (3/3): +16 Salud Mental · +12 Energía · +1 Agua · +15 Fama`;
   } else if (npcMood.mood === 'enojo') {
+    const fem = isFemaleNpc(session.npcId);
     v.mentalHealth = Math.max(0, v.mentalHealth - 8);
-    rewardSummary = `💢 Discusión agria (3/3): -8 Salud Mental · ${session.npcName} quedó enojado contigo.`;
+    rewardSummary = `💢 Discusión agria (3/3): -8 Salud Mental · ${session.npcName} quedó ${fem ? 'enojada' : 'enojado'} contigo.`;
   } else {
     v.mentalHealth = Math.min(100, v.mentalHealth + 10);
     state.fame += 8;
@@ -1293,7 +1492,7 @@ export function advanceNpcConversationAfterReply(
     const lines = topic.npcLines[npcMood.mood] || topic.npcLines.equilibrio;
     const prompt = pick(lines);
     const choices = withVegaSecretOption(
-      topic.buildChoices(session.npcName, npcMood.mood, state),
+      topic.buildChoices(session.npcName, npcMood.mood, state, session.npcId),
       session.npcId,
       state
     );
@@ -1397,6 +1596,9 @@ export async function requestAiNpcTurn(
   playerMessage?: string
 ): Promise<{ ok: boolean; session: NpcConversationSession }> {
   const npcMood = getNpcMoodState(state, session.npcId);
+  const manifest = buildLiveInventoryManifest(state);
+  const pressHooks = getPressDialogueHooks(state);
+  const newspaperHeadline = `[${pressHooks.stageBadge} · Marina: ${pressHooks.marinaTier} · Submundo: ${pressHooks.submundoTier}] ${pressHooks.corvusHeadline}`.slice(0, 140);
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 24000);
   try {
@@ -1415,6 +1617,8 @@ export async function requestAiNpcTurn(
         npcActivityLabel: worldContext.npcActivityLabel || session.npcActivityLabel || 'Interactuando contigo',
         playerName: state.playerProfile.name,
         playerVitals: state.vitals,
+        inventorySummary: manifest.summaryText,
+        newspaperHeadline,
         worldContext,
         transcript: session.transcript.slice(-6),
         turn: session.turn,
@@ -1424,14 +1628,15 @@ export async function requestAiNpcTurn(
       }),
     });
 
-    const payload: AiApiResponsePayload = await res.json();
-    if (!res.ok || !payload.ok || !payload.data) {
+    const parsed = await readJsonSafe<AiApiResponsePayload>(res);
+    const payload = parsed.data;
+    if (!parsed.ok || !payload?.ok || !payload?.data) {
       return {
         ok: false,
         session: {
           ...session,
           aiLoading: false,
-          aiError: payload.error || `Error del servidor de IA (${res.status})`,
+          aiError: parsed.error || payload?.error || `Error del servidor de IA (${res.status})`,
         },
       };
     }
@@ -1488,7 +1693,7 @@ export async function requestAiNpcTurn(
         updatedTranscript.push({
           speaker: 'sistema',
           name: '💍 Matrimonio Secreto con Vega',
-          text: '¡Conquistaste a la Vicecapitana Vega al 100%! Ahora te llama "Amorcito Hermoso" y desata un golpe protector en todo el mapa cada 10s.',
+          text: '¡Conquistaste a Vega al 100%! Ahora te llama "Amorcito Hermoso" y desata un golpe protector en todo el mapa cada 10s.',
         });
       }
 
@@ -1499,7 +1704,7 @@ export async function requestAiNpcTurn(
         ok: true,
         session: {
           ...session,
-          npcRole: marriedJustNow || state.vegaMarried ? 'Esposa y Vice-Capitana ❤️' : session.npcRole,
+          npcRole: marriedJustNow || state.vegaMarried ? 'Esposa y Navegante ❤️' : session.npcRole,
           aiLoading: false,
           aiError: null,
           stage: 'reading_reply',
@@ -1558,6 +1763,554 @@ export async function requestAiNpcTurn(
   }
 }
 
+const PLAYER_ASKED_INVENTORY_REGEX =
+  /(inventar|bodega|almac|recurso|suministr|provision|material|madera|chatarra|hierro|titanio|cristal|tecnolog|fragment|oro|comida|guiso|agua|hambre|sed|pez|peces|vegetal|verdura|racion|ración|adán|adan|cuánto.*tenemos|cuanto.*tenemos|qué.*tenemos|que.*tenemos)/i;
+
+function pickPersonaFlourish(
+  npcId: string,
+  state: PersistentState,
+  turn: number,
+  seedLen: number
+): string {
+  const idx = (turn + seedLen) % 3;
+  switch (npcId) {
+    case 'kiko':
+      return idx === 0 ? '¡SÚPER!' : idx === 1 ? '¡Con este casco de acero seguimos!' : '¡A toda máquina!';
+    case 'broko':
+      return idx === 0
+        ? '¡Yohohoho!'
+        : idx === 1
+          ? 'Aunque solo me queden huesos, sigo firme contigo.'
+          : 'Mi violín acompaña cada palabra.';
+    case 'vega':
+      return state.vegaMarried
+        ? idx === 0
+          ? 'Amorcito Hermoso ❤️.'
+          : 'Siempre a tu lado en cubierta ❤️.'
+        : idx === 0
+          ? 'Mantengo el rumbo bajo control.'
+          : 'Mi espada respalda tus órdenes.';
+    case 'morgana':
+      return idx === 0 ? 'Mis tres sables no dudan.' : 'Al grano, Capitán.';
+    case 'nerea':
+      return idx === 0 ? 'Leo el viento mejor que nadie.' : 'Cada movimiento cuenta en el mar.';
+    case 'beto':
+      return idx === 0 ? 'Aquí estoy firme en cubierta.' : 'Cuenta con mis patadas y mi apoyo.';
+    case 'pipo':
+      return idx === 0 ? '¡Mi puntería no falla cuando importa!' : '¡Ojo avizor desde la proa!';
+    case 'choppo':
+      return idx === 0 ? '¡Cuenta conmigo para cuidar al equipo!' : '¡Siempre pendiente de la tripulación!';
+    case 'robina':
+      return idx === 0 ? 'Cada detalle encaja con paciencia.' : 'Observo cada señal del horizonte.';
+    case 'jinbo':
+      return idx === 0 ? 'Las corrientes acompañan nuestra decisión.' : 'Honro la palabra dada en alta mar.';
+    default:
+      return '';
+  }
+}
+
+function buildThreadMatchedChoices(
+  intent: string,
+  npcName: string,
+  nextMood: NpcAttitudeMood,
+  npcId: string,
+  _state: PersistentState,
+  rawMsg: string
+): NpcDialogueChoice[] {
+  const fem = isFemaleNpc(npcId);
+  const shortFocus = rawMsg.replace(/[¿?¡!]+/g, '').trim().slice(0, 44);
+  if (intent === 'inventory' || intent === 'ship') {
+    return [
+      {
+        id: `th_inv_plan_${Date.now()}`,
+        toneLabel: 'Plan de Bodega',
+        toneKind: 'pragmatica',
+        playerText: 'Organicemos lo que tenemos en bodega y almacenes para priorizar el casco y armas.',
+        npcReply: `${npcName} asiente: «De acuerdo, Capitán. Separaré madera, hierro y fragmentos para la siguiente forja.»`,
+        npcNextMood: 'orgullo',
+        affinityDelta: 7,
+        mentalDelta: 6,
+        outcomeNote: '+6 Salud Mental · Logística clara',
+      },
+      {
+        id: `th_inv_farm_${Date.now()}`,
+        toneLabel: 'Expedición',
+        toneKind: 'empatica',
+        playerText: 'Hagamos escala en la próxima isla rica para recolectar sin exigir de más a la tripulación.',
+        npcReply: `${npcName} sonríe ${fem ? 'tranquila' : 'tranquilo'}: «Buen criterio. Con pico, hacha y calma volveremos cargados.»`,
+        npcNextMood: 'felicidad',
+        affinityDelta: 9,
+        mentalDelta: 8,
+        outcomeNote: '+8 Salud Mental · Ruta equilibrada',
+      },
+      {
+        id: `th_inv_joke_${Date.now()}`,
+        toneLabel: 'Humor',
+        toneKind: 'humor',
+        playerText: '¡Mientras no nos falten clavos para que el barco no se desarme a mitad del océano, todo bien!',
+        npcReply: `${npcName} ríe: «¡Ja! Prometo revisar cada tabla antes de que zarpes sin mirar.»`,
+        npcNextMood: 'felicidad',
+        affinityDelta: 8,
+        mentalDelta: 9,
+        outcomeNote: '+9 Salud Mental · Buen ánimo',
+      },
+      {
+        id: `th_inv_push_${Date.now()}`,
+        toneLabel: 'Exigencia',
+        toneKind: 'soberbia',
+        playerText: 'Quiero resultados y materiales ya; no acepto excusas ni falta de recursos.',
+        npcReply: `${npcName} frunce el ceño: «Las vetas y las olas no obedecen gritos, Capitán.»`,
+        npcNextMood: 'enojo',
+        affinityDelta: -10,
+        mentalDelta: -5,
+        outcomeNote: '-5 Salud Mental · Tensión en cubierta',
+      },
+    ];
+  }
+  if (intent === 'navigation' || intent === 'combat' || intent === 'bounty' || intent === 'plan') {
+    return [
+      {
+        id: `th_nav_scout_${Date.now()}`,
+        toneLabel: 'Estrategia',
+        toneKind: 'pragmatica',
+        playerText: shortFocus
+          ? `Sobre "${shortFocus}": tracemos el siguiente paso con calma y vigilemos los flancos.`
+          : 'Ajustemos velas y revisemos el radar antes de cruzar al siguiente archipiélago.',
+        npcReply: `${npcName} confirma: «Plan claro. Cubriremos flancos contra piratas y patrullas navales.»`,
+        npcNextMood: 'equilibrio',
+        affinityDelta: 7,
+        mentalDelta: 6,
+        outcomeNote: '+6 Salud Mental · Rumbo seguro',
+      },
+      {
+        id: `th_nav_team_${Date.now()}`,
+        toneLabel: 'Respaldo',
+        toneKind: 'empatica',
+        playerText: 'Ninguno enfrentará este mar solo; cubrámonos las espaldas si aparece un coloso.',
+        npcReply: `${npcName} asiente con firmeza: «Contigo al frente no temo ni a los Reyes del Mar.»`,
+        npcNextMood: 'felicidad',
+        affinityDelta: 11,
+        mentalDelta: 10,
+        outcomeNote: '+10 Salud Mental · Moral alta',
+      },
+      {
+        id: `th_nav_joke_${Date.now()}`,
+        toneLabel: 'Optimismo',
+        toneKind: 'humor',
+        playerText: '¡Si se cruza un navío enemigo, al menos nos ahorra ir a buscar botín lejos!',
+        npcReply: `${npcName} suelta una risa: «¡Ja! Qué optimismo tan peligroso, Capitán.»`,
+        npcNextMood: 'felicidad',
+        affinityDelta: 8,
+        mentalDelta: 10,
+        outcomeNote: '+10 Salud Mental · Confianza alegre',
+      },
+      {
+        id: `th_nav_ego_${Date.now()}`,
+        toneLabel: 'Soberbia',
+        toneKind: 'soberbia',
+        playerText: 'Todos deben apartarse de mi camino; nadie en estos mares puede igualarme.',
+        npcReply: `${npcName} suspira: «La arrogancia atrae emboscadas más rápido que un cartel de recompensa.»`,
+        npcNextMood: 'enojo',
+        affinityDelta: -11,
+        mentalDelta: -6,
+        outcomeNote: '-6 Salud Mental · Desaprobación',
+      },
+    ];
+  }
+  if (intent === 'vitals' || intent === 'romance' || intent === 'greeting' || intent === 'mood_check') {
+    return [
+      {
+        id: `th_vit_care_${Date.now()}`,
+        toneLabel: 'Cuidado Mutuo',
+        toneKind: 'empatica',
+        playerText: 'Tu bienestar y el de la tripulación importan primero; cuidémonos entre guardias.',
+        npcReply: `${npcName} sonríe ${fem ? 'agradecida' : 'agradecido'}: «Cuidar a la banda es lo que te hace un gran capitán.»`,
+        npcNextMood: 'felicidad',
+        affinityDelta: 11,
+        mentalDelta: 10,
+        outcomeNote: '+10 Salud Mental · Vínculo cercano',
+      },
+      {
+        id: `th_vit_focus_${Date.now()}`,
+        toneLabel: 'Seguimiento',
+        toneKind: 'pragmatica',
+        playerText: shortFocus
+          ? `Sigamos con calma lo que hablamos sobre "${shortFocus}" y mantengamos la guardia.`
+          : 'Mantengamos el ritmo estable y vigilemos el estado de todo el equipo.',
+        npcReply: `${npcName} asiente: «Me alegra que mantengamos el hilo. Seguimos firmes en eso.»`,
+        npcNextMood: 'equilibrio',
+        affinityDelta: 7,
+        mentalDelta: 6,
+        outcomeNote: '+6 Salud Mental · Hilo continuo',
+      },
+      {
+        id: `th_vit_joke_${Date.now()}`,
+        toneLabel: 'Broma',
+        toneKind: 'humor',
+        playerText: '¡Al final la mejor medicina del océano es reírnos un rato entre guardias!',
+        npcReply: `${npcName} ríe con ganas: «¡Sin duda! Así hasta el salitre se pasa mejor.»`,
+        npcNextMood: 'felicidad',
+        affinityDelta: 9,
+        mentalDelta: 11,
+        outcomeNote: '+11 Salud Mental · Alegría a bordo',
+      },
+      {
+        id: `th_vit_cold_${Date.now()}`,
+        toneLabel: 'Frialdad',
+        toneKind: 'soberbia',
+        playerText: 'No tenemos tiempo para sentimentalismos; cada quien que aguante su parte.',
+        npcReply: `${npcName} se queda en silencio ${fem ? 'herida' : 'herido'}: «Entendido... no volveré a molestar con eso.»`,
+        npcNextMood: 'tristeza',
+        affinityDelta: -12,
+        mentalDelta: -7,
+        outcomeNote: '-7 Salud Mental · Distancia emocional',
+      },
+    ];
+  }
+
+  // Thread-coherent continuation for general, humor, broko, history, crew
+  const topicAnchor = shortFocus ? `"${shortFocus}"` : 'este tema';
+  return [
+    {
+      id: `th_gen_emp_${Date.now()}`,
+      toneLabel: 'Empatía',
+      toneKind: 'empatica',
+      playerText: `Aprecio lo que me cuentas sobre ${topicAnchor}; quiero entenderte mejor.`,
+      npcReply: `${npcName} sonríe ${fem ? 'sincera' : 'sincero'}: «Gracias por escucharme de verdad, Capitán. Eso fortalece la confianza a bordo.»`,
+      npcNextMood: 'felicidad',
+      affinityDelta: 10,
+      mentalDelta: 9,
+      outcomeNote: '+9 Salud Mental · Vínculo cercano',
+    },
+    {
+      id: `th_gen_prag_${Date.now()}`,
+      toneLabel: 'Continuar Hilo',
+      toneKind: 'pragmatica',
+      playerText: `Tomemos lo esencial de ${topicAnchor} y apliquémoslo en la travesía de hoy.`,
+      npcReply: `${npcName} asiente con claridad: «Me parece perfecto. Así cada charla nos vuelve más fuertes.»`,
+      npcNextMood: nextMood === 'enojo' ? 'equilibrio' : nextMood,
+      affinityDelta: 7,
+      mentalDelta: 6,
+      outcomeNote: '+6 Salud Mental · Hilo coherente',
+    },
+    {
+      id: `th_gen_hum_${Date.now()}`,
+      toneLabel: 'Humor',
+      toneKind: 'humor',
+      playerText: `¡Con historias así sobre ${topicAnchor}, hasta los monstruos marinos querrán escucharnos!`,
+      npcReply: `${npcName} suelta una risa franca: «¡Ja! Contigo en cubierta nunca falta buen humor.»`,
+      npcNextMood: 'felicidad',
+      affinityDelta: 9,
+      mentalDelta: 10,
+      outcomeNote: '+10 Salud Mental · Moral alegre',
+    },
+    {
+      id: `th_gen_sob_${Date.now()}`,
+      toneLabel: 'Desdén',
+      toneKind: 'soberbia',
+      playerText: 'Basta de charlas; lo único que importa en este barco es obedecer mis órdenes.',
+      npcReply: `${npcName} baja la mirada ${fem ? 'molesta' : 'molesto'}: «Como ordenes, Capitán... pero el respeto no se impone a gritos.»`,
+      npcNextMood: 'enojo',
+      affinityDelta: -11,
+      mentalDelta: -6,
+      outcomeNote: '-6 Salud Mental · Tensión a bordo',
+    },
+  ];
+}
+
+export function generateLocalAiFallbackTurn(
+  session: NpcConversationSession,
+  state: PersistentState,
+  worldContext: WorldDialogueContext,
+  playerMessage?: string
+): NpcConversationSession {
+  return safeSubsystemRun(session, () => {
+    const npcMood = getNpcMoodState(state, session.npcId);
+    const { totals } = buildLiveInventoryManifest(state);
+    const rawMsg = (playerMessage || '').trim();
+    const low = rawMsg.toLowerCase();
+    const fem = isFemaleNpc(session.npcId);
+    const recentNpcTurns = session.transcript.filter((t) => t.speaker === 'npc').slice(-2);
+    const lastNpcText = recentNpcTurns[recentNpcTurns.length - 1]?.text || '';
+    const lastPlayerText =
+      session.transcript.filter((t) => t.speaker === 'player').slice(-1)[0]?.text || '';
+
+    const askedInventory = PLAYER_ASKED_INVENTORY_REGEX.test(low);
+    const flourish = pickPersonaFlourish(session.npcId, state, session.turn, rawMsg.length);
+    const where =
+      worldContext.islandName || (worldContext.dangerousWater ? 'aguas peligrosas' : 'mar abierto');
+    const isVegaSpouse = session.npcId === 'vega' && Boolean(state.vegaMarried);
+    const addr = isVegaSpouse ? 'Amorcito Hermoso' : state.playerProfile.name || 'Capitán';
+    const svDef = SURVIVORS_CATALOG.find((s) => s.id === session.npcId);
+
+    let intent = 'general';
+    let replyCore = '';
+    let nextMood: NpcAttitudeMood = npcMood.mood;
+    let affDelta = 4;
+    let menDelta = 5;
+
+    if (
+      /^(hola|buenas|ey|hey|saludos|que tal|qué tal|buen dia|buenos dias|buenas tardes|buenas noches)\b/.test(
+        low
+      )
+    ) {
+      intent = 'greeting';
+      replyCore = isVegaSpouse
+        ? `¡Hola, Amorcito Hermoso ❤️! Estoy bien aquí en ${where}, atenta por si quieres hablar o zarpar.`
+        : `¡Hola, ${addr}! Aquí me tienes ${fem ? 'lista' : 'listo'} en ${where}, con ánimo ${MOOD_META[npcMood.mood].shortLabel.toLowerCase()}. ¿De qué quieres hablar?`;
+      nextMood = npcMood.mood === 'enojo' ? 'equilibrio' : 'felicidad';
+      affDelta = 5;
+      menDelta = 6;
+    } else if (
+      /(como estas|cómo estás|cómo te sientes|como te sientes|todo bien|ánimo|animo|estás bien|estas bien|confias|confías)/.test(
+        low
+      )
+    ) {
+      intent = 'mood_check';
+      const relDesc =
+        npcMood.affinity >= 70
+          ? fem
+            ? 'muy unida a ti y confiada'
+            : 'muy unido a ti y confiado'
+          : npcMood.affinity >= 20
+            ? fem
+              ? 'cómoda y firme en tu banda'
+              : 'cómodo y firme en tu banda'
+            : npcMood.affinity < 0
+              ? fem
+                ? 'algo tensa todavía'
+                : 'algo tenso todavía'
+              : fem
+                ? 'serena y concentrada'
+                : 'sereno y concentrado';
+      replyCore = `Me siento ${relDesc} (${npcMood.affinity}/100 de afinidad), ${addr}. ${
+        npcMood.mood === 'cansancio'
+          ? 'Un poco agotad' + (fem ? 'a' : 'o') + ' por la guardia, pero sigo a tu lado.'
+          : npcMood.mood === 'enojo'
+            ? 'Todavía traigo algo de rabia encima, aunque agradezco que preguntes directo.'
+            : `En ${where} mantengo la moral firme.`
+      }`;
+      nextMood = npcMood.mood === 'enojo' || npcMood.mood === 'cansancio' ? 'equilibrio' : 'felicidad';
+      affDelta = 6;
+      menDelta = 7;
+    } else if (
+      /(pasado|historia|origen|sueño|sueno|meta|por qué te uniste|porque te uniste|quién eres|quien eres|cuéntame de ti|cuentame de ti)/.test(
+        low
+      )
+    ) {
+      intent = 'history';
+      const lore = svDef?.loreCodex || svDef?.personality || 'Sobreviviente curtido de estos mares.';
+      replyCore = `Sobre mi historia: ${lore} Ahora mi meta es ver hasta dónde llegamos juntos en esta travesía, ${addr}.${flourish ? ` ${flourish}` : ''}`;
+      nextMood = 'orgullo';
+      affDelta = 7;
+      menDelta = 6;
+    } else if (
+      /(qué hacemos|que hacemos|consejo|recomiendas|siguiente paso|plan|objetivo|misión|mision|ahora qué|ahora que)/.test(
+        low
+      )
+    ) {
+      intent = 'plan';
+      replyCore = `Si me pides consejo directo para hoy en ${where} (Día ${state.dayCount}): conviene asegurar las misiones pendientes, explorar una isla nueva para conseguir planos o fragmentos y no bajar la guardia con el casco.${flourish ? ` ${flourish}` : ''}`;
+      nextMood = 'equilibrio';
+      affDelta = 6;
+      menDelta = 6;
+    } else if (
+      /(vega|kiko|franko|nerea|nani|beto|sanjo|pipo|usopo|morgana|zoru|choppo|robina|broko|jinbo|sabo|tripulaci)/.test(
+        low
+      ) &&
+      !/(amor|boda|casar)/.test(low)
+    ) {
+      intent = 'crew';
+      const unlockedNames = state.survivors
+        .filter((sv) => sv.unlocked && sv.id !== session.npcId)
+        .map((sv) => SURVIVORS_CATALOG.find((c) => c.id === sv.id)?.name.split(' ')[0])
+        .filter(Boolean);
+      replyCore =
+        unlockedNames.length > 0
+          ? `Con el resto de la banda (${unlockedNames.join(', ')}) nos cubrimos bien la espalda en cubierta; cada quien aporta su oficio cuando la cosa se complica.${flourish ? ` ${flourish}` : ''}`
+          : `Por ahora somos pocos en cubierta, así que nos toca confiar el doble uno en el otro hasta reclutar más compañeros.${flourish ? ` ${flourish}` : ''}`;
+      nextMood = 'felicidad';
+      affDelta = 6;
+      menDelta = 6;
+    } else if (askedInventory && /(hambre|comida|agua|sed|guiso|pez|peces|vegetal|verdura|salud|curar|hp|cansad|dormir)/.test(low)) {
+      intent = 'vitals';
+      replyCore =
+        totals.gui > 0 || totals.agu > 0 || totals.pez > 0
+          ? `Sobre las provisiones reales: entre bolsillo, barco y almacenes guardamos ${totals.gui} guisos, ${totals.pez} peces, ${totals.veg} vegetales y ${totals.agu} de agua; alcanza bien para comer e hidratarnos.`
+          : `Revisé bolsillo, barco y almacenes y vamos justos: ${totals.gui} guisos y ${totals.agu} de agua; conviene pescar o usar el destilador pronto.`;
+      nextMood = totals.gui > 0 && totals.agu > 0 ? 'felicidad' : 'cansancio';
+      affDelta = 4;
+      menDelta = 6;
+    } else if (askedInventory) {
+      intent = 'inventory';
+      replyCore = `Sobre lo que preguntaste de suministros reales (bolsillo + bodega Nv.${state.shipHoldLevel || 1} + almacenes): tenemos ${totals.totalFragments} fragmentos (${totals.frag_epico} épicos, ${totals.frag_legendario} legendarios, ${totals.frag_divino} divinos, ${totals.cel_frag} celestiales), ${totals.mad} madera, ${totals.cht} chatarra, ${totals.hie} hierro, ${totals.tit} titanio, ${totals.cri} cristal y ${totals.oro} oro.`;
+      nextMood = totals.totalFragments > 0 || totals.oro >= 10 ? 'orgullo' : 'equilibrio';
+      affDelta = 5;
+      menDelta = 5;
+    } else if (/(isla|rumbo|donde|dónde|mapa|ruta|naveg|ir|norte|sur|este|oeste|bioma|clima|tormenta)/.test(low)) {
+      intent = 'navigation';
+      replyCore = `Respecto a la navegación desde ${where}: el clima está ${worldContext.weather} y con nuestro barco Nv.${state.raft.level} podemos abrir ruta hacia islas sin explorar cuidando la distancia.${flourish ? ` ${flourish}` : ''}`;
+      nextMood = 'equilibrio';
+      affDelta = 5;
+      menDelta = 5;
+    } else if (/(water|astillero|barco|navio|navío|balsa|casco|mejora|forja|arma|espada|pico|hacha)/.test(low)) {
+      intent = 'ship';
+      replyCore = `Sobre el navío y tu equipo: el casco va en Nv.${state.raft.level} (bodega Nv.${state.shipHoldLevel || 1}) y llevas ${state.ownedWeapons.length} armas/herramientas registradas; recuerda equipar Hacha para talar y Pico para vetas minerales.${flourish ? ` ${flourish}` : ''}`;
+      nextMood = 'orgullo';
+      affDelta = 5;
+      menDelta = 6;
+    } else if (/(hueso|esqueleto|sombra|musica|música|cancion|canción|violín|violin)/.test(low)) {
+      intent = 'broko';
+      replyCore =
+        session.npcId === 'broko'
+          ? `¡Yohohoho! La música mantiene el alma tibia aunque ya no tenga carne ni oídos para escucharla.`
+          : `Una buena melodía en cubierta siempre levanta el ánimo cuando el horizonte se cierra.${flourish ? ` ${flourish}` : ''}`;
+      nextMood = 'felicidad';
+      affDelta = 5;
+      menDelta = 7;
+    } else if (/(marina|cartel|bounty|recompensa|gobierno|alba|clan|alianza|guerrero|rey pirata|emperador|supernova|periodico|periódico|correo|corvus|noticia|salto|reputacion|reputación)/.test(low)) {
+      intent = 'bounty';
+      const hooks = getPressDialogueHooks(state);
+      replyCore =
+        state.bounty > 0
+          ? `¿Leíste "El Correo del Horizonte" de "Pluma Negra" Corvus (${hooks.stageBadge})? Tu cartel marca ${state.bounty.toLocaleString()} B (${hooks.marinaTier} ante La Marina · ${hooks.submundoTier} en puertos). Además: "${hooks.photoQuirk}"`
+          : `En la etapa ${hooks.stageBadge}, "Pluma Negra" Corvus aún te vigila de reojo (${hooks.marinaTier} · ${hooks.submundoTier}). Buen momento para reforzar nuestro navío y elegir bien nuestras alianzas.`;
+      nextMood = 'equilibrio';
+      affDelta = 4;
+    } else if (/(amor|boda|casar|corazon|corazón|guapa|guapo|familia|hijo|hija|quiero|te amo)/.test(low)) {
+      intent = 'romance';
+      replyCore =
+        session.npcId === 'vega'
+          ? state.vegaMarried
+            ? 'Siempre estaré contigo frente a cualquier tormenta, Amorcito Hermoso. ❤️'
+            : npcMood.affinity >= 100
+              ? '¿Me lo dices en serio, Capitán? Si quieres dar ese paso, propónmelo con el corazón y seré tuya para siempre. ❤️'
+              : 'Me halagas, Capitán... sigamos compartiendo batallas y confianza, y ya veremos adónde nos lleva el mar.'
+          : `Se agradece el cariño, ${addr}: nuestra lealtad en esta tripulación vale oro.${flourish ? ` ${flourish}` : ''}`;
+      nextMood = 'felicidad';
+      affDelta = session.npcId === 'vega' ? 8 : 5;
+      menDelta = 7;
+    } else if (/(hambre|sed|cansad|dormir|salud|curar|hp)/.test(low)) {
+      intent = 'vitals';
+      replyCore = `Si notas cansancio o heridas en cubierta, tómate un respiro, come o bebe antes de bajar a pelear; prefiero que entres entero a la próxima isla.${flourish ? ` ${flourish}` : ''}`;
+      nextMood = 'equilibrio';
+      affDelta = 5;
+      menDelta = 6;
+    } else if (/(lucha|pelea|enemigo|haki|atacar|kraken|leviatan|leviatán|rey del mar|jefe|boss)/.test(low)) {
+      intent = 'combat';
+      replyCore = `Respecto al combate en ${where}: ${
+        worldContext.nearLeviathan
+          ? 'hay un Rey del Mar rondando cerca, así que prepara armas de rareza alta y esquiva sus embestidas'
+          : 'mantengamos distancia táctica y prioricemos armas de buena rareza'
+      }${state.haki?.unlocked ? ' apoyándonos en tu Haki' : ''}.${flourish ? ` ${flourish}` : ''}`;
+      nextMood = 'orgullo';
+      affDelta = 5;
+      menDelta = 4;
+    } else if (/(broma|risa|chiste|jaja|jeje)/.test(low)) {
+      intent = 'humor';
+      replyCore = `¡Jajaja! Hacía falta reírse un poco en plena guardia, ${addr}.${flourish ? ` ${flourish}` : ''}`;
+      nextMood = 'felicidad';
+      affDelta = 6;
+      menDelta = 8;
+    } else {
+      const msgSig = low.replace(/[^a-z0-9áéíóúñ]+/g, ' ').trim().slice(0, 64) || 'empty';
+      const cacheKey = `${session.npcId}:${session.turn}:${npcMood.mood}:${msgSig}:${isVegaSpouse ? 1 : 0}`;
+      const cached = npcFallbackReplyCache.get(cacheKey);
+      if (cached) {
+        replyCore = cached;
+      } else {
+        const cleanSnippet = rawMsg.replace(/[¿?¡!]+/g, '').trim().slice(0, 72);
+        const isQuestion =
+          rawMsg.includes('?') ||
+          /^(qué|que|cómo|como|cuál|cual|por qué|porque|quién|quien|cuándo|cuando|puedes|crees|sabes|tienes)\b/i.test(
+            rawMsg
+          );
+        if (cleanSnippet) {
+          const threadHint =
+            lastPlayerText && lastPlayerText !== rawMsg
+              ? ' Siguiendo ese mismo hilo,'
+              : lastNpcText
+                ? ' Manteniéndome en lo que hablábamos,'
+                : '';
+          replyCore = isQuestion
+            ? `Sobre "${cleanSnippet}": te respondo claro, ${addr} — aquí en ${where} yo apostaría por ir con cabeza, cuidar al equipo y resolverlo paso a paso.${threadHint}${flourish ? ` ${flourish}` : ''}`
+            : `Te entiendo con eso de "${cleanSnippet}", ${addr}.${threadHint} Estoy ${fem ? 'alineada' : 'alineado'} contigo en ${where}.${flourish ? ` ${flourish}` : ''}`;
+        } else {
+          replyCore = `Te escucho con atención aquí en ${where}, ${addr}.${flourish ? ` ${flourish}` : ''}`;
+        }
+        npcFallbackReplyCache.set(cacheKey, replyCore);
+      }
+    }
+
+    const nextChoices = withVegaSecretOption(
+      buildThreadMatchedChoices(intent, session.npcName, nextMood, session.npcId, state, rawMsg),
+      session.npcId,
+      state
+    );
+
+    if (rawMsg) {
+      npcMood.affinity = Math.max(-100, Math.min(100, npcMood.affinity + affDelta));
+      npcMood.mood = nextMood;
+      npcMood.reason =
+        session.npcId === 'vega' && state.vegaMarried
+          ? '¡Esposa del capitán! Llamándote Amorcito Hermoso ❤️'
+          : 'Conversación directa y coherente en cubierta.';
+      shiftPlayerMood(state, state.vitals.mood, menDelta, 55);
+
+      const updatedTranscript: NpcTranscriptEntry[] = [
+        ...session.transcript,
+        {
+          speaker: 'player',
+          name: state.playerProfile.name,
+          text: rawMsg,
+        },
+        {
+          speaker: 'npc',
+          name: session.npcName,
+          text: replyCore,
+          moodBadge: MOOD_META[nextMood].shortLabel,
+          viaAi: false,
+        },
+      ];
+
+      const milestone = applyThreeTurnMilestoneIfDue(session, state, npcMood);
+      if (milestone.systemEntry) updatedTranscript.push(milestone.systemEntry);
+
+      return {
+        ...session,
+        aiLoading: false,
+        aiError: null,
+        stage: 'reading_reply',
+        latestReply: replyCore,
+        latestOutcomeNote: `Respuesta en vivo (${intent}) · +${affDelta} Afinidad · +${menDelta} Salud Mental`,
+        choices: nextChoices,
+        transcript: updatedTranscript,
+        milestoneClaimed: session.milestoneClaimed || milestone.claimedNow,
+        finalRewardSummary: milestone.rewardSummary || session.finalRewardSummary,
+      };
+    }
+
+    return {
+      ...session,
+      aiLoading: false,
+      aiError: null,
+      stage: 'choosing',
+      currentPrompt: replyCore,
+      choices: nextChoices,
+      transcript: [
+        ...session.transcript,
+        {
+          speaker: 'npc',
+          name: session.npcName,
+          text: replyCore,
+          moodBadge: MOOD_META[nextMood].shortLabel,
+          viaAi: false,
+        },
+      ],
+    };
+  });
+}
+
 export async function requestAiAmbientBanter(
   crewNames: string[],
   state: PersistentState,
@@ -1577,10 +2330,11 @@ export async function requestAiAmbientBanter(
       }),
     });
     if (!res.ok) return null;
-    const data = await res.json();
-    if (data?.ok && Array.isArray(data.lines)) {
+    const parsed = await readJsonSafe<{ ok?: boolean; lines?: Array<{ speaker?: string; text?: string }> }>(res);
+    const data = parsed.data;
+    if (parsed.ok && data?.ok && Array.isArray(data.lines)) {
       return data.lines.filter(
-        (x: { speaker?: string; text?: string }) =>
+        (x): x is { speaker: string; text: string } =>
           typeof x?.speaker === 'string' && typeof x?.text === 'string'
       );
     }
@@ -1599,22 +2353,25 @@ export function shiftWorldNpcMoods(
   if (!state.npcMoods) state.npcMoods = createInitialNpcMoods();
   for (const sv of state.survivors) {
     if (!sv.unlocked) continue;
+    const fem = isFemaleNpc(sv.id);
     const m = getNpcMoodState(state, sv.id);
     if (eventKind === 'victory') {
       m.mood = Math.random() < 0.65 ? 'orgullo' : 'felicidad';
-      m.reason = 'Animado tras vencer en el mar.';
+      m.reason = fem ? 'Animada tras vencer en el mar.' : 'Animado tras vencer en el mar.';
     } else if (eventKind === 'hull_hit') {
       m.mood = Math.random() < 0.55 ? 'enojo' : 'tristeza';
-      m.reason = 'Tenso por los golpes contra el casco.';
+      m.reason = fem ? 'Tensa por los golpes contra el casco.' : 'Tenso por los golpes contra el casco.';
     } else if (eventKind === 'meal') {
       m.mood = 'felicidad';
-      m.reason = 'Reconfortado tras compartir comida caliente.';
+      m.reason = fem
+        ? 'Reconfortada tras compartir comida caliente.'
+        : 'Reconfortado tras compartir comida caliente.';
     } else if (eventKind === 'storm') {
       m.mood = Math.random() < 0.5 ? 'cansancio' : 'tristeza';
-      m.reason = 'Agotado por el oleaje de la tormenta.';
+      m.reason = fem ? 'Agotada por el oleaje de la tormenta.' : 'Agotado por el oleaje de la tormenta.';
     } else if (eventKind === 'sleep') {
       m.mood = 'equilibrio';
-      m.reason = 'Descansado tras el relevo nocturno.';
+      m.reason = fem ? 'Descansada tras el relevo nocturno.' : 'Descansado tras el relevo nocturno.';
     }
   }
 }
@@ -1654,8 +2411,17 @@ export async function requestAiDeathRoast(telemetry: DeathRoastTelemetry): Promi
       body: JSON.stringify(telemetry),
     });
     if (!res.ok) return null;
-    const payload = await res.json();
-    if (!payload?.ok || !payload?.data) return null;
+    const parsed = await readJsonSafe<{
+      ok?: boolean;
+      data?: {
+        headline?: unknown;
+        roast?: unknown;
+        facts?: unknown;
+        retryTaunt?: unknown;
+      };
+    }>(res);
+    const payload = parsed.data;
+    if (!parsed.ok || !payload?.ok || !payload?.data) return null;
     const d = payload.data;
     return {
       headline: String(d.headline || '').trim(),

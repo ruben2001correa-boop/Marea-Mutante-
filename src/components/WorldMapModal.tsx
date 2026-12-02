@@ -1,4 +1,4 @@
-import { Compass, Crosshair, LocateFixed, MapPin, Minus, Plus, Trash2, X } from 'lucide-react';
+import { Compass, Crosshair, LocateFixed, MapPin, Minus, Plus, Trash2, Volume2, VolumeX, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type {
   EnemyEntity,
@@ -10,6 +10,8 @@ import type {
 } from '../game/types';
 import { getMarineWantedLevel } from '../game/socialAndKingdoms';
 import { getIslandFactionControl, getPirateRankInfo } from '../game/worldGen';
+import type { ClaimedRoomIsland, RemotePlayerState, SharedWorldEvent } from '../game/multiplayer';
+import type { ProximityVoiceSnapshot } from '../game/proximityVoice';
 
 interface WorldMapModalProps {
   open: boolean;
@@ -19,6 +21,11 @@ interface WorldMapModalProps {
   islands: IslandEntity[];
   enemies: EnemyEntity[];
   worldNpcs: WorldNpcEntity[];
+  remotePlayers?: RemotePlayerState[];
+  sharedEvents?: SharedWorldEvent[];
+  claimedIslands?: ClaimedRoomIsland[];
+  voiceSnapshot?: ProximityVoiceSnapshot;
+  onToggleMuteVoicePeer?: (playerId: string) => void;
   onSetWaypoint: (waypoint: { x: number; y: number; label: string } | null) => void;
   onClose: () => void;
 }
@@ -31,6 +38,11 @@ export function WorldMapModal({
   islands,
   enemies,
   worldNpcs,
+  remotePlayers = [],
+  sharedEvents = [],
+  claimedIslands = [],
+  voiceSnapshot,
+  onToggleMuteVoicePeer,
   onSetWaypoint,
   onClose,
 }: WorldMapModalProps) {
@@ -111,34 +123,50 @@ export function WorldMapModal({
       const rad = Math.max(7, isl.radius * zoom);
       if (sx + rad < -40 || sx - rad > w + 40 || sy + rad < -40 || sy - rad > h + 40) continue;
 
+      const offlineClaim = claimedIslands.find(
+        (c) => c.islandId === isl.id && !c.online && c.ownerId !== state.playerProfile.id
+      );
+      const hasMarineHq = isl.nodes.some((n) => n.kind === 'marine_hq' && !n.depleted);
+      const hasMarineCheckpoint = isl.nodes.some(
+        (n) => (n.kind === 'marine_checkpoint' || n.kind === 'marine_hq') && !n.depleted
+      );
       const control = getIslandFactionControl(isl);
-      ctx.fillStyle =
-        state.hqIslandId === isl.id
+      ctx.fillStyle = offlineClaim
+        ? 'rgba(148, 163, 184, 0.42)'
+        : state.hqIslandId === isl.id
           ? 'rgba(52, 211, 153, 0.58)'
           : control === 'neutral_safe'
             ? 'rgba(16, 185, 129, 0.65)'
-            : control === 'marina_gov'
-              ? 'rgba(37, 99, 235, 0.48)'
+            : control === 'marina_gov' || hasMarineHq
+              ? 'rgba(37, 99, 235, 0.52)'
               : control === 'pirate'
                 ? 'rgba(225, 29, 72, 0.48)'
                 : isl.dangerous
                   ? 'rgba(249, 115, 22, 0.4)'
                   : 'rgba(132, 204, 22, 0.34)';
-      ctx.strokeStyle =
-        control === 'neutral_safe'
+      ctx.strokeStyle = offlineClaim
+        ? '#cbd5e1'
+        : control === 'neutral_safe'
           ? '#ffffff'
           : isl.pirateRank
             ? getPirateRankInfo(isl.pirateRank).color
-            : control === 'marina_gov'
-              ? '#60a5fa'
+            : control === 'marina_gov' || hasMarineHq
+              ? '#93c5fd'
               : state.hqIslandId === isl.id
                 ? '#6ee7b7'
                 : '#38bdf8';
-      ctx.lineWidth = control === 'neutral_safe' ? 2.4 : 1.6;
+      ctx.lineWidth = offlineClaim || control === 'neutral_safe' || hasMarineHq ? 2.4 : 1.6;
       ctx.beginPath();
       ctx.arc(sx, sy, rad, 0, Math.PI * 2);
       ctx.fill();
-      ctx.stroke();
+      if (offlineClaim) {
+        ctx.save();
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.stroke();
+      }
 
       if (control === 'neutral_safe') {
         ctx.strokeStyle = '#ffffff';
@@ -151,11 +179,14 @@ export function WorldMapModal({
         ctx.stroke();
       }
 
-      // Marine Checkpoint indicator on island
-      const hasMarineCheckpoint = isl.nodes.some(
-        (n) => n.kind === 'marine_checkpoint' && !n.depleted
-      );
-      if (hasMarineCheckpoint) {
+      // Marine HQ / Checkpoint indicator on island
+      if (hasMarineHq && !offlineClaim) {
+        ctx.fillStyle = '#1d4ed8';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(sx - 5, sy - 5, 10, 10);
+        ctx.strokeRect(sx - 5, sy - 5, 10, 10);
+      } else if (hasMarineCheckpoint && !offlineClaim) {
         ctx.fillStyle = '#2563eb';
         ctx.strokeStyle = '#e0f2fe';
         ctx.lineWidth = 1.2;
@@ -164,12 +195,14 @@ export function WorldMapModal({
       }
 
       // Mystery or Easter egg indicator on island (only if NOT already found globally!)
-      const hasUndiscoveredMystery = isl.nodes.some(
-        (n) =>
-          (n.kind === 'mystery_monolith' || n.kind === 'easter_egg') &&
-          !n.depleted &&
-          !(n.mysteryId && state.discoveredMysteries?.includes(n.mysteryId))
-      );
+      const hasUndiscoveredMystery =
+        !offlineClaim &&
+        isl.nodes.some(
+          (n) =>
+            (n.kind === 'mystery_monolith' || n.kind === 'easter_egg') &&
+            !n.depleted &&
+            !(n.mysteryId && state.discoveredMysteries?.includes(n.mysteryId))
+        );
       if (hasUndiscoveredMystery) {
         ctx.fillStyle = '#a855f7';
         ctx.beginPath();
@@ -180,9 +213,16 @@ export function WorldMapModal({
       if (zoom >= 0.08) {
         ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillStyle = '#e2e8f0';
+        ctx.fillStyle = offlineClaim ? '#cbd5e1' : hasMarineHq ? '#93c5fd' : '#e2e8f0';
+        const suffix = offlineClaim
+          ? ` (🌫️ ${offlineClaim.ownerName})`
+          : state.hqIslandId === isl.id
+            ? ' (HQ)'
+            : hasMarineHq
+              ? ' [🏛️ Cuartel Marina]'
+              : '';
         ctx.fillText(
-          `${isl.cultureEmblem ? `${isl.cultureEmblem} ` : ''}${isl.name}${state.hqIslandId === isl.id ? ' (HQ)' : ''}`,
+          `${isl.cultureEmblem ? `${isl.cultureEmblem} ` : ''}${isl.name}${suffix}`,
           sx,
           sy + rad + 12
         );
@@ -231,8 +271,17 @@ export function WorldMapModal({
         ctx.restore();
         continue;
       }
+      const isRevUnit = e.kind === 'rev_raider' || e.kind === 'rev_commander';
+      const isMarineUnit =
+        e.kind === 'marine_patrol' ||
+        e.kind === 'marine_captain' ||
+        e.kind === 'marine_vice_admiral' ||
+        e.kind === 'marine_admiral' ||
+        e.kind === 'marine_fleet_admiral';
       ctx.fillStyle =
-        e.kind === 'marine_patrol' || e.kind === 'marine_captain'
+        isRevUnit
+          ? '#10b981'
+          : isMarineUnit
           ? '#60a5fa'
           : e.bountyId
             ? '#facc15'
@@ -242,7 +291,21 @@ export function WorldMapModal({
                 ? '#f43f5e'
                 : '#fb923c';
       ctx.beginPath();
-      ctx.arc(sx, sy, e.isLeviathan || e.isBoss || e.bountyId || e.kind === 'marine_captain' ? 5 : 2.8, 0, Math.PI * 2);
+      ctx.arc(
+        sx,
+        sy,
+        e.isLeviathan ||
+          e.isBoss ||
+          e.bountyId ||
+          e.kind === 'marine_captain' ||
+          e.kind === 'marine_vice_admiral' ||
+          e.kind === 'marine_admiral' ||
+          e.kind === 'marine_fleet_admiral'
+          ? 5
+          : 2.8,
+        0,
+        Math.PI * 2
+      );
       ctx.fill();
     }
 
@@ -274,6 +337,51 @@ export function WorldMapModal({
       ctx.lineWidth = 1.4;
       ctx.fillRect(sx - 5, sy - 5, 10, 10);
       ctx.strokeRect(sx - 5, sy - 5, 10, 10);
+    }
+
+    // Remote Room Captains & Shared Room Events
+    for (const ev of sharedEvents) {
+      const { sx, sy } = worldToScreen(ev.x, ev.y);
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    for (const rp of remotePlayers) {
+      const { sx, sy } = worldToScreen(rp.x, rp.y);
+      const pVoice = voiceSnapshot?.peerStates[rp.id];
+      const isMuted = Boolean(pVoice?.mutedByUser);
+      const isSpeaking = !isMuted && Boolean(pVoice?.speaking);
+      const isMicOn = !isMuted && Boolean(pVoice?.micOn);
+
+      if (isMuted || isSpeaking || isMicOn) {
+        ctx.strokeStyle = isMuted ? '#f43f5e' : isSpeaking ? '#34d399' : '#22d3ee';
+        ctx.lineWidth = isSpeaking ? 2.2 : 1.5;
+        ctx.beginPath();
+        ctx.arc(sx, sy, isSpeaking ? 9.5 : 8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = isMuted ? '#64748b' : isSpeaking ? '#34d399' : '#38bdf8';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 4.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      const voiceBadge = isMuted ? '🔇' : isSpeaking ? '🎙️' : isMicOn ? '🔊' : '';
+      if (zoom >= 0.08 || voiceBadge) {
+        ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = isMuted ? '#fda4af' : isSpeaking ? '#a7f3d0' : '#bae6fd';
+        const label =
+          zoom >= 0.08
+            ? `${voiceBadge ? `${voiceBadge} ` : ''}${rp.name}`
+            : voiceBadge;
+        ctx.fillText(label, sx, sy - 11);
+      }
     }
 
     // Player (White circle)
@@ -321,7 +429,7 @@ export function WorldMapModal({
     }
 
     ctx.restore();
-  }, [open, center, zoom, islands, enemies, worldNpcs, player.x, player.y, raft.x, raft.y, state.hqIslandId, state.checkpoint, state.storyMissions, state.customWaypoint, state.discoveredMysteries]);
+  }, [open, center, zoom, islands, enemies, worldNpcs, remotePlayers, sharedEvents, claimedIslands, voiceSnapshot, player.x, player.y, raft.x, raft.y, state.hqIslandId, state.checkpoint, state.storyMissions, state.customWaypoint, state.discoveredMysteries, state.playerProfile.id]);
 
   if (!open) return null;
 
@@ -364,6 +472,19 @@ export function WorldMapModal({
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+
+    if (onToggleMuteVoicePeer && remotePlayers.length > 0) {
+      const hitPlayer = remotePlayers.find((rp) => {
+        const rpSx = rect.width / 2 + (rp.x - center.x) * zoom;
+        const rpSy = rect.height / 2 + (rp.y - center.y) * zoom;
+        return Math.hypot(rpSx - sx, rpSy - sy) <= 22;
+      });
+      if (hitPlayer) {
+        onToggleMuteVoicePeer(hitPlayer.id);
+        return;
+      }
+    }
+
     const wx = center.x + (sx - rect.width / 2) / zoom;
     const wy = center.y + (sy - rect.height / 2) / zoom;
 
@@ -392,7 +513,7 @@ export function WorldMapModal({
                 {state.customWaypoint
                   ? `📍 ${state.customWaypoint.label} (${wpDist}m) · `
                   : ''}
-                Marina: {marineWanted.label}{state.worldGovDecree ? ` · 🏛️ ${state.worldGovDecree}` : ''}
+                Marina: {marineWanted.stars > 0 ? `${'★'.repeat(marineWanted.stars)} ` : '0★ · '}{marineWanted.label}{state.worldGovDecree ? ` · 🏛️ ${state.worldGovDecree}` : ''}
               </p>
             </div>
           </div>
@@ -461,12 +582,59 @@ export function WorldMapModal({
           <div className="hidden sm:flex absolute left-3 bottom-3 px-2.5 py-1.5 rounded-lg bg-[#071828]/90 border border-[#1d4261] text-[10px] text-slate-200 items-center gap-3 flex-wrap">
             <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-white inline-block" /> Tú</span>
             <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block" /> Zona Segura</span>
-            <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-blue-500 inline-block" /> Isla Marina/Gob</span>
+            <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 bg-blue-600 border border-white inline-block" /> Cuartel Marina</span>
             <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" /> Isla Pirata</span>
+            <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-slate-400 border border-dashed border-slate-200 inline-block" /> Niebla Offline</span>
             <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rotate-45 bg-slate-100 border border-amber-400 inline-block" /> Gob. Mundial</span>
             <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full border border-rose-400 inline-block" /> Territorio Jefe</span>
           </div>
         </div>
+
+        {/* Quick Voice Mute Strip when players are in room */}
+        {remotePlayers.length > 0 && onToggleMuteVoicePeer && (
+          <div className="px-3 py-1.5 bg-[#081a2b] border-t border-[#1c3d59] flex items-center gap-1.5 overflow-x-auto deck-scroll text-[11px]">
+            <span className="text-cyan-300 font-bold shrink-0 mr-1">
+              🎙️ Voz en Sala (toca capitán en mapa o aquí para silenciar):
+            </span>
+            {remotePlayers.map((rp) => {
+              const pVoice = voiceSnapshot?.peerStates[rp.id];
+              const muted = Boolean(pVoice?.mutedByUser);
+              const speaking = !muted && Boolean(pVoice?.speaking);
+              const micOn = !muted && Boolean(pVoice?.micOn);
+              return (
+                <button
+                  key={rp.id}
+                  type="button"
+                  onClick={() => onToggleMuteVoicePeer(rp.id)}
+                  className={`px-2 py-1 rounded-lg border font-semibold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 ${
+                    muted
+                      ? 'bg-rose-500/15 border-rose-400/50 text-rose-200'
+                      : speaking
+                        ? 'bg-emerald-500/20 border-emerald-400/65 text-emerald-200'
+                        : micOn
+                          ? 'bg-cyan-500/15 border-cyan-400/50 text-cyan-200'
+                          : 'bg-[#0e263c] border-[#23486b] text-slate-300'
+                  }`}
+                  title={muted ? `Activar voz de ${rp.name}` : `Silenciar voz de ${rp.name}`}
+                >
+                  {muted ? (
+                    <VolumeX className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                  ) : (
+                    <Volume2
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        speaking ? 'text-emerald-300' : micOn ? 'text-cyan-300' : 'text-slate-400'
+                      }`}
+                    />
+                  )}
+                  <span className="max-w-[110px] truncate">{rp.name}</span>
+                  <span className="text-[9px] opacity-85">
+                    {muted ? '🔇' : speaking ? '🎙️' : micOn ? '🔊' : 'OFF'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Quick Focus & Waypoint Presets Bar */}
         <div className="px-3 py-2 bg-[#0a1e30] border-t border-[#1c3d59] flex items-center gap-1.5 overflow-x-auto deck-scroll text-[11px]">

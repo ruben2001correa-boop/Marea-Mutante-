@@ -3,84 +3,72 @@ import {
   Anvil,
   Beer,
   BookmarkCheck,
-  Compass,
   Flag,
   Hammer,
-  History,
-  MessageCircle,
   Radiation,
   Radio,
-  ShieldCheck,
   Users,
   Wrench,
   X,
 } from 'lucide-react';
-import { ACHIEVEMENTS_CATALOG, SURVIVORS_CATALOG } from '../game/destinyTree';
 import {
+  ANCIENT_WEAPON_AWAKEN_COST,
   AOE_AGES_CATALOG,
   AOE_BUILDINGS_CATALOG,
   AOE_TECHS_CATALOG,
+  NUCLEAR_SHIELD_COST,
+  SHIP_MODULES_CATALOG,
   WARSHIP_PASSIVES_CATALOG,
   canAfford,
-  getIslandCorralLimit,
+  canAwakenAncientWeapon,
+  getNextShipModuleRarity,
   getPopulationStats,
-  getRaftCorralLimit,
+  getRaftPartUpgradeCost,
+  getShipModuleBonusTotals,
   hasWarshipPassive,
 } from '../game/constants';
-import { MOOD_META } from '../game/needsAndPsychology';
-import { getNpcMoodState } from '../game/npcConversations';
-import { RELICS_CATALOG, getRelicRankColor } from '../game/relics';
 import {
-  ANIMAL_RANCH_INFO,
-  CLAN_PERKS_CATALOG,
-  CROPS_CATALOG,
-  KINGDOMS_CATALOG,
-  ROMANCE_CANDIDATES,
-  TECH_PIECES_CATALOG,
-  TITLES_CATALOG,
-  getMarineWantedLevel,
-  getShipClassName,
-} from '../game/socialAndKingdoms';
+  getRaftPartGateStatus,
+  getShipHoldGateStatus,
+  getShipModuleGateStatus,
+  getWeaponGateStatus,
+} from '../game/progressionGates';
+import { TECH_PIECES_CATALOG, getShipClassName } from '../game/socialAndKingdoms';
 import {
   WEAPONS,
   WEAPON_MAP,
+  getEffectiveWeaponBaseDamage,
   getRarityColor,
   getRarityLabel,
   getWeaponUnlockStatus,
   isNpcForgedRarity,
 } from '../game/weapons';
 import { WeaponIcon } from './WeaponIcon';
+import { AGE_ROMAN, TradeRow, UpgradeRow, formatCost } from './drawer/drawerShared';
+import { ClansTabPanel, KingdomsTabPanel, TradeTabPanel, type TradeAction } from './drawer/ClansKingdomsTabs';
+import { FarmTabPanel } from './drawer/FarmTabPanel';
+import { StorageTabPanel } from './drawer/StorageTabPanel';
+import {
+  AchievementsTabPanel,
+  CrewTabPanel,
+  FamilyTabPanel,
+  RelicsTabPanel,
+} from './drawer/CrewFamilyTabs';
 import type {
   CropKind,
   DrawerTab,
   IslandNode,
   IslandStructure,
   PersistentState,
-  ResourceBag,
   ResourceKey,
+  ShipModuleSlot,
   SurvivorId,
   WorldNpcEntity,
 } from '../game/types';
+import type { RoomUiSnapshot } from '../game/multiplayer';
+import type { ClanBotRosterEntry } from '../game/worldBotShips';
 
-const AGE_ROMAN: Record<number, string> = {
-  1: 'I',
-  2: 'II',
-  3: 'III',
-  4: 'IV',
-};
-
-export type TradeAction =
-  | 'sell_mad'
-  | 'sell_pez'
-  | 'sell_car'
-  | 'buy_mad'
-  | 'buy_cht'
-  | 'buy_agu'
-  | 'buy_hie'
-  | 'buy_tit'
-  | 'buy_tec'
-  | 'buy_repelente'
-  | 'buy_hamaca';
+export type { TradeAction };
 
 interface SlideDrawerProps {
   open: boolean;
@@ -143,6 +131,7 @@ interface SlideDrawerProps {
   onTrade: (action: TradeAction) => void;
   onRecruitOrUpgradeSurvivor: (id: SurvivorId) => void;
   onToggleRelic: (relicId: string) => void;
+  onUnlockSecondRelicSlot?: () => void;
   onSelectTitle: (titleId: string) => void;
   onToggleDonorSkin: () => void;
   onRomanceAction: (candidateId: string, action: 'court' | 'marry') => void;
@@ -157,34 +146,31 @@ interface SlideDrawerProps {
   onBreedCaptiveAnimal: (animalId: string) => void;
   onTalkToNpc: (npcId: string) => void;
   onOpenWorldNpc?: (npc: WorldNpcEntity) => void;
-}
-
-function formatCost(cost?: Partial<ResourceBag>): string {
-  if (!cost) return 'Solo cofre raro';
-  const labels: Record<string, string> = {
-    mad: 'Mad',
-    cht: 'Cht',
-    agu: 'Agu',
-    pez: 'Pez',
-    veg: 'Veg',
-    gui: 'Gui',
-    oro: 'Oro',
-    car: 'Car',
-    hie: 'Hie',
-    tit: 'Tit',
-    cri: 'Cri',
-    tec: 'Tec',
-    nuc_frag: 'F.Nuc',
-    cel_frag: 'F.Cel',
-    alc: 'Alc',
-    frag_epico: 'F.Épico',
-    frag_legendario: 'F.Leg',
-    frag_divino: 'F.Div',
-  };
-  return Object.entries(cost)
-    .filter(([, v]) => (v || 0) > 0)
-    .map(([k, v]) => `${v} ${labels[k] || k}`)
-    .join(' · ');
+  onUpgradeHaki?: (branch: 'observation' | 'armament' | 'conqueror') => void;
+  onToggleArmamentHaki?: () => void;
+  onActivateConquerorHaki?: () => void;
+  onUpgradeShipModule?: (slot: ShipModuleSlot) => void;
+  onAwakenAncientWeapon?: () => void;
+  onFireAncientWeapon?: () => void;
+  roomState?: RoomUiSnapshot;
+  clanBotRoster?: ClanBotRosterEntry[];
+  onJoinRoomClan?: (clanId: string) => void;
+  onLeaveRoomClan?: () => void;
+  onLeaveAnyClan?: () => void;
+  onJoinRivalClan?: (rivalClanId: string) => void;
+  onBreakBotAlliance?: (botId: string) => void;
+  onBreakRivalClanAlliance?: (rivalClanId: string) => void;
+  onBreakKingdomAlliance?: (kingdomId: string) => void;
+  onToggleClanBot?: (botId: string) => void;
+  onPayClanUpkeep?: () => void;
+  onUpgradeClanBastion?: () => void;
+  onDepositResource?: (target: 'ship' | 'island', key: ResourceKey, amount: number) => void;
+  onWithdrawResource?: (source: 'ship' | 'island', key: ResourceKey, amount: number) => void;
+  onDepositSurplus?: (target: 'ship' | 'island') => void;
+  onUpgradeShipHold?: () => void;
+  worldNpcs?: WorldNpcEntity[];
+  playerX?: number;
+  playerY?: number;
 }
 
 export function SlideDrawer({
@@ -230,6 +216,7 @@ export function SlideDrawer({
   onTrade,
   onRecruitOrUpgradeSurvivor,
   onToggleRelic,
+  onUnlockSecondRelicSlot,
   onSelectTitle,
   onToggleDonorSkin,
   onRomanceAction,
@@ -244,27 +231,41 @@ export function SlideDrawer({
   onBreedCaptiveAnimal,
   onTalkToNpc,
   onOpenWorldNpc,
+  onUpgradeHaki,
+  onToggleArmamentHaki,
+  onActivateConquerorHaki,
+  onUpgradeShipModule,
+  onAwakenAncientWeapon,
+  onFireAncientWeapon,
+  roomState,
+  clanBotRoster,
+  onJoinRoomClan,
+  onLeaveRoomClan,
+  onLeaveAnyClan,
+  onJoinRivalClan,
+  onBreakBotAlliance,
+  onBreakRivalClanAlliance,
+  onBreakKingdomAlliance,
+  onToggleClanBot,
+  onPayClanUpkeep,
+  onUpgradeClanBastion,
+  onDepositResource,
+  onWithdrawResource,
+  onDepositSurplus,
+  onUpgradeShipHold,
+  worldNpcs = [],
+  playerX = 0,
+  playerY = 0,
 }: SlideDrawerProps) {
-  const [clanNameInput, setClanNameInput] = useState(state.clan.name || 'Marea Libre');
-  const [clanTagInput, setClanTagInput] = useState(state.clan.tag || 'MAREA');
-  const [selectedCrop, setSelectedCrop] = useState<CropKind>('algas');
-  const [settlementNameInput, setSettlementNameInput] = useState('Puerto Ceniza');
+  const [settlementNameInput, setSettlementNameInput] = useState('Puerto Horizonte');
   const [settlementBannerInput, setSettlementBannerInput] = useState<
     'dorado' | 'esmeralda' | 'carmesi' | 'cian'
   >('dorado');
-  const [expandedHistoryNpcId, setExpandedHistoryNpcId] = useState<string | null>(null);
 
   const r = state.resources;
   const shipClass = getShipClassName(state.raft.level, state.warshipNuclearShield);
   const repairNeeded = state.raft.hp < state.raft.maxHp || state.raft.damagedMode;
   const canAffordRepair = r.mad >= 4 && (r.cht >= 2 || state.raft.damagedMode);
-  const raftPlotsCount = state.farmPlots.filter((p) => p.location === 'raft').length;
-  const raftAnimalsCount = state.captiveAnimals.filter((a) => a.location === 'raft').length;
-  const islandAnimalsCount = state.captiveAnimals.filter(
-    (a) => a.location === 'island' && (!currentIslandId || a.islandId === currentIslandId)
-  ).length;
-  const raftCorralLimit = getRaftCorralLimit(state.raft.level);
-  const islandCorralLimit = getIslandCorralLimit(state, currentIslandId);
   const hasBaseOnCurrentIsland = Boolean(
     currentIslandId &&
       state.islandStructures.some(
@@ -312,6 +313,7 @@ export function SlideDrawer({
             [
               ['arsenal', 'Arsenal'],
               ['raft', 'Navío'],
+              ['bodega', 'Bodega'],
               ['farm', 'Granja'],
               ['islands', 'Islas AoE'],
               ['clans', 'Clanes'],
@@ -456,8 +458,15 @@ export function SlideDrawer({
               const isEquipped = inHotbarIdx === state.equippedSlot;
               const tierStatus = getWeaponUnlockStatus(w.id, state.ownedWeapons);
               const npcRequired = isNpcForgedRarity(w.rarity);
-              const magicLocked = Boolean(w.isMagic && !state.magicUnlocked);
-              const craftable = Boolean(!npcRequired && !magicLocked && tierStatus.unlocked && w.craftCost && canAfford(r, w.craftCost));
+              const gate = getWeaponGateStatus(
+                state,
+                w.id,
+                nearbyWorldNpc?.role || null,
+                worldNpcs,
+                playerX,
+                playerY
+              );
+              const craftable = Boolean(!npcRequired && gate.allowed && w.craftCost && canAfford(r, w.craftCost));
               const rarityCol = getRarityColor(w.rarity);
 
               return (
@@ -466,7 +475,7 @@ export function SlideDrawer({
                   className={`rounded-lg p-2.5 border ${
                     isEquipped
                       ? 'bg-[#122f47] border-amber-400/70'
-                      : !owned && !tierStatus.unlocked
+                      : !owned && !gate.allowed
                         ? 'bg-[#071522] border-[#152d42] opacity-85'
                         : 'bg-[#0b1f31] border-[#1c3b56]'
                   }`}
@@ -488,16 +497,11 @@ export function SlideDrawer({
                         </div>
                         <div className="text-[11px] text-slate-300 mt-0.5">{w.description}</div>
                         <div className="text-[10px] font-mono-num text-slate-400 mt-1">
-                          {getRarityLabel(w.rarity)} · Daño {w.damage} · Alcance {w.range}
+                          {getRarityLabel(w.rarity)} · Poder {getEffectiveWeaponBaseDamage(w)} · Alcance {w.range}
                         </div>
-                        {!owned && !tierStatus.unlocked && tierStatus.prereqName && (
+                        {!owned && !gate.allowed && gate.reason && (
                           <div className="text-[10px] font-bold text-rose-300 mt-1">
-                            🔒 Bloqueada: forja primero {tierStatus.prereqName}
-                          </div>
-                        )}
-                        {magicLocked && !owned && (
-                          <div className="text-[10px] font-bold text-purple-300 mt-1">
-                            ✨ Magia bloqueada: avanza hasta el Capítulo II de la historia.
+                            🔒 {gate.reason}
                           </div>
                         )}
                         {w.isNuclear && (
@@ -537,7 +541,7 @@ export function SlideDrawer({
                         onClick={() => onCraftWeapon(w.id)}
                         className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-xs font-bold text-white whitespace-nowrap cursor-pointer shrink-0"
                       >
-                        {tierStatus.unlocked ? 'Forjar' : 'Bloqueada'}
+                        {gate.allowed ? 'Forjar' : 'Bloqueada'}
                       </button>
                     ) : (
                       <span className="text-[10px] font-semibold text-amber-300 whitespace-nowrap">
@@ -590,72 +594,124 @@ export function SlideDrawer({
               )}
             </div>
 
-            <UpgradeRow
-              title={`Cubierta & Casco · Nv.${state.raft.level}/10`}
-              desc="Amplía la nave hacia Balandra, Goleta, Fragata y Buque de Guerra Nuclear Moderno (Nv.7+)."
-              cost={{ mad: 12 + state.raft.level * 5, cht: 6 + state.raft.level * 3, hie: state.raft.level >= 3 ? state.raft.level : 0 }}
-              bag={r}
-              forceDisable={state.raft.level >= 10}
-              buttonLabel={state.raft.level >= 10 ? 'Máx' : 'Mejorar'}
-              onClick={() => onUpgradeRaft('level')}
-            />
-            <UpgradeRow
-              title={`Motor & Propulsión · Nv.${state.raft.engineLevel}`}
-              desc="Mayor velocidad al surcar mares."
-              cost={{ mad: 9 + state.raft.engineLevel * 4, cht: 8 + state.raft.engineLevel * 4, oro: state.raft.engineLevel + 1 }}
-              bag={r}
-              onClick={() => onUpgradeRaft('engineLevel')}
-            />
-            <UpgradeRow
-              title={`Torretas Automáticas · Nv.${state.raft.turretLevel}/8`}
-              desc="Monta hasta 8 torretas (railguns dobles en Buque Nv.7+) contra bandidos y monstruos."
-              cost={{ cht: 14 + state.raft.turretLevel * 6, mad: 8, hie: 2 + state.raft.turretLevel, tit: state.raft.turretLevel >= 1 ? 2 : 0 }}
-              bag={r}
-              forceDisable={state.raft.turretLevel >= 8}
-              buttonLabel={state.raft.turretLevel >= 8 ? 'Máx' : 'Instalar'}
-              onClick={() => onUpgradeRaft('turretLevel')}
-            />
-            <UpgradeRow
-              title={`Batería de Misiles VLS · Nv.${state.raft.missileLevel || 0}/4`}
-              desc="Lanza salvas de misiles explosivos teledirigidos desde la proa del navío."
-              cost={{ cht: 14 + (state.raft.missileLevel || 0) * 6, hie: 6 + (state.raft.missileLevel || 0) * 3, tit: 2 + (state.raft.missileLevel || 0) * 2, car: 6 }}
-              bag={r}
-              forceDisable={(state.raft.missileLevel || 0) >= 4}
-              buttonLabel={(state.raft.missileLevel || 0) >= 4 ? 'Máx' : 'Montar'}
-              onClick={() => onUpgradeRaft('missileLevel')}
-            />
-            <UpgradeRow
-              title={`Escudo Deflector Naval · Nv.${state.raft.shieldLevel || 0}/4`}
-              desc="Genera barrera electromagnética (+75 HP casco/nv, reduce daño y autorrepara lento)."
-              cost={{ tit: 3 + (state.raft.shieldLevel || 0) * 2, tec: 2 + (state.raft.shieldLevel || 0) * 2, cri: 1 + (state.raft.shieldLevel || 0) }}
-              bag={r}
-              forceDisable={(state.raft.shieldLevel || 0) >= 4}
-              buttonLabel={(state.raft.shieldLevel || 0) >= 4 ? 'Máx' : 'Activar'}
-              onClick={() => onUpgradeRaft('shieldLevel')}
-            />
-            <UpgradeRow
-              title={`Drones de Defensa Orbital · Nv.${state.raft.droneLevel || 0}/3`}
-              desc="Despliega drones autónomos alrededor del barco que disparan láseres de plasma."
-              cost={{ tec: 4 + (state.raft.droneLevel || 0) * 3, tit: 3 + (state.raft.droneLevel || 0) * 2, cri: 2 }}
-              bag={r}
-              forceDisable={(state.raft.droneLevel || 0) >= 3}
-              buttonLabel={(state.raft.droneLevel || 0) >= 3 ? 'Máx' : 'Desplegar'}
-              onClick={() => onUpgradeRaft('droneLevel')}
-            />
-            <UpgradeRow
-              title={`Destilador Marino · Nv.${state.raft.distillerLevel}`}
-              desc="Condensa agua potable periódicamente."
-              cost={{ mad: 8 + state.raft.distillerLevel * 3, cht: 7 + state.raft.distillerLevel * 3 }}
-              bag={r}
-              onClick={() => onUpgradeRaft('distillerLevel')}
-            />
-            <UpgradeRow
-              title={`Paneles Solares · Nv.${state.raft.solarLevel}`}
-              desc="Acelera las torretas, misiles y drones del navío."
-              cost={{ cht: 10 + state.raft.solarLevel * 4, tit: state.raft.solarLevel >= 2 ? 1 : 0 }}
-              bag={r}
-              onClick={() => onUpgradeRaft('solarLevel')}
-            />
+            {(() => {
+              const gLevel = getRaftPartGateStatus(state, 'level', worldNpcs, playerX, playerY);
+              const gEngine = getRaftPartGateStatus(state, 'engineLevel', worldNpcs, playerX, playerY);
+              const gTurret = getRaftPartGateStatus(state, 'turretLevel', worldNpcs, playerX, playerY);
+              const gMissile = getRaftPartGateStatus(state, 'missileLevel', worldNpcs, playerX, playerY);
+              const gShield = getRaftPartGateStatus(state, 'shieldLevel', worldNpcs, playerX, playerY);
+              const gDrone = getRaftPartGateStatus(state, 'droneLevel', worldNpcs, playerX, playerY);
+              const gDistiller = getRaftPartGateStatus(state, 'distillerLevel', worldNpcs, playerX, playerY);
+              const gSolar = getRaftPartGateStatus(state, 'solarLevel', worldNpcs, playerX, playerY);
+              return (
+                <>
+                  <UpgradeRow
+                    title={`Cubierta & Casco · Nv.${state.raft.level}/10`}
+                    desc={
+                      gLevel.allowed
+                        ? '+115 HP casco/nv (+320 en Buque Nv.7+) y evoluciona de Balsa hacia Buque de Guerra Moderno.'
+                        : `🔒 ${gLevel.reason}`
+                    }
+                    cost={getRaftPartUpgradeCost('level', state.raft)}
+                    bag={r}
+                    forceDisable={state.raft.level >= 10 || !gLevel.allowed}
+                    buttonLabel={state.raft.level >= 10 ? 'Máx' : gLevel.allowed ? 'Mejorar' : 'Bloqueado'}
+                    onClick={() => onUpgradeRaft('level')}
+                  />
+                  <UpgradeRow
+                    title={`Motor & Propulsión · Nv.${state.raft.engineLevel}`}
+                    desc={
+                      gEngine.allowed
+                        ? 'Aumenta +28 velocidad por nivel para atravesar mares lejanos y tormentas con potencia.'
+                        : `🔒 ${gEngine.reason}`
+                    }
+                    cost={getRaftPartUpgradeCost('engineLevel', state.raft)}
+                    bag={r}
+                    forceDisable={!gEngine.allowed}
+                    buttonLabel={gEngine.allowed ? 'Mejorar' : 'Bloqueado'}
+                    onClick={() => onUpgradeRaft('engineLevel')}
+                  />
+                  <UpgradeRow
+                    title={`Torretas Automáticas · Nv.${state.raft.turretLevel}/8`}
+                    desc={
+                      gTurret.allowed
+                        ? 'Monta hasta 8 torretas de alto calibre (+7 daño/nv, railguns dobles en Buque Nv.7+).'
+                        : `🔒 ${gTurret.reason}`
+                    }
+                    cost={getRaftPartUpgradeCost('turretLevel', state.raft)}
+                    bag={r}
+                    forceDisable={state.raft.turretLevel >= 8 || !gTurret.allowed}
+                    buttonLabel={state.raft.turretLevel >= 8 ? 'Máx' : gTurret.allowed ? 'Instalar' : 'Bloqueado'}
+                    onClick={() => onUpgradeRaft('turretLevel')}
+                  />
+                  <UpgradeRow
+                    title={`Batería de Misiles VLS · Nv.${state.raft.missileLevel || 0}/4`}
+                    desc={
+                      gMissile.allowed
+                        ? 'Lanza salvas de misiles explosivos pesados (+22 daño/nv y mayor cadencia por nivel).'
+                        : `🔒 ${gMissile.reason}`
+                    }
+                    cost={getRaftPartUpgradeCost('missileLevel', state.raft)}
+                    bag={r}
+                    forceDisable={(state.raft.missileLevel || 0) >= 4 || !gMissile.allowed}
+                    buttonLabel={(state.raft.missileLevel || 0) >= 4 ? 'Máx' : gMissile.allowed ? 'Montar' : 'Bloqueado'}
+                    onClick={() => onUpgradeRaft('missileLevel')}
+                  />
+                  <UpgradeRow
+                    title={`Escudo Deflector Naval · Nv.${state.raft.shieldLevel || 0}/4`}
+                    desc={
+                      gShield.allowed
+                        ? 'Barrera electromagnética reforzada (+95 HP casco/nv, mitigación y autorreparación rápida).'
+                        : `🔒 ${gShield.reason}`
+                    }
+                    cost={getRaftPartUpgradeCost('shieldLevel', state.raft)}
+                    bag={r}
+                    forceDisable={(state.raft.shieldLevel || 0) >= 4 || !gShield.allowed}
+                    buttonLabel={(state.raft.shieldLevel || 0) >= 4 ? 'Máx' : gShield.allowed ? 'Activar' : 'Bloqueado'}
+                    onClick={() => onUpgradeRaft('shieldLevel')}
+                  />
+                  <UpgradeRow
+                    title={`Drones de Defensa Orbital · Nv.${state.raft.droneLevel || 0}/3`}
+                    desc={
+                      gDrone.allowed
+                        ? 'Despliega drones autónomos alrededor del barco que disparan láseres de plasma (+9 daño/nv).'
+                        : `🔒 ${gDrone.reason}`
+                    }
+                    cost={getRaftPartUpgradeCost('droneLevel', state.raft)}
+                    bag={r}
+                    forceDisable={(state.raft.droneLevel || 0) >= 3 || !gDrone.allowed}
+                    buttonLabel={(state.raft.droneLevel || 0) >= 3 ? 'Máx' : gDrone.allowed ? 'Desplegar' : 'Bloqueado'}
+                    onClick={() => onUpgradeRaft('droneLevel')}
+                  />
+                  <UpgradeRow
+                    title={`Destilador Marino · Nv.${state.raft.distillerLevel}`}
+                    desc={
+                      gDistiller.allowed
+                        ? 'Condensa agua potable periódicamente para travesías largas.'
+                        : `🔒 ${gDistiller.reason}`
+                    }
+                    cost={getRaftPartUpgradeCost('distillerLevel', state.raft)}
+                    bag={r}
+                    forceDisable={!gDistiller.allowed}
+                    buttonLabel={gDistiller.allowed ? 'Mejorar' : 'Bloqueado'}
+                    onClick={() => onUpgradeRaft('distillerLevel')}
+                  />
+                  <UpgradeRow
+                    title={`Paneles Solares · Nv.${state.raft.solarLevel}`}
+                    desc={
+                      gSolar.allowed
+                        ? 'Acelera la cadencia de torretas, misiles, drones y recarga energética del navío.'
+                        : `🔒 ${gSolar.reason}`
+                    }
+                    cost={getRaftPartUpgradeCost('solarLevel', state.raft)}
+                    bag={r}
+                    forceDisable={!gSolar.allowed}
+                    buttonLabel={gSolar.allowed ? 'Mejorar' : 'Bloqueado'}
+                    onClick={() => onUpgradeRaft('solarLevel')}
+                  />
+                </>
+              );
+            })()}
 
             {/* Nuclear Warship Shield & Chain Checklist */}
             <div className="rounded-xl p-3 bg-[#0c2330] border border-lime-400/45 space-y-2">
@@ -685,7 +741,7 @@ export function SlideDrawer({
               {onUnlockNuclearShield && !state.warshipNuclearShield && (
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#183b4a]">
                   <span className="text-[10px] font-mono-num text-amber-300">
-                    12 Tit · 8 Cri · 8 Tec · 5 F.Nuc
+                    {formatCost(NUCLEAR_SHIELD_COST)}
                   </span>
                   <button
                     type="button"
@@ -694,7 +750,7 @@ export function SlideDrawer({
                       !state.nuclearLabBuilt ||
                       !state.nuclearReactorBuilt ||
                       !state.radiationSuitCrafted ||
-                      !canAfford(r, { tit: 12, cri: 8, tec: 8, nuc_frag: 5 })
+                      !canAfford(r, NUCLEAR_SHIELD_COST)
                     }
                     onClick={onUnlockNuclearShield}
                     className="min-h-[38px] px-3 py-1 rounded-lg bg-lime-500 hover:bg-lime-400 disabled:opacity-40 text-slate-950 text-xs font-extrabold cursor-pointer"
@@ -704,6 +760,150 @@ export function SlideDrawer({
                 </div>
               )}
             </div>
+
+            {/* 6 Modular Ship Upgrades & Ancient Weapon Awakening */}
+            {(() => {
+              const modTotals = getShipModuleBonusTotals(state);
+              const awakenCheck = canAwakenAncientWeapon(state);
+              return (
+                <div className="pt-2 border-t border-[#193852] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="text-xs font-bold text-amber-300">
+                      Piezas Legendarias del Navío (Árbol de Adán: {r.mad_adan || 0})
+                    </div>
+                    <span className="text-[10px] font-mono-num text-emerald-300">
+                      +{modTotals.hpBonus} HP · +{Math.round(modTotals.speedBonusMult * 100)}% Vel · +{Math.round(modTotals.turretMultBonus * 100)}% Torretas
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {SHIP_MODULES_CATALOG.map((mod) => {
+                      const currentRarity = state.shipModules?.[mod.slot] || null;
+                      const nextRarity = getNextShipModuleRarity(currentRarity);
+                      const nextCost = nextRarity ? mod.costsByRarity[nextRarity] : undefined;
+                      const modGate = getShipModuleGateStatus(
+                        state,
+                        mod.slot,
+                        nextRarity,
+                        worldNpcs,
+                        playerX,
+                        playerY
+                      );
+                      const canUpgrade = Boolean(
+                        nextRarity && nextCost && modGate.allowed && canAfford(r, nextCost)
+                      );
+                      const rarityCol = currentRarity ? getRarityColor(currentRarity) : '#94a3b8';
+                      return (
+                        <div
+                          key={mod.slot}
+                          className="rounded-lg p-2.5 bg-[#0b1f31] border border-[#1d3e5b] flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-bold text-slate-100">{mod.name}</span>
+                              <span
+                                className="px-1.5 py-0.5 rounded bg-slate-900/80 border text-[9px] font-extrabold uppercase"
+                                style={{ color: rarityCol, borderColor: `${rarityCol}66` }}
+                              >
+                                {currentRarity ? getRarityLabel(currentRarity) : 'Base'}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-300 mt-0.5">{mod.subtitle}</div>
+                            <div className="text-[10px] text-cyan-300 font-semibold mt-0.5">
+                              {mod.bonusPerTierText}
+                            </div>
+                            {nextRarity && nextCost && (
+                              <div className="text-[10px] font-mono-num text-amber-300 mt-0.5">
+                                → {getRarityLabel(nextRarity)}: {formatCost(nextCost)}
+                              </div>
+                            )}
+                            {nextRarity && !modGate.allowed && modGate.reason && (
+                              <div className="text-[10px] font-bold text-rose-300 mt-0.5">
+                                🔒 {modGate.reason}
+                              </div>
+                            )}
+                          </div>
+                          {nextRarity ? (
+                            <button
+                              type="button"
+                              disabled={!canUpgrade || !onUpgradeShipModule}
+                              onClick={() => onUpgradeShipModule?.(mod.slot)}
+                              className="min-h-[38px] px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 text-xs font-extrabold cursor-pointer shrink-0"
+                            >
+                              {modGate.allowed ? 'Subir' : 'Bloq.'}
+                            </button>
+                          ) : (
+                            <span className="px-2 py-1 rounded bg-cyan-500/20 text-cyan-300 text-[10px] font-bold shrink-0">
+                              Divino Máx
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Ancient Weapon: Aegis Solis */}
+                  <div
+                    className={`rounded-xl p-3 border space-y-2 ${
+                      state.ancientWeaponAwakened
+                        ? 'bg-[#171204] border-amber-400/75'
+                        : 'bg-[#081928] border-amber-500/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-amber-300">
+                        ☀ Arma Ancestral: Aegis Solis · Navío Ancestral
+                      </span>
+                      {state.ancientWeaponAwakened && (
+                        <span className="px-2 py-0.5 rounded bg-amber-400/20 border border-amber-400/60 text-[10px] font-extrabold text-amber-200">
+                          ACTIVA (+25% Módulos)
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-snug">
+                      Despierta los planos perdidos del carpintero para convertir el buque en un arma solar imparable con Súper Cañón [X].
+                    </p>
+                    {!state.ancientWeaponAwakened ? (
+                      <>
+                        <div className="text-[10px] font-mono-num text-amber-300">
+                          Costo: {formatCost(ANCIENT_WEAPON_AWAKEN_COST)}
+                        </div>
+                        {!awakenCheck.ready && awakenCheck.reasons.length > 0 && (
+                          <div className="text-[10px] text-rose-300 space-y-0.5">
+                            {awakenCheck.reasons.map((rs) => (
+                              <div key={rs}>○ {rs}</div>
+                            ))}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!awakenCheck.ready || !onAwakenAncientWeapon}
+                          onClick={() => onAwakenAncientWeapon?.()}
+                          className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-gradient-to-r from-amber-400 to-yellow-300 hover:brightness-110 disabled:opacity-40 text-slate-950 text-xs font-extrabold cursor-pointer"
+                        >
+                          Despertar Arma Ancestral Aegis Solis
+                        </button>
+                      </>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-mono-num text-amber-200">
+                          {(state.ancientWeaponCd || 0) > 0
+                            ? `Recargando: ${Math.ceil(state.ancientWeaponCd || 0)}s`
+                            : 'Súper Cañón Solar listo'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={(state.ancientWeaponCd || 0) > 0 || !onFireAncientWeapon}
+                          onClick={() => onFireAncientWeapon?.()}
+                          className="min-h-[38px] px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 text-xs font-extrabold cursor-pointer"
+                        >
+                          Disparar Aegis [X]
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Warship Passives (Nv.7+) */}
             <div className="pt-2 border-t border-[#193852] space-y-2">
@@ -1172,8 +1372,17 @@ export function SlideDrawer({
 
             {/* Classic & Strategic Island Structures + Nuclear Chain */}
             <div className="text-xs font-bold text-lime-300 pt-1">
-              Defensas, Radio y Complejo Nuclear
+              Campamento, Defensas y Complejo Nuclear
             </div>
+            <UpgradeRow
+              title="Fogata de Campamento"
+              desc="Ilumina la isla y reúne a tu tripulación para compartir historias de su pasado."
+              cost={{ mad: 4 }}
+              bag={r}
+              forceDisable={!currentIslandName}
+              buttonLabel="Encender"
+              onClick={() => onBuildOnIsland('campfire')}
+            />
             <UpgradeRow
               title="Almacén Seguro"
               desc="Protege tus recursos de los ladrones y suma +1 Oro cada día."
@@ -1328,7 +1537,7 @@ export function SlideDrawer({
                     disabled={!currentIslandName || !canAfford(r, { mad: 14, cht: 8, veg: 3 })}
                     onClick={() =>
                       onFoundSettlement(
-                        settlementNameInput.trim() || 'Puerto Ceniza',
+                        settlementNameInput.trim() || 'Puerto Horizonte',
                         settlementBannerInput
                       )
                     }
@@ -1378,931 +1587,99 @@ export function SlideDrawer({
         )}
 
         {tab === 'clans' && (
-          <div className="space-y-2.5">
-            {!state.clan.founded ? (
-              <div className="rounded-lg p-3 bg-[#0d2235] border border-amber-400/60 space-y-2">
-                <div className="text-xs font-bold text-amber-300">Fundar Tu Propio Clan Naval</div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <input
-                    type="text"
-                    maxLength={20}
-                    value={clanNameInput}
-                    onChange={(e) => setClanNameInput(e.target.value)}
-                    placeholder="Nombre del clan"
-                    className="col-span-2 min-h-[40px] px-2.5 py-1 rounded bg-[#071522] border border-[#285073] text-xs text-slate-100"
-                  />
-                  <input
-                    type="text"
-                    maxLength={5}
-                    value={clanTagInput}
-                    onChange={(e) => setClanTagInput(e.target.value.toUpperCase())}
-                    placeholder="TAG"
-                    className="min-h-[40px] px-2.5 py-1 rounded bg-[#071522] border border-[#285073] text-xs text-amber-300 font-mono-num uppercase"
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-mono-num text-emerald-300">6 Mad · 4 Oro · 2 Hie</span>
-                  <button
-                    type="button"
-                    disabled={r.mad < 6 || r.oro < 4 || r.hie < 2}
-                    onClick={() => onFoundOrUpgradeClan(clanNameInput, clanTagInput)}
-                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 text-xs font-bold cursor-pointer"
-                  >
-                    Fundar Clan
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-lg p-3 bg-[#0d2235] border border-amber-400/70 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-xs font-bold text-amber-300">
-                      [{state.clan.tag}] {state.clan.name}
-                    </div>
-                    <div className="text-[11px] text-slate-300">
-                      Rango Nv.{state.clan.level} · Miembros: {state.clan.members + state.survivors.filter((s) => s.unlocked).length}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={r.oro < 6 + state.clan.level * 3 || r.hie < 4}
-                    onClick={() => onFoundOrUpgradeClan()}
-                    className="min-h-[38px] px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 text-[11px] font-bold cursor-pointer"
-                  >
-                    Subir Nv. ({6 + state.clan.level * 3} Oro)
-                  </button>
-                </div>
+          <ClansTabPanel
+            state={state}
+            roomState={roomState}
+            clanBotRoster={clanBotRoster}
+            onFoundOrUpgradeClan={onFoundOrUpgradeClan}
+            onUnlockClanPerk={onUnlockClanPerk}
+            onClanAction={onClanAction}
+            onJoinRoomClan={onJoinRoomClan}
+            onLeaveRoomClan={onLeaveRoomClan}
+            onLeaveAnyClan={onLeaveAnyClan}
+            onJoinRivalClan={onJoinRivalClan}
+            onBreakBotAlliance={onBreakBotAlliance}
+            onBreakRivalClanAlliance={onBreakRivalClanAlliance}
+            onToggleClanBot={onToggleClanBot}
+            onPayClanUpkeep={onPayClanUpkeep}
+            onUpgradeClanBastion={onUpgradeClanBastion}
+          />
+        )}
 
-                <div className="pt-1.5 border-t border-[#1a3a57] space-y-1.5">
-                  {CLAN_PERKS_CATALOG.map((pk) => {
-                    const owned = state.clan.perks.includes(pk.id);
-                    const affordable = canAfford(r, pk.cost);
-                    return (
-                      <div
-                        key={pk.id}
-                        className="flex items-center justify-between gap-2 bg-[#071522] border border-[#18344d] rounded px-2.5 py-1.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-[11px] font-bold text-slate-100">{pk.name}</div>
-                          <div className="text-[10px] text-emerald-300">{pk.desc}</div>
-                        </div>
-                        {owned ? (
-                          <span className="text-[10px] font-bold text-emerald-300">Activo</span>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={!affordable}
-                            onClick={() => onUnlockClanPerk(pk.id)}
-                            className="min-h-[36px] px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-[10px] font-bold cursor-pointer shrink-0"
-                          >
-                            Activar
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {state.clan.rivals.map((rc) => {
-              const status = rc.conquered
-                ? 'Sometido'
-                : rc.atWar
-                  ? 'En Guerra'
-                  : rc.relation >= 35
-                    ? 'Aliado'
-                    : rc.relation <= -30
-                      ? 'Hostil'
-                      : 'Neutral';
-
-              return (
-                <div key={rc.id} className="rounded-lg p-2.5 bg-[#0b1f31] border border-[#1d3e5b]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold" style={{ color: rc.color }}>
-                      [{rc.tag}] {rc.name}
-                    </span>
-                    <span className="text-[10px] font-mono-num text-slate-200 font-bold">
-                      {status} · Poder {rc.power}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-300 mt-0.5">{rc.specialty}</div>
-                  {!rc.conquered && (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        disabled={r.oro < 3}
-                        onClick={() => onClanAction(rc.id, 'gift')}
-                        className="min-h-[36px] px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-[11px] font-bold text-white cursor-pointer"
-                      >
-                        Tributo (3 Oro)
-                      </button>
-                      {rc.atWar ? (
-                        <button
-                          type="button"
-                          disabled={r.oro < 7}
-                          onClick={() => onClanAction(rc.id, 'peace')}
-                          className="min-h-[36px] px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-[11px] font-bold text-white cursor-pointer"
-                        >
-                          Tregua (7 Oro)
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={!state.clan.founded}
-                          onClick={() => onClanAction(rc.id, 'war')}
-                          className="min-h-[36px] px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-[11px] font-bold text-white cursor-pointer"
-                        >
-                          Guerra de Clanes
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+        {tab === 'bodega' && onDepositResource && onWithdrawResource && onDepositSurplus && onUpgradeShipHold && (
+          <StorageTabPanel
+            state={state}
+            currentIslandId={currentIslandId}
+            currentIslandName={currentIslandName}
+            holdGate={getShipHoldGateStatus(state, state.shipHoldLevel || 1, worldNpcs, playerX, playerY)}
+            onDepositResource={onDepositResource}
+            onWithdrawResource={onWithdrawResource}
+            onDepositSurplus={onDepositSurplus}
+            onUpgradeShipHold={onUpgradeShipHold}
+            onSwitchToIslandsTab={() => onTabChange('islands')}
+          />
         )}
 
         {tab === 'farm' && (
-          <div className="space-y-3">
-            <div className="rounded-lg p-2.5 bg-[#0d2235] border border-emerald-500/50 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-lime-300">
-                  Despensa Verde ({r.veg} Cultivos)
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  disabled={r.veg <= 0 || (state.hp >= state.maxHp && state.st >= state.maxSt)}
-                  onClick={onEatVeg}
-                  className="min-h-[40px] px-2 py-1.5 rounded bg-lime-600 hover:bg-lime-500 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer"
-                >
-                  Comer 1 Veg (+22 HP/ST)
-                </button>
-                <button
-                  type="button"
-                  disabled={r.veg < 2 || r.pez < 1}
-                  onClick={onCookGreenStew}
-                  className="min-h-[40px] px-2 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer"
-                >
-                  2 Veg + 1 Pez → +1 Guiso
-                </button>
-              </div>
-            </div>
-
-            <div className="rounded-lg p-2.5 bg-[#0b1f31] border border-[#1d3e5b] space-y-2">
-              <div className="text-xs font-bold text-amber-300">
-                Huertos de Cultivo ({raftPlotsCount}/4 Balsa)
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  disabled={raftPlotsCount >= 4 || r.mad < 4 || r.agu < 2}
-                  onClick={() => onBuildFarmPlot('raft')}
-                  className="min-h-[40px] px-2 py-1.5 rounded bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 text-[11px] font-bold cursor-pointer"
-                >
-                  Huerto Balsa (4 Mad · 2 Agu)
-                </button>
-                <button
-                  type="button"
-                  disabled={!currentIslandName || r.mad < 4 || r.agu < 2}
-                  onClick={() => onBuildFarmPlot('island')}
-                  className="min-h-[40px] px-2 py-1.5 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer"
-                >
-                  Huerto Isla (4 Mad · 2 Agu)
-                </button>
-              </div>
-
-              {onTrainIslandUnit && (
-                <div className="pt-1.5 border-t border-[#183852] flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-bold text-emerald-300">
-                      Reclutar Granjero en esta Isla ({popStats.farmers} activos · {popStats.pop}/{popStats.popCap})
-                    </div>
-                    <div className="text-[10px] text-slate-300">
-                      Siembra, riega y acelera los huertos de la isla automáticamente.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!currentIslandName || popStats.pop >= popStats.popCap || r.mad < 4 || r.veg < 2 || r.agu < 1}
-                    onClick={() => onTrainIslandUnit('farmer')}
-                    className="min-h-[38px] px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer shrink-0"
-                  >
-                    Reclutar (4 Mad · 2 Veg · 1 Agu)
-                  </button>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-1">
-                {CROPS_CATALOG.map((crop) => (
-                  <button
-                    key={crop.id}
-                    type="button"
-                    onClick={() => setSelectedCrop(crop.id)}
-                    className={`px-2 py-1.5 rounded border text-left text-[10px] cursor-pointer ${
-                      selectedCrop === crop.id
-                        ? 'bg-[#143752] border-amber-400 text-amber-200 font-bold'
-                        : 'bg-[#071522] border-[#18344d] text-slate-300'
-                    }`}
-                  >
-                    <div>{crop.name}</div>
-                    <div className="text-[9px] text-emerald-300">
-                      {formatCost(crop.seedCost)} → +{crop.yieldVeg} Veg
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {state.farmPlots.map((plot, idx) => {
-              const cropDef = plot.crop ? CROPS_CATALOG.find((c) => c.id === plot.crop) : null;
-              const chosenCrop = CROPS_CATALOG.find((c) => c.id === selectedCrop)!;
-              const canPlant = canAfford(r, chosenCrop.seedCost);
-              return (
-                <div
-                  key={plot.id}
-                  className="rounded-lg p-2.5 bg-[#0b1f31] border border-[#1d3e5b] flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-100">
-                      Parcela #{idx + 1} · {plot.location === 'raft' ? 'En Navío' : 'En Isla'}
-                    </div>
-                    {cropDef ? (
-                      <div className="text-[11px] text-emerald-300">
-                        {cropDef.name} · {Math.min(100, Math.round(plot.growth))}%
-                      </div>
-                    ) : (
-                      <div className="text-[11px] text-slate-400">Lista para sembrar</div>
-                    )}
-                  </div>
-                  {!plot.crop ? (
-                    <button
-                      type="button"
-                      disabled={!canPlant}
-                      onClick={() => onPlantCrop(plot.id, selectedCrop)}
-                      className="min-h-[38px] px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer shrink-0"
-                    >
-                      Sembrar
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={plot.watered || r.agu < 1}
-                      onClick={() => onWaterPlot(plot.id)}
-                      className="min-h-[38px] px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer shrink-0"
-                    >
-                      {plot.watered ? 'Regado' : 'Regar (1 Agu)'}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-
-            <div className="pt-2 border-t border-[#193852] space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-amber-300">Corral Visible</span>
-                <span className="font-mono-num text-[10px] font-bold text-sky-300">
-                  Navío {raftAnimalsCount}/{raftCorralLimit} · Isla {islandAnimalsCount}/{islandCorralLimit}
-                </span>
-              </div>
-              {state.captiveAnimals.map((cap) => {
-                const info = ANIMAL_RANCH_INFO[cap.kind];
-                const pct = Math.min(100, Math.round((cap.prodTimer / cap.prodInterval) * 100));
-                const locCount =
-                  cap.location === 'raft'
-                    ? raftAnimalsCount
-                    : state.captiveAnimals.filter(
-                        (a) => a.location === 'island' && a.islandId === cap.islandId
-                      ).length;
-                const locLimit =
-                  cap.location === 'raft'
-                    ? raftCorralLimit
-                    : getIslandCorralLimit(state, cap.islandId);
-                return (
-                  <div
-                    key={cap.id}
-                    className="rounded-lg p-2.5 bg-[#0b1f31] border border-[#1d3e5b] space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-100">
-                        {cap.name} · Nv.{cap.level}
-                      </span>
-                      <span className="text-[10px] font-mono-num text-emerald-300">
-                        +{info.yieldAmt + (cap.level - 1)} {info.yieldKey.toUpperCase()} ({pct}%)
-                      </span>
-                    </div>
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        disabled={r.veg < 1}
-                        onClick={() => onFeedCaptiveAnimal(cap.id)}
-                        className="flex-1 min-h-[38px] px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[10px] font-bold cursor-pointer"
-                      >
-                        Alimentar (1 Veg)
-                      </button>
-                      <button
-                        type="button"
-                        disabled={locCount >= locLimit || r.veg < 2 || r.agu < 2}
-                        onClick={() => onBreedCaptiveAnimal(cap.id)}
-                        className="flex-1 min-h-[38px] px-2 py-1 rounded bg-pink-600 hover:bg-pink-500 disabled:opacity-40 text-white text-[10px] font-bold cursor-pointer"
-                      >
-                        {locCount >= locLimit ? 'Lleno' : 'Criar (2 Veg · 2 Agu)'}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <FarmTabPanel
+            state={state}
+            currentIslandId={currentIslandId}
+            currentIslandName={currentIslandName}
+            onEatVeg={onEatVeg}
+            onCookGreenStew={onCookGreenStew}
+            onBuildFarmPlot={onBuildFarmPlot}
+            onTrainIslandUnit={onTrainIslandUnit}
+            onPlantCrop={onPlantCrop}
+            onWaterPlot={onWaterPlot}
+            onFeedCaptiveAnimal={onFeedCaptiveAnimal}
+            onBreedCaptiveAnimal={onBreedCaptiveAnimal}
+          />
         )}
 
         {tab === 'kingdoms' && (
-          <div className="space-y-2.5">
-            {(() => {
-              const wanted = getMarineWantedLevel(state);
-              return (
-                <div className="rounded-lg p-2.5 bg-[#091c2e] border border-sky-500/45 space-y-1 text-[11px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-sky-300">⚓ La Marina Naval</span>
-                    <span className="font-mono-num font-bold text-amber-300">
-                      {'★'.repeat(wanted.stars)} {wanted.label}
-                    </span>
-                  </div>
-                  <div className="text-slate-300">
-                    Amenaza Mundial: <b className="text-sky-200">{Math.round(state.marineThreat || 0)}%</b> · Patrullas en océano y puestos costeros activos.
-                  </div>
-                  <div className="text-[10.5px] text-amber-200 pt-0.5 border-t border-[#183852]">
-                    🏛️ <b>Decreto del Gobierno Mundial:</b> {state.worldGovDecree || 'Vigilancia Marítima Activa'}
-                  </div>
-                </div>
-              );
-            })()}
-            {nearbyVillage && !nearbyVillage.depleted && (
-              <div className="rounded-lg p-3 bg-[#132c42] border border-amber-400">
-                <div className="text-xs font-bold text-amber-300">
-                  Pueblo Cercano: {nearbyVillage.villageName}
-                </div>
-                <div className="text-[11px] text-slate-200 mt-0.5">
-                  Si decides saquearlo, toda tu tripulación bajará a robar y hacer de las suyas.
-                </div>
-                <div className="mt-2 flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onVillageAction(nearbyVillage, 'trade')}
-                    className="flex-1 min-h-[40px] px-2.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white cursor-pointer"
-                  >
-                    Comerciar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onVillageAction(nearbyVillage, 'pillage')}
-                    className="flex-1 min-h-[40px] px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white cursor-pointer"
-                  >
-                    ¡Saquear con Tripulación!
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {KINGDOMS_CATALOG.map((kd) => {
-              const kState = state.kingdoms.find((x) => x.id === kd.id);
-              const rel = kState?.relation ?? 0;
-              const statusText = kState?.conquered
-                ? 'Conquistado'
-                : kState?.atWar
-                  ? 'En Guerra'
-                  : rel >= 40
-                    ? 'Aliado'
-                    : rel >= 10
-                      ? 'Amigo'
-                      : rel <= -30
-                        ? 'Enemigo'
-                        : 'Neutral';
-
-              return (
-                <div key={kd.id} className="rounded-lg p-2.5 bg-[#0b1f31] border border-[#1d3e5b]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold" style={{ color: kd.color }}>
-                      {kd.name}
-                    </span>
-                    <span className="text-[10px] font-mono-num font-bold text-slate-200">
-                      {statusText} ({rel})
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-300 mt-1">{kd.description}</div>
-
-                  {!kState?.conquered && (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        disabled={r.oro < 3}
-                        onClick={() => onKingdomAction(kd.id, 'gift')}
-                        className="min-h-[36px] px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-[11px] font-bold text-white cursor-pointer"
-                      >
-                        Regalo (3 Oro)
-                      </button>
-                      {kState?.atWar ? (
-                        <button
-                          type="button"
-                          disabled={r.oro < 8}
-                          onClick={() => onKingdomAction(kd.id, 'peace')}
-                          className="min-h-[36px] px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-[11px] font-bold text-white cursor-pointer"
-                        >
-                          Firmar Paz (8 Oro)
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={!state.hqIslandId}
-                          onClick={() => onDeclareIslandWar(kd.id)}
-                          className="min-h-[36px] px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-[11px] font-bold text-white cursor-pointer"
-                        >
-                          Guerra de Islas
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+          <KingdomsTabPanel
+            state={state}
+            nearbyVillage={nearbyVillage}
+            onVillageAction={onVillageAction}
+            onKingdomAction={onKingdomAction}
+            onDeclareIslandWar={onDeclareIslandWar}
+            onBreakKingdomAlliance={onBreakKingdomAlliance}
+          />
         )}
 
-        {tab === 'trade' && (
-          <div className="space-y-2">
-            <TradeRow title="Vender 6 Madera → +3 Oro" disabled={r.mad < 6} onClick={() => onTrade('sell_mad')} />
-            <TradeRow title="Vender 4 Pez → +3 Oro" disabled={r.pez < 4} onClick={() => onTrade('sell_pez')} />
-            <TradeRow title="Vender 5 Carbón → +4 Oro" disabled={r.car < 5} onClick={() => onTrade('sell_car')} />
-            <TradeRow title="Comprar 5 Madera ← 3 Oro" disabled={r.oro < 3} onClick={() => onTrade('buy_mad')} />
-            <TradeRow title="Comprar 4 Chatarra ← 3 Oro" disabled={r.oro < 3} onClick={() => onTrade('buy_cht')} />
-            <TradeRow title="Comprar 4 Agua ← 2 Oro" disabled={r.oro < 2} onClick={() => onTrade('buy_agu')} />
-            <TradeRow title="Comprar 4 Hierro ← 4 Oro" disabled={r.oro < 4} onClick={() => onTrade('buy_hie')} />
-            <TradeRow title="Comprar 2 Titanio ← 7 Oro" disabled={r.oro < 7} onClick={() => onTrade('buy_tit')} />
-            <TradeRow title="Comprar 1 Pieza Tech ← 6 Oro" disabled={r.oro < 6} onClick={() => onTrade('buy_tec')} />
-            <TradeRow title="Comprar Incienso Sigilo ← 4 Oro" disabled={r.oro < 4} onClick={() => onTrade('buy_repelente')} />
-            <TradeRow title="Comprar Saco Descanso ← 5 Oro" disabled={r.oro < 5} onClick={() => onTrade('buy_hamaca')} />
-          </div>
-        )}
+        {tab === 'trade' && <TradeTabPanel resources={r} onTrade={onTrade} />}
 
         {tab === 'crew' && (
-          <div className="space-y-3">
-            <div className="rounded-lg p-2.5 bg-[#0d2235] border border-[#1f415e] text-[11px] text-slate-300">
-              Tu tripulación desembarca en las islas contigo para buscar provisiones, disfrutar sus gustos y saquear pueblos si así lo ordenas.
-            </div>
-
-            {SURVIVORS_CATALOG.map((def) => {
-              const st = state.survivors.find((s) => s.id === def.id);
-              const unlocked = Boolean(st?.unlocked);
-              const level = st?.level || 1;
-              const cost: Partial<ResourceBag> = unlocked
-                ? { mad: 10 + level * 5, oro: 4 + level * 2, tit: level >= 3 ? 2 : 0 }
-                : def.recruitCost;
-              const affordable = canAfford(r, cost);
-              const npcMood = getNpcMoodState(state, def.id);
-              const moodMeta = MOOD_META[npcMood.mood] || MOOD_META.equilibrio;
-              const history = state.npcChatHistory?.[def.id] || [];
-              const showHist = expandedHistoryNpcId === def.id;
-
-              return (
-                <div key={def.id} className="rounded-lg p-3 bg-[#0b1f31] border border-[#1d3e5b] space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span
-                          className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
-                          style={{ backgroundColor: def.color }}
-                        />
-                        <span className="text-xs font-bold text-slate-100 truncate">{def.name}</span>
-                        {unlocked && (
-                          <>
-                            <span className="font-mono-num text-[11px] text-amber-300 font-bold shrink-0">
-                              Nv.{level}
-                            </span>
-                            <span
-                              className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold ${moodMeta.bgClass} ${moodMeta.borderClass} ${moodMeta.textClass}`}
-                            >
-                              {moodMeta.shortLabel}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                      <div className="text-[10px] font-semibold text-amber-300 mt-0.5">
-                        {def.role} · Fuerza: {def.strengthLabel}
-                      </div>
-                      <div className="text-[11px] text-slate-300 mt-0.5">{def.personality}</div>
-                      <div className="text-[10px] text-emerald-300 mt-0.5">{def.uniqueSkillDesc}</div>
-                    </div>
-                    <div className="flex flex-col gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={!affordable}
-                        onClick={() => onRecruitOrUpgradeSurvivor(def.id)}
-                        className="min-h-[38px] px-2.5 py-1 rounded bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 text-xs font-bold whitespace-nowrap cursor-pointer"
-                      >
-                        {unlocked ? 'Mejorar' : 'Reclutar'}
-                      </button>
-                      {unlocked && (
-                        <button
-                          type="button"
-                          onClick={() => onTalkToNpc(def.id)}
-                          className="min-h-[38px] px-2.5 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-200 text-[11px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>Hablar</span>
-                        </button>
-                      )}
-                      {history.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setExpandedHistoryNpcId(showHist ? null : def.id)}
-                          className="min-h-[32px] px-2 py-0.5 rounded bg-[#071522] border border-[#244c70] text-[10px] font-bold text-amber-200 inline-flex items-center justify-center gap-1 cursor-pointer"
-                        >
-                          <History className="w-3 h-3" />
-                          <span>Historial ({history.length})</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="text-[10px] font-mono-num text-emerald-300">
-                    Costo: {formatCost(cost)}
-                  </div>
-                  {showHist && history.length > 0 && (
-                    <div className="rounded bg-[#06131f] border border-[#1a3a57] p-2 max-h-32 overflow-y-auto deck-scroll space-y-1">
-                      {history.slice(-10).map((entry, idx) => (
-                        <div key={idx} className="text-[10px] text-slate-300">
-                          <b className="text-sky-300">{entry.name}:</b> {entry.text}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-
-            {/* Discovered World NPCs Directory (Armero, Forjador, Mercader, Alquimista, Cartógrafo, Chatarrero) */}
-            <div className="pt-2 border-t border-[#193852] space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
-                <Compass className="w-4 h-4" />
-                <span>NPCs Especialistas del Mundo ({state.discoveredWorldNpcs?.length || 0})</span>
-              </div>
-              {(!state.discoveredWorldNpcs || state.discoveredWorldNpcs.length === 0) ? (
-                <div className="rounded-lg p-2.5 bg-[#071522] border border-[#18344d] text-[11px] text-slate-400">
-                  Explora islas (o construye tu propio Portón Forja del Alba sobre una isla) para descubrir Armeros, Forjadores, Mercaderes, Alquimistas, Cartógrafos y Chatarreros.
-                </div>
-              ) : (
-                state.discoveredWorldNpcs.map((npc) => (
-                  <div
-                    key={npc.id}
-                    className="rounded-lg p-2.5 bg-[#0b1f31] border border-[#214769] flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-100 truncate">
-                        {npc.name} · <span className="text-amber-300 uppercase text-[10px]">{npc.role}</span>
-                      </div>
-                      <div className="text-[10px] text-sky-300 font-mono-num">
-                        {npc.islandName} · ({Math.round(npc.x)}, {Math.round(npc.y)})
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onTalkToNpc(npc.id)}
-                      className="min-h-[36px] px-2.5 py-1 rounded bg-[#102940] hover:bg-[#173b5c] border border-[#2a557c] text-[10px] font-bold text-cyan-200 cursor-pointer shrink-0"
-                    >
-                      Conversar
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+          <CrewTabPanel
+            state={state}
+            onRecruitOrUpgradeSurvivor={onRecruitOrUpgradeSurvivor}
+            onTalkToNpc={onTalkToNpc}
+            onUpgradeHaki={onUpgradeHaki}
+            onToggleArmamentHaki={onToggleArmamentHaki}
+            onActivateConquerorHaki={onActivateConquerorHaki}
+          />
         )}
 
         {tab === 'family' && (
-          <div className="space-y-3">
-            {state.donorUnlocked && (
-              <div className="rounded-lg bg-amber-500/10 border border-amber-400/45 p-2.5 flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold text-amber-300">Aspecto Exclusivo de Mecenas</div>
-                  <div className="text-[10px] text-slate-300">Cambia tu apariencia a dorado real.</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onToggleDonorSkin}
-                  className={`min-h-[38px] px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer shrink-0 ${
-                    state.donorSkinEnabled
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'bg-[#122e47] text-slate-200 border border-[#285378]'
-                  }`}
-                >
-                  {state.donorSkinEnabled ? 'Activo' : 'Activar'}
-                </button>
-              </div>
-            )}
-
-            <div className="space-y-1.5">
-              <div className="text-xs font-bold text-amber-300">Títulos Épicos y Legendarios</div>
-              {TITLES_CATALOG.map((tt) => {
-                const unlocked = state.unlockedTitles.includes(tt.id);
-                const active = state.activeTitleId === tt.id;
-                return (
-                  <div
-                    key={tt.id}
-                    className={`rounded-lg p-2 border flex items-center justify-between gap-2 ${
-                      active
-                        ? 'bg-[#172c44] border-amber-400'
-                        : unlocked
-                          ? 'bg-[#0b1f31] border-[#264b6b]'
-                          : 'bg-[#071522] border-[#13293d] opacity-65'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`text-[10px] font-bold uppercase ${
-                            tt.tier === 'legendario'
-                              ? 'text-amber-300'
-                              : tt.tier === 'epico'
-                                ? 'text-purple-300'
-                                : 'text-sky-300'
-                          }`}
-                        >
-                          [{tt.tier}]
-                        </span>
-                        <span className="text-xs font-bold text-slate-100 truncate">{tt.name}</span>
-                      </div>
-                      <div className="text-[10px] text-emerald-300 mt-0.5">{tt.bonusText}</div>
-                      {!unlocked && <div className="text-[10px] text-slate-400">{tt.requirementText}</div>}
-                    </div>
-                    {unlocked && (
-                      <button
-                        type="button"
-                        onClick={() => onSelectTitle(tt.id)}
-                        className={`min-h-[36px] px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer shrink-0 ${
-                          active ? 'bg-amber-400 text-slate-950' : 'bg-[#163a57] text-sky-200'
-                        }`}
-                      >
-                        {active ? 'Activo' : 'Usar'}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="space-y-2 pt-2 border-t border-[#193852]">
-              <div className="text-xs font-bold text-pink-300">
-                Pareja Visible en el Cartel / Pueblo e Hijos en Misiones
-              </div>
-
-              {state.vegaMarried && (
-                <div className="rounded-lg p-2.5 bg-gradient-to-r from-[#1f1636] to-[#12283d] border border-pink-400/70 space-y-1">
-                  <div className="text-xs font-extrabold text-pink-200">
-                    💍 Esposa Secreta Oficial: Vice-Capitana Vega
-                  </div>
-                  <div className="text-[11px] text-cyan-200">
-                    Te llama <b>“Amorcito Hermoso”</b> y protege tu vida cada 10s con una descarga devastadora de mapa completo.
-                  </div>
-                </div>
-              )}
-
-              {state.family.married && state.family.partnerId && (
-                <div className="rounded-lg p-2.5 bg-[#1b1b36] border border-pink-400/60">
-                  <div className="text-xs font-bold text-pink-200">
-                    Casado/a con:{' '}
-                    {ROMANCE_CANDIDATES.find((c) => c.id === state.family.partnerId)?.name}
-                  </div>
-                  <div className="text-[11px] text-slate-300 mt-0.5">
-                    Hijos visibles: {state.family.children.length}/4 (+10 HP máx cada hijo)
-                  </div>
-                  <button
-                    type="button"
-                    disabled={state.family.children.length >= 4 || r.gui < 1 || r.oro < 4}
-                    onClick={onHaveChild}
-                    className="mt-2 min-h-[40px] px-3 py-1.5 rounded bg-pink-600 hover:bg-pink-500 disabled:opacity-40 text-xs font-bold text-white cursor-pointer"
-                  >
-                    Tener Hijo (1 Guiso · 4 Oro)
-                  </button>
-                </div>
-              )}
-
-              {state.family.children.map((child) => {
-                const mission = child.activeMission;
-                return (
-                  <div
-                    key={child.id}
-                    className="rounded-lg px-3 py-2.5 bg-[#0b1f31] border border-pink-400/40 space-y-2"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="text-xs font-bold text-pink-200">
-                          {child.name} ({child.stage})
-                        </div>
-                        <div className="text-[10px] text-slate-300">Rasgo: {child.trait}</div>
-                      </div>
-                      <span className="text-[10px] text-emerald-300 font-semibold">+10 HP</span>
-                    </div>
-
-                    {mission ? (
-                      <div className="rounded bg-[#071522] border border-cyan-500/35 px-2.5 py-1.5 text-[10px] text-cyan-200">
-                        En misión ({mission.kind}): <b>{mission.targetName}</b> ·{' '}
-                        <span className="font-mono-num">{Math.ceil(mission.remainingSec)}s</span>
-                      </div>
-                    ) : (
-                      onSendChildMission && (
-                        <div className="grid grid-cols-3 gap-1">
-                          <button
-                            type="button"
-                            onClick={() => onSendChildMission(child.id, 'explore')}
-                            className="min-h-[34px] px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold cursor-pointer"
-                          >
-                            Explorar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onSendChildMission(child.id, 'trade')}
-                            className="min-h-[34px] px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer"
-                          >
-                            Comercio
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onSendChildMission(child.id, 'raid')}
-                            className="min-h-[34px] px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer"
-                          >
-                            Guerra
-                          </button>
-                        </div>
-                      )
-                    )}
-                  </div>
-                );
-              })}
-
-              {ROMANCE_CANDIDATES.map((cand) => {
-                const aff = state.family.affection[cand.id] || 0;
-                const isPartner = state.family.partnerId === cand.id;
-                const canGift = canAfford(r, cand.giftCost);
-
-                return (
-                  <div
-                    key={cand.id}
-                    className="rounded-lg p-2.5 bg-[#0b1f31] border border-[#1d3e5b]"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold" style={{ color: cand.color }}>
-                        {cand.name}
-                      </span>
-                      <span className="text-[10px] font-mono-num text-pink-300">
-                        Afecto: {aff}/100
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-slate-400">{cand.role} · {cand.location}</div>
-                    <div className="mt-2 flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-mono-num text-emerald-300">
-                        Regalo: {formatCost(cand.giftCost)}
-                      </span>
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          disabled={!canGift}
-                          onClick={() => onRomanceAction(cand.id, 'court')}
-                          className="min-h-[36px] px-2.5 py-1 rounded bg-pink-600 hover:bg-pink-500 disabled:opacity-40 text-[11px] font-bold text-white cursor-pointer"
-                        >
-                          Cortejar
-                        </button>
-                        {aff >= 60 && !state.family.married && (
-                          <button
-                            type="button"
-                            onClick={() => onRomanceAction(cand.id, 'marry')}
-                            className="min-h-[36px] px-2.5 py-1 rounded bg-amber-400 hover:bg-amber-300 text-[11px] font-bold text-slate-950 cursor-pointer"
-                          >
-                            Casarse
-                          </button>
-                        )}
-                        {isPartner && (
-                          <span className="text-[11px] font-bold text-amber-300 self-center">
-                            Pareja
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <FamilyTabPanel
+            state={state}
+            onToggleDonorSkin={onToggleDonorSkin}
+            onSelectTitle={onSelectTitle}
+            onHaveChild={onHaveChild}
+            onSendChildMission={onSendChildMission}
+            onRomanceAction={onRomanceAction}
+          />
         )}
 
         {tab === 'relics' && (
-          <div className="space-y-2.5">
-            <div className="rounded-lg p-2.5 bg-[#0d2235] border border-[#1f415e] text-xs text-slate-300">
-              <b className="text-amber-300">Reliquias del Mundo Antiguo:</b> Equipadas:{' '}
-              <b className="font-mono-num text-sky-300">{state.equippedRelics.length}/3</b>
-            </div>
-
-            {RELICS_CATALOG.map((rel) => {
-              const owned = state.relicsOwned.includes(rel.id);
-              const equipped = state.equippedRelics.includes(rel.id);
-              const rankCol = getRelicRankColor(rel.rank);
-
-              return (
-                <div
-                  key={rel.id}
-                  className={`rounded-lg p-2.5 border ${
-                    equipped
-                      ? 'bg-[#172c44] border-amber-400'
-                      : owned
-                        ? 'bg-[#0b1f31] border-[#264b6b]'
-                        : 'bg-[#071522] border-[#13293d] opacity-65'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="font-mono-num text-[11px] font-extrabold px-1.5 py-0.5 rounded bg-[#040d16]"
-                          style={{ color: rankCol }}
-                        >
-                          {rel.rank}
-                        </span>
-                        <span className="text-xs font-bold text-slate-100 truncate">
-                          {owned ? rel.name : 'Reliquia Desconocida'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-emerald-300 font-medium mt-1">
-                        {owned ? rel.utility : 'Encuéntrala en cofres de islas o jefes abisales.'}
-                      </div>
-                    </div>
-
-                    {owned && (
-                      <button
-                        type="button"
-                        onClick={() => onToggleRelic(rel.id)}
-                        className={`min-h-[38px] px-2.5 py-1.5 rounded text-xs font-bold whitespace-nowrap cursor-pointer shrink-0 ${
-                          equipped
-                            ? 'bg-amber-400 text-slate-950'
-                            : 'bg-[#163a57] hover:bg-[#1e4d73] text-sky-200'
-                        }`}
-                      >
-                        {equipped ? 'Equipada' : 'Equipar'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <RelicsTabPanel
+            state={state}
+            onToggleRelic={onToggleRelic}
+            onUnlockSecondRelicSlot={onUnlockSecondRelicSlot}
+          />
         )}
 
-        {tab === 'achievements' && (
-          <div className="space-y-2">
-            {ACHIEVEMENTS_CATALOG.map((ach) => {
-              const unlocked = state.achievementsUnlocked.includes(ach.id);
-              const current =
-                ach.statKey === 'weaponsOwned'
-                  ? state.ownedWeapons.length
-                  : ach.statKey === 'destinyUnlocked'
-                    ? state.destinyUnlocked.length
-                    : ach.statKey === 'level'
-                      ? state.level
-                      : ach.statKey === 'dayCount'
-                        ? state.dayCount
-                        : ach.statKey === 'bountyMillions'
-                          ? Math.floor(state.bounty / 1000000)
-                          : ach.statKey === 'nuclearShieldReady'
-                            ? state.warshipNuclearShield
-                              ? 1
-                              : 0
-                            : state.stats[ach.statKey];
-
-              return (
-                <div
-                  key={ach.id}
-                  className={`rounded-lg p-2.5 border ${
-                    unlocked
-                      ? 'bg-[#122e2b] border-emerald-500/50'
-                      : 'bg-[#0b1f31] border-[#1c3b56]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-amber-300">{ach.title}</span>
-                    <span className="font-mono-num text-[11px] text-slate-300">
-                      {Math.min(current, ach.target)}/{ach.target}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-300 mt-0.5">{ach.description}</div>
-                  <div className="text-[10px] font-semibold text-emerald-300 mt-1">
-                    {unlocked ? 'Desbloqueado · ' : 'Recompensa: '}
-                    {ach.rewardText}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+        {tab === 'achievements' && <AchievementsTabPanel state={state} />}
       </div>
 
       <div className="px-3 py-2 bg-[#0a1d2e] border-t border-[#193852] text-[11px] text-slate-300 flex items-center justify-between">
@@ -2312,69 +1689,6 @@ export function SlideDrawer({
         </span>
       </div>
     </aside>
-  );
-}
-
-function UpgradeRow({
-  title,
-  desc,
-  cost,
-  bag,
-  forceDisable = false,
-  buttonLabel = 'Mejorar',
-  onClick,
-}: {
-  title: string;
-  desc: string;
-  cost: Partial<ResourceBag>;
-  bag: ResourceBag;
-  forceDisable?: boolean;
-  buttonLabel?: string;
-  onClick: () => void;
-}) {
-  const affordable = !forceDisable && canAfford(bag, cost);
-  return (
-    <div className="rounded-lg p-2.5 bg-[#0b1f31] border border-[#1c3b56] flex items-center justify-between gap-2">
-      <div className="min-w-0">
-        <div className="text-xs font-bold text-amber-300">{title}</div>
-        <div className="text-[11px] text-slate-300">{desc}</div>
-        <div className="text-[10px] font-mono-num text-emerald-300 mt-1">
-          {formatCost(cost)}
-        </div>
-      </div>
-      <button
-        type="button"
-        disabled={!affordable}
-        onClick={onClick}
-        className="min-h-[40px] px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
-      >
-        {buttonLabel}
-      </button>
-    </div>
-  );
-}
-
-function TradeRow({
-  title,
-  disabled,
-  onClick,
-}: {
-  title: string;
-  disabled: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <div className="rounded-lg px-3 py-2 bg-[#0b1f31] border border-[#1c3b56] flex items-center justify-between gap-2">
-      <span className="text-xs font-semibold text-slate-100">{title}</span>
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={onClick}
-        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer shrink-0"
-      >
-        Canjear
-      </button>
-    </div>
   );
 }
 

@@ -1,5 +1,6 @@
 import { Anchor, Award, BookOpen, Compass, Heart, Sparkles, Swords, X } from 'lucide-react';
-import { BRE_B_KEY, GAME_CREATOR_NAME } from './DonationModal';
+import { pickCreatorSupportPrompt } from '../game/supportPrompts';
+import { GAME_CREATOR_NAME } from './DonationModal';
 
 interface CreditsModalProps {
   open: boolean;
@@ -21,10 +22,10 @@ export function CreditsModal({ open, onClose, onOpenDonations }: CreditsModalPro
             </div>
             <div>
               <h2 className="font-display text-lg font-bold text-slate-50">
-                Créditos Oficiales · Marea Mutante
+                Créditos Oficiales · One Pice
               </h2>
               <p className="text-xs text-sky-300">
-                El Océano de las Cenizas Saladas · El Último Rumbo de los Olvidados
+                La Gran Línea del Horizonte · La Era de los Reyes del Mar
               </p>
             </div>
           </div>
@@ -50,8 +51,8 @@ export function CreditsModal({ open, onClose, onOpenDonations }: CreditsModalPro
             </h3>
             <p className="text-xs sm:text-sm text-slate-200 mt-2 max-w-lg mx-auto leading-relaxed">
               Concepto original, dirección creativa, narrativa de{' '}
-              <span className="text-sky-300 font-semibold">El Océano de las Cenizas Saladas</span>,
-              diseño de sistemas de supervivencia naval, progresión de reinos y mecánica de combate.
+              <span className="text-sky-300 font-semibold">La Gran Línea del Horizonte</span>,
+              diseño de sistemas de supervivencia naval pirata, progresión de reinos y mecánica de combate.
             </p>
           </div>
 
@@ -64,8 +65,8 @@ export function CreditsModal({ open, onClose, onOpenDonations }: CreditsModalPro
               </div>
               <p className="text-xs text-slate-200 font-semibold">{GAME_CREATOR_NAME}</p>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Guion dramático, misiones morales, diálogos de la tripulación y monólogos interiores
-                del capitán náufrago.
+                Guion de aventuras pirata, misiones morales, diálogos de la tripulación y monólogos interiores
+                de Lufro D. Marea.
               </p>
             </div>
 
@@ -76,7 +77,7 @@ export function CreditsModal({ open, onClose, onOpenDonations }: CreditsModalPro
               </div>
               <p className="text-xs text-slate-200 font-semibold">{GAME_CREATOR_NAME}</p>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Evolución de navío, pueblos e imperios en islas, búnkeres nucleares, leviatanes
+                Evolución de navío, pueblos e imperios en islas, arsenales avanzados, Reyes del Mar
                 abisales y cuarteles piratas Rango F–SSS.
               </p>
             </div>
@@ -100,16 +101,22 @@ export function CreditsModal({ open, onClose, onOpenDonations }: CreditsModalPro
               </div>
               <p className="text-xs text-slate-200 font-semibold">Comunidad de Capitanes</p>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Gracias a quienes apoyan este proyecto independiente vía Bre-B Colombia (
-                <span className="font-mono-num text-amber-300">{BRE_B_KEY}</span>).
+                Gracias a quienes apoyan este proyecto independiente mediante la llave{' '}
+                <span className="font-semibold text-amber-300">Bre-B (@3155552964)</span>.
               </p>
             </div>
           </div>
 
           <div className="rounded-xl bg-[#091a2a] border border-[#1d3e5e] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs text-slate-300">
-              ¿Disfrutas la aventura? Apoya directamente al autor{' '}
-              <b className="text-amber-300">{GAME_CREATOR_NAME}</b>.
+            <div className="text-xs text-slate-300 max-w-md leading-snug">
+              {(() => {
+                const sp = pickCreatorSupportPrompt(3, 'credits');
+                return (
+                  <>
+                    <b className="text-amber-300">{sp.title} · {GAME_CREATOR_NAME}:</b> {sp.body}
+                  </>
+                );
+              })()}
             </div>
             <div className="flex items-center gap-2">
               {onOpenDonations && (
@@ -122,7 +129,7 @@ export function CreditsModal({ open, onClose, onOpenDonations }: CreditsModalPro
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-200 text-xs font-bold cursor-pointer"
                 >
                   <Heart className="w-3.5 h-3.5 text-rose-400" />
-                  <span>Apoyar (Bre-B)</span>
+                  <span>Apoyos Bre-B</span>
                 </button>
               )}
               <button

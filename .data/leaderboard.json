@@ -10,5 +10,40 @@
     "bounty": 15015000,
     "clanTag": "",
     "lastSeen": 1795073584564
+  },
+  {
+    "id": "MM-2BE4E4",
+    "name": "Rompe Culos",
+    "country": "CO",
+    "maxScore": 781243,
+    "currentScore": 781243,
+    "dayCount": 195,
+    "level": 22,
+    "bounty": 910000000,
+    "clanTag": "VOLC",
+    "titleName": "Emperador del Horizonte Eterno",
+    "shipClass": "Buque de Guerra Nuclear",
+    "kills": 3019,
+    "islandsVisited": 126,
+    "donorUnlocked": true,
+    "achievementsCount": 22,
+    "titlesCount": 25,
+    "unlockedAchievementsPreview": [
+      "Verdugo de la Hermandad Roja",
+      "Azote del Océano Profundo",
+      "Comandante de Guerras Navales",
+      "Leyenda Viva de One Pice",
+      "Cartógrafo del Horizonte",
+      "Buscador de Bóvedas Antiguas"
+    ],
+    "unlockedTitlesPreview": [
+      "Pirata Sin Barco",
+      "Mecenas del Horizonte",
+      "Verdugo de la Hermandad Roja",
+      "Almirante del Buque Nuclear",
+      "Patriarca de los Siete Mares"
+    ],
+    "flameTier": 3,
+    "lastSeen": 1796217452191
   }
 ]

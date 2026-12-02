@@ -2,8 +2,8 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
-import {VitePWA} from 'vite-plugin-pwa';
+import { defineConfig } from 'vite';
+import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
@@ -23,10 +23,10 @@ export default defineConfig(() => {
         manifest: {
           id: '/',
           lang: 'es',
-          name: 'Marea Mutante',
-          short_name: 'MareaMutante',
+          name: 'One Pice',
+          short_name: 'OnePice',
           description:
-            'Juego de supervivencia marina en 2D: amplía tu balsa, cocina suministros, desarrolla habilidades y enfrenta criaturas mutantes.',
+            'Aventura pirata de supervivencia marina en 2D: comienza a la deriva, reúne tu tripulación, forja armas y desafía a La Marina y a los Reyes del Mar.',
           theme_color: '#06131d',
           background_color: '#06131d',
           display: 'fullscreen',
@@ -56,9 +56,26 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /\/api\//, /^\/ws\//, /\.mp4$/i],
           runtimeCaching: [
+            {
+              urlPattern: /\.mp4$/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/api\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/api\/.*/i,
+              method: 'POST',
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -90,7 +107,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

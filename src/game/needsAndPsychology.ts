@@ -38,7 +38,7 @@ export const MOOD_META: Record<NpcAttitudeMood, MoodMeta> = {
     bgClass: 'bg-emerald-500/20',
     borderClass: 'border-emerald-400/55',
     textClass: 'text-emerald-200',
-    description: '+18% Velocidad, +15% Daño, +35% Reg. ST, -12% Daño recibido.',
+    description: '+6% Velocidad, +5% Daño, +10% Reg. ST, -4% Daño recibido.',
   },
   tristeza: {
     id: 'tristeza',
@@ -48,7 +48,7 @@ export const MOOD_META: Record<NpcAttitudeMood, MoodMeta> = {
     bgClass: 'bg-blue-500/20',
     borderClass: 'border-blue-400/55',
     textClass: 'text-blue-200',
-    description: '-22% Velocidad, -25% Daño CaC, -18% Daño Dist, -30% Reg. ST.',
+    description: '-10% Velocidad, -10% Daño CaC, -8% Daño Dist, -12% Reg. ST.',
   },
   enojo: {
     id: 'enojo',
@@ -58,7 +58,7 @@ export const MOOD_META: Record<NpcAttitudeMood, MoodMeta> = {
     bgClass: 'bg-rose-500/20',
     borderClass: 'border-rose-400/55',
     textClass: 'text-rose-200',
-    description: '+42% Daño CaC, +18% Daño Dist, pero +35% Daño recibido y +35% gasto ST.',
+    description: '+10% Daño CaC, +5% Daño Dist, pero +12% Daño recibido y +12% gasto ST.',
   },
   orgullo: {
     id: 'orgullo',
@@ -68,7 +68,7 @@ export const MOOD_META: Record<NpcAttitudeMood, MoodMeta> = {
     bgClass: 'bg-amber-500/20',
     borderClass: 'border-amber-400/55',
     textClass: 'text-amber-200',
-    description: '+24% Daño CaC, +22% Daño Dist, +8% Velocidad, -10% Daño recibido.',
+    description: '+6% Daño CaC, +5% Daño Dist, +3% Velocidad, -3% Daño recibido.',
   },
   soberbia: {
     id: 'soberbia',
@@ -78,7 +78,7 @@ export const MOOD_META: Record<NpcAttitudeMood, MoodMeta> = {
     bgClass: 'bg-orange-500/25',
     borderClass: 'border-orange-400/65',
     textClass: 'text-orange-200',
-    description: '¡Arrogancia extrema! +48% Daño CaC, +32% Dist, pero +45% Daño recibido y molesta a NPCs.',
+    description: '¡Arrogancia excesiva! +11% Daño CaC, +7% Dist, pero +14% Daño recibido, +10% gasto ST y molesta a NPCs.',
   },
   lokito: {
     id: 'lokito',
@@ -88,7 +88,7 @@ export const MOOD_META: Record<NpcAttitudeMood, MoodMeta> = {
     bgClass: 'bg-fuchsia-500/25',
     borderClass: 'border-fuchsia-400/75',
     textClass: 'text-fuchsia-200',
-    description: 'Salud mental quebrada: +28% Vel, +35% CaC, -38% Puntería Dist, +55% Daño recibido y alucinaciones.',
+    description: 'Salud mental quebrada: +8% Vel, +9% CaC, -18% Puntería Dist, +20% Daño recibido, +15% gasto ST y alucinaciones.',
   },
   cansancio: {
     id: 'cansancio',
@@ -135,7 +135,7 @@ export const SITUATIONAL_META: Record<SituationalState, SituationalMeta> = {
     bgClass: 'bg-amber-500/20',
     borderClass: 'border-amber-400/65',
     textClass: 'text-amber-200',
-    description: 'Combate activo: +22% Vel, +20% Daño, -15% Daño recibido y +25% Reg. ST.',
+    description: 'Combate activo: +6% Vel, +6% Daño, -4% Daño recibido y +8% Reg. ST.',
   },
   berserker: {
     id: 'berserker',
@@ -146,7 +146,7 @@ export const SITUATIONAL_META: Record<SituationalState, SituationalMeta> = {
     bgClass: 'bg-rose-500/25',
     borderClass: 'border-rose-400/80',
     textClass: 'text-rose-100',
-    description: '¡Lucha intensa! +35% Vel, +55% CaC, +30% Dist, -30% Daño recibido y +40% Reg. ST.',
+    description: '¡Lucha intensa! +8% Vel, +13% CaC, +7% Dist, -7% Daño recibido, +12% Reg. ST y -6% Gasto ST.',
   },
   enfoque: {
     id: 'enfoque',
@@ -157,7 +157,7 @@ export const SITUATIONAL_META: Record<SituationalState, SituationalMeta> = {
     bgClass: 'bg-cyan-500/20',
     borderClass: 'border-cyan-400/65',
     textClass: 'text-cyan-100',
-    description: 'Pulso firme y mente clara: +12% Vel, +15% CaC, +32% Dist y -15% Daño recibido.',
+    description: 'Pulso firme y mente clara: +4% Vel, +5% CaC, +9% Dist y -4% Daño recibido.',
   },
   determinacion: {
     id: 'determinacion',
@@ -168,7 +168,7 @@ export const SITUATIONAL_META: Record<SituationalState, SituationalMeta> = {
     bgClass: 'bg-yellow-500/25',
     borderClass: 'border-yellow-400/80',
     textClass: 'text-yellow-100',
-    description: '¡Al límite sin rendirse! +20% Vel, +38% Daño, -35% Daño recibido y +30% Reg. ST.',
+    description: '¡Al límite sin rendirse! +6% Vel, +10% Daño, -8% Daño recibido y +10% Reg. ST.',
   },
   panico: {
     id: 'panico',
@@ -179,7 +179,7 @@ export const SITUATIONAL_META: Record<SituationalState, SituationalMeta> = {
     bgClass: 'bg-purple-500/20',
     borderClass: 'border-purple-400/65',
     textClass: 'text-purple-100',
-    description: 'Presión abrumadora: +26% Vel (huida), -20% Daño y +25% Gasto ST.',
+    description: 'Presión abrumadora: +8% Vel (huida), -10% Daño y +12% Gasto ST.',
   },
 };
 
@@ -231,27 +231,27 @@ export function computeVitalPerformanceModifiers(
   let staminaCostMult = 1;
   const activeStatuses: ActiveVitalStatus[] = [];
 
-  // 1. Thirst (Sed — No mata, pero frena mucho y corta la regeneración de estamina)
+  // 1. Thirst (Sed — No mata, pero frena y recorta la regeneración de estamina)
   if (v.thirst <= 12) {
-    speedMult *= 0.52;
-    staminaRegenMult *= 0.25;
-    staminaCostMult *= 1.55;
-    meleeMult *= 0.8;
+    speedMult *= 0.64;
+    staminaRegenMult *= 0.45;
+    staminaCostMult *= 1.35;
+    meleeMult *= 0.88;
     activeStatuses.push({
       id: 'deshidratado',
       label: 'Deshidratación Severa',
-      effectText: '-48% Vel · -75% Reg. ST · +55% Gasto ST (No quita HP)',
+      effectText: '-36% Vel · -55% Reg. ST · +35% Gasto ST · -12% CaC (No quita HP)',
       severity: 'critical',
       color: '#38bdf8',
     });
   } else if (v.thirst <= 32) {
-    speedMult *= 0.74;
-    staminaRegenMult *= 0.54;
-    staminaCostMult *= 1.3;
+    speedMult *= 0.82;
+    staminaRegenMult *= 0.7;
+    staminaCostMult *= 1.18;
     activeStatuses.push({
       id: 'sed',
       label: 'Con Sed',
-      effectText: '-26% Vel · -46% Reg. ST · +30% Gasto ST',
+      effectText: '-18% Vel · -30% Reg. ST · +18% Gasto ST',
       severity: 'warn',
       color: '#7dd3fc',
     });
@@ -259,26 +259,26 @@ export function computeVitalPerformanceModifiers(
 
   // 2. Hunger (Hambre — No mata, pero debilita movimiento, fuerza y estamina)
   if (v.hunger <= 12) {
-    speedMult *= 0.66;
-    staminaRegenMult *= 0.4;
-    staminaCostMult *= 1.38;
-    meleeMult *= 0.65;
-    rangedMult *= 0.78;
+    speedMult *= 0.76;
+    staminaRegenMult *= 0.55;
+    staminaCostMult *= 1.25;
+    meleeMult *= 0.78;
+    rangedMult *= 0.86;
     activeStatuses.push({
       id: 'hambruna',
       label: 'Hambre Extrema',
-      effectText: '-34% Vel · -60% Reg. ST · -35% CaC (No quita HP)',
+      effectText: '-24% Vel · -45% Reg. ST · -22% CaC · -14% Dist (No quita HP)',
       severity: 'critical',
       color: '#fb923c',
     });
   } else if (v.hunger <= 32) {
-    speedMult *= 0.85;
-    staminaRegenMult *= 0.68;
-    meleeMult *= 0.82;
+    speedMult *= 0.9;
+    staminaRegenMult *= 0.8;
+    meleeMult *= 0.9;
     activeStatuses.push({
       id: 'hambre',
       label: 'Hambriento',
-      effectText: '-15% Vel · -32% Reg. ST · -18% CaC',
+      effectText: '-10% Vel · -20% Reg. ST · -10% CaC',
       severity: 'warn',
       color: '#fdba74',
     });
@@ -286,25 +286,25 @@ export function computeVitalPerformanceModifiers(
 
   // 3. Sleepiness (Sueño)
   if (v.sleepiness <= 12) {
-    rangedMult *= 0.55;
-    speedMult *= 0.66;
-    staminaRegenMult *= 0.52;
-    staminaCostMult *= 1.35;
+    rangedMult *= 0.72;
+    speedMult *= 0.78;
+    staminaRegenMult *= 0.68;
+    staminaCostMult *= 1.24;
     activeStatuses.push({
       id: 'sueno_extremo',
       label: 'Sueño Extremo',
-      effectText: '-45% Puntería · -34% Vel · -48% Reg. ST',
+      effectText: '-28% Puntería · -22% Vel · -32% Reg. ST · +24% Gasto ST',
       severity: 'critical',
       color: '#818cf8',
     });
   } else if (v.sleepiness <= 32) {
-    rangedMult *= 0.78;
-    speedMult *= 0.84;
-    staminaCostMult *= 1.25;
+    rangedMult *= 0.86;
+    speedMult *= 0.9;
+    staminaCostMult *= 1.15;
     activeStatuses.push({
       id: 'sueno',
       label: 'Con Sueño',
-      effectText: '-22% Dist · -16% Vel · +25% Gasto ST',
+      effectText: '-14% Dist · -10% Vel · +15% Gasto ST',
       severity: 'warn',
       color: '#a5b4fc',
     });
@@ -312,25 +312,25 @@ export function computeVitalPerformanceModifiers(
 
   // 4. Fatigue (Cansancio)
   if (v.fatigue <= 12) {
-    staminaRegenMult *= 0.25;
-    meleeMult *= 0.62;
-    speedMult *= 0.62;
-    staminaCostMult *= 1.55;
+    staminaRegenMult *= 0.45;
+    meleeMult *= 0.76;
+    speedMult *= 0.75;
+    staminaCostMult *= 1.35;
     activeStatuses.push({
       id: 'agotado',
       label: 'Agotamiento Total',
-      effectText: '-75% Reg. ST · -38% Vel · -38% CaC',
+      effectText: '-55% Reg. ST · -25% Vel · -24% CaC · +35% Gasto ST',
       severity: 'critical',
       color: '#c084fc',
     });
   } else if (v.fatigue <= 32) {
-    staminaRegenMult *= 0.54;
-    meleeMult *= 0.8;
-    speedMult *= 0.82;
+    staminaRegenMult *= 0.7;
+    meleeMult *= 0.88;
+    speedMult *= 0.88;
     activeStatuses.push({
       id: 'cansancio',
       label: 'Cansado',
-      effectText: '-46% Reg. ST · -18% Vel · -20% CaC',
+      effectText: '-30% Reg. ST · -12% Vel · -12% CaC',
       severity: 'warn',
       color: '#d8b4fe',
     });
@@ -338,21 +338,21 @@ export function computeVitalPerformanceModifiers(
 
   // Good food & water saturation states
   if ((v.satietyTimer || 0) > 0) {
-    staminaRegenMult *= 1.15;
+    staminaRegenMult *= 1.05;
     activeStatuses.push({
       id: 'saciado',
       label: `🍲 Saciado (${Math.ceil(v.satietyTimer || 0)}s)`,
-      effectText: '-68% pérdida de Hambre · +15% Reg. ST',
+      effectText: '-30% pérdida de Hambre · +5% Reg. ST',
       severity: 'good',
       color: '#86efac',
     });
   }
   if ((v.hydrationTimer || 0) > 0) {
-    staminaRegenMult *= 1.15;
+    staminaRegenMult *= 1.05;
     activeStatuses.push({
       id: 'hidratado',
       label: `💧 Hidratado (${Math.ceil(v.hydrationTimer || 0)}s)`,
-      effectText: '-68% pérdida de Sed · +15% Reg. ST',
+      effectText: '-30% pérdida de Sed · +5% Reg. ST',
       severity: 'good',
       color: '#67e8f9',
     });
@@ -360,12 +360,12 @@ export function computeVitalPerformanceModifiers(
 
   // Physical Prime bonus when well-tended
   if (v.thirst >= 75 && v.hunger >= 75 && v.sleepiness >= 75 && v.fatigue >= 75) {
-    speedMult *= 1.1;
-    staminaRegenMult *= 1.22;
+    speedMult *= 1.04;
+    staminaRegenMult *= 1.06;
     activeStatuses.push({
       id: 'plena_forma',
       label: 'Plena Forma Física',
-      effectText: '+10% Vel · +22% Reg. ST',
+      effectText: '+4% Vel · +6% Reg. ST',
       severity: 'good',
       color: '#34d399',
     });
@@ -376,37 +376,37 @@ export function computeVitalPerformanceModifiers(
   const meta = MOOD_META[effectiveMood];
 
   if (effectiveMood === 'felicidad') {
-    speedMult *= 1.18;
-    meleeMult *= 1.15;
-    rangedMult *= 1.15;
-    staminaRegenMult *= 1.35;
-    defenseMult *= 0.88;
+    speedMult *= 1.06;
+    meleeMult *= 1.05;
+    rangedMult *= 1.05;
+    staminaRegenMult *= 1.1;
+    defenseMult *= 0.96;
   } else if (effectiveMood === 'tristeza') {
-    speedMult *= 0.78;
-    meleeMult *= 0.75;
-    rangedMult *= 0.82;
-    staminaRegenMult *= 0.7;
+    speedMult *= 0.9;
+    meleeMult *= 0.9;
+    rangedMult *= 0.92;
+    staminaRegenMult *= 0.88;
   } else if (effectiveMood === 'enojo') {
-    meleeMult *= 1.42;
-    rangedMult *= 1.18;
-    defenseMult *= 1.35;
-    staminaCostMult *= 1.35;
+    meleeMult *= 1.1;
+    rangedMult *= 1.05;
+    defenseMult *= 1.12;
+    staminaCostMult *= 1.12;
   } else if (effectiveMood === 'orgullo') {
-    meleeMult *= 1.24;
-    rangedMult *= 1.22;
-    speedMult *= 1.08;
-    defenseMult *= 0.9;
+    meleeMult *= 1.06;
+    rangedMult *= 1.05;
+    speedMult *= 1.03;
+    defenseMult *= 0.97;
   } else if (effectiveMood === 'soberbia') {
-    meleeMult *= 1.48;
-    rangedMult *= 1.32;
-    defenseMult *= 1.45;
-    staminaCostMult *= 1.25;
+    meleeMult *= 1.11;
+    rangedMult *= 1.07;
+    defenseMult *= 1.14;
+    staminaCostMult *= 1.1;
   } else if (effectiveMood === 'lokito') {
-    speedMult *= 1.28;
-    meleeMult *= 1.35;
-    rangedMult *= 0.62;
-    defenseMult *= 1.55;
-    staminaCostMult *= 1.45;
+    speedMult *= 1.08;
+    meleeMult *= 1.09;
+    rangedMult *= 0.82;
+    defenseMult *= 1.2;
+    staminaCostMult *= 1.15;
   }
 
   if (effectiveMood !== 'equilibrio') {
@@ -428,34 +428,34 @@ export function computeVitalPerformanceModifiers(
   const sitState: SituationalState = v.situationalState || 'normal';
   const sitMeta = SITUATIONAL_META[sitState];
   if (sitState === 'berserker') {
-    speedMult *= 1.35;
-    meleeMult *= 1.55;
-    rangedMult *= 1.3;
-    defenseMult *= 0.7;
-    staminaRegenMult *= 1.4;
-    staminaCostMult *= 0.75;
+    speedMult *= 1.08;
+    meleeMult *= 1.13;
+    rangedMult *= 1.07;
+    defenseMult *= 0.93;
+    staminaRegenMult *= 1.12;
+    staminaCostMult *= 0.94;
   } else if (sitState === 'adrenalina') {
-    speedMult *= 1.22;
-    meleeMult *= 1.2;
-    rangedMult *= 1.2;
-    defenseMult *= 0.85;
-    staminaRegenMult *= 1.25;
+    speedMult *= 1.06;
+    meleeMult *= 1.06;
+    rangedMult *= 1.06;
+    defenseMult *= 0.96;
+    staminaRegenMult *= 1.08;
   } else if (sitState === 'enfoque') {
-    speedMult *= 1.12;
-    meleeMult *= 1.15;
-    rangedMult *= 1.32;
-    defenseMult *= 0.85;
+    speedMult *= 1.04;
+    meleeMult *= 1.05;
+    rangedMult *= 1.09;
+    defenseMult *= 0.96;
   } else if (sitState === 'determinacion') {
-    speedMult *= 1.2;
-    meleeMult *= 1.38;
-    rangedMult *= 1.38;
-    defenseMult *= 0.65;
-    staminaRegenMult *= 1.3;
+    speedMult *= 1.06;
+    meleeMult *= 1.1;
+    rangedMult *= 1.1;
+    defenseMult *= 0.92;
+    staminaRegenMult *= 1.1;
   } else if (sitState === 'panico') {
-    speedMult *= 1.26;
-    meleeMult *= 0.8;
-    rangedMult *= 0.8;
-    staminaCostMult *= 1.25;
+    speedMult *= 1.08;
+    meleeMult *= 0.9;
+    rangedMult *= 0.9;
+    staminaCostMult *= 1.12;
   }
 
   if (sitState !== 'normal') {
@@ -470,12 +470,12 @@ export function computeVitalPerformanceModifiers(
   }
 
   return {
-    speedMult: Math.max(0.35, Math.min(2.05, speedMult)),
-    meleeMult: Math.max(0.38, Math.min(2.6, meleeMult)),
-    rangedMult: Math.max(0.38, Math.min(2.3, rangedMult)),
-    defenseMult: Math.max(0.5, Math.min(1.95, defenseMult)),
-    staminaRegenMult: Math.max(0.2, Math.min(2.2, staminaRegenMult)),
-    staminaCostMult: Math.max(0.6, Math.min(1.9, staminaCostMult)),
+    speedMult: Math.max(0.55, Math.min(1.24, speedMult)),
+    meleeMult: Math.max(0.58, Math.min(1.28, meleeMult)),
+    rangedMult: Math.max(0.58, Math.min(1.25, rangedMult)),
+    defenseMult: Math.max(0.82, Math.min(1.45, defenseMult)),
+    staminaRegenMult: Math.max(0.35, Math.min(1.28, staminaRegenMult)),
+    staminaCostMult: Math.max(0.82, Math.min(1.55, staminaCostMult)),
     activeStatuses,
   };
 }
@@ -611,7 +611,7 @@ export function registerCombatVictoryMood(
     if (prev !== 'soberbia') {
       return {
         newMoodAlert:
-          '👑 ¡Soberbia! Tu racha de victorias te ciega: +48% CaC pero +45% Daño recibido y molestas a tu equipo',
+          '👑 ¡Soberbia! Tu racha de victorias te ciega: +11% CaC pero +14% Daño recibido y molestas a tu equipo',
       };
     }
   } else if (v.pridePoints >= 44 && prev !== 'felicidad') {
@@ -619,7 +619,7 @@ export function registerCombatVictoryMood(
     v.moodTimer = 50;
     if (prev !== 'orgullo') {
       return {
-        newMoodAlert: '🦁 ¡Orgullo! Te sientes invencible en el mar (+24% Daño y -10% Daño recibido)',
+        newMoodAlert: '🦁 ¡Orgullo! Te sientes firme en el mar (+6% CaC, +5% Dist y -3% Daño recibido)',
       };
     }
   }
@@ -654,8 +654,8 @@ export function registerPlayerDamageMood(
       return {
         newMoodAlert:
           v.mood === 'enojo'
-            ? '💢 ¡Enojo! La rabia dispara tu daño (+42% CaC) pero descuidas la guardia'
-            : '💧 ¡Tristeza! El dolor te aplasta (-22% Vel y -25% Daño)',
+            ? '💢 ¡Enojo! La rabia sube tu daño (+10% CaC) pero descuidas la guardia (+12% Daño recibido)'
+            : '💧 ¡Tristeza! El dolor te pesa (-10% Vel y -10% CaC)',
       };
     }
   }
@@ -699,11 +699,11 @@ export function tickPlayerNeeds(
   const prevMood = v.mood;
   const prevSit: SituationalState = v.situationalState || 'normal';
 
-  // Saturation timers slow hunger & thirst decay by 68%
+  // Saturation timers slow hunger & thirst decay by 30%
   v.satietyTimer = Math.max(0, (v.satietyTimer || 0) - dt);
   v.hydrationTimer = Math.max(0, (v.hydrationTimer || 0) - dt);
-  const satietyDrainMult = (v.satietyTimer || 0) > 0 ? 0.32 : 1.0;
-  const hydrationDrainMult = (v.hydrationTimer || 0) > 0 ? 0.32 : 1.0;
+  const satietyDrainMult = (v.satietyTimer || 0) > 0 ? 0.7 : 1.0;
+  const hydrationDrainMult = (v.hydrationTimer || 0) > 0 ? 0.7 : 1.0;
 
   // Base drain rates
   const hotWeatherMult = ctx.weather === 'despejado' ? 1.15 : ctx.weather === 'lluvia' ? 0.65 : 1.0;
@@ -842,14 +842,14 @@ export function tickPlayerNeeds(
   if (prevThirst > 32 && v.thirst <= 32) {
     alerts.push({
       key: 'thirst_warn',
-      message: '💧 Tienes SED: bebe Agua pronto (-26% Vel, -46% Reg. ST)',
+      message: '💧 Tienes SED: bebe Agua pronto (-18% Vel, -30% Reg. ST)',
       color: '#7dd3fc',
       isCritical: false,
     });
   } else if (prevThirst > 12 && v.thirst <= 12) {
     alerts.push({
       key: 'thirst_crit',
-      message: '💧 ¡SED SEVERA! Estás muy lento y casi sin recuperación de estamina',
+      message: '💧 ¡SED SEVERA! Estás lento y pierdes recuperación de estamina (-36% Vel, -55% ST)',
       color: '#38bdf8',
       isCritical: true,
     });
@@ -858,14 +858,14 @@ export function tickPlayerNeeds(
   if (prevHunger > 32 && v.hunger <= 32) {
     alerts.push({
       key: 'hunger_warn',
-      message: '🍲 Tienes HAMBRE: come Guiso o Vegetales (-15% Vel, -32% Reg. ST)',
+      message: '🍲 Tienes HAMBRE: come Guiso o Vegetales (-10% Vel, -20% Reg. ST)',
       color: '#fdba74',
       isCritical: false,
     });
   } else if (prevHunger > 12 && v.hunger <= 12) {
     alerts.push({
       key: 'hunger_crit',
-      message: '🍲 ¡HAMBRE EXTREMA! Avanzas muy lento y te cansas rápido (-34% Vel, -60% ST)',
+      message: '🍲 ¡HAMBRE EXTREMA! Pierdes fuerza y energía (-24% Vel, -45% Reg. ST, -22% CaC)',
       color: '#fb923c',
       isCritical: true,
     });
@@ -874,14 +874,14 @@ export function tickPlayerNeeds(
   if (prevSleep > 32 && v.sleepiness <= 32) {
     alerts.push({
       key: 'sleep_warn',
-      message: '😴 Tienes SUEÑO: duerme o descansa en Refugio (-22% puntería, -16% Vel)',
+      message: '😴 Tienes SUEÑO: duerme o descansa en Refugio (-14% puntería, -10% Vel)',
       color: '#a5b4fc',
       isCritical: false,
     });
   } else if (prevSleep > 12 && v.sleepiness <= 12) {
     alerts.push({
       key: 'sleep_crit',
-      message: '😴 ¡SUEÑO EXTREMO! Tu puntería, velocidad y estamina están por el suelo',
+      message: '😴 ¡SUEÑO EXTREMO! Tu puntería (-28%), velocidad (-22%) y estamina bajan',
       color: '#818cf8',
       isCritical: true,
     });
@@ -890,14 +890,14 @@ export function tickPlayerNeeds(
   if (prevFatigue > 32 && v.fatigue <= 32) {
     alerts.push({
       key: 'fatigue_warn',
-      message: '😮‍💨 Estás CANSADO: refúgiate o bebe agua (-46% Reg. ST, -18% Vel)',
+      message: '😮‍💨 Estás CANSADO: refúgiate o bebe agua (-30% Reg. ST, -12% Vel)',
       color: '#d8b4fe',
       isCritical: false,
     });
   } else if (prevFatigue > 12 && v.fatigue <= 12) {
     alerts.push({
       key: 'fatigue_crit',
-      message: '😮‍💨 ¡AGOTAMIENTO TOTAL! Apenas recuperas estamina y caminas muy lento',
+      message: '😮‍💨 ¡AGOTAMIENTO TOTAL! Recuperas poca estamina (-55% Reg. ST, -25% Vel)',
       color: '#c084fc',
       isCritical: true,
     });
