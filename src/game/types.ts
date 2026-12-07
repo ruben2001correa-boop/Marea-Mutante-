@@ -577,9 +577,66 @@ export interface IslandEntity {
   points: Array<{ angle: number; r: number }>;
   nodes: IslandNode[];
   discovered: boolean;
+  faunaIdentity?: {
+    archetypeLabel: string;
+    faunaPool: AnimalKind[];
+    monsterPool: EnemyKind[];
+    maxAnimals: number;
+    maxMonsters: number;
+    respawnCooldownSec: number;
+  };
 }
 
-export type AnimalKind = 'chicken' | 'pig' | 'goat' | 'boar' | 'scorpion' | 'wolf';
+export type AnimalKind =
+  | 'chicken'
+  | 'pig'
+  | 'goat'
+  | 'boar'
+  | 'scorpion'
+  | 'wolf'
+  | 'jaguar'
+  | 'salamander'
+  | 'frost_bear'
+  | 'sand_drake'
+  | 'abyss_stalker'
+  | 'celestial_stag';
+
+export type DnaMutantTier = 'comun' | 'variante' | 'alfa' | 'aberrante' | 'primordial';
+export type DnaPatternStyle = 'solid' | 'striped' | 'spotted' | 'brindle' | 'abyssal_runes';
+export type DnaCrestStyle = 'none' | 'ridge' | 'horns' | 'fins' | 'spines';
+export type DnaBodyMorph = 'compact' | 'muscular' | 'lithe' | 'armored' | 'serpentine';
+export type DnaTailStyle = 'stub' | 'whip' | 'plume' | 'spiked' | 'forked';
+export type DnaEarOrFinStyle = 'rounded' | 'tufted' | 'swept' | 'frilled' | 'bladed';
+export type DnaEyeStyle = 'round' | 'slit' | 'glowing' | 'multi' | 'visored';
+export type DnaAuraStyle = 'none' | 'embers' | 'frost_mist' | 'bio_spores' | 'celestial_halo';
+
+export interface ProyectoNDnaPhenotype {
+  genomeHash: string;
+  speciesKey: string;
+  biome: string;
+  coatTone: string;
+  traitTag: string;
+  vigorGene: number;
+  temperamentGene: 'docil' | 'alerta' | 'feroz';
+  scaleFactor: number;
+  dnaCode: string;
+  dnaMutantTier: DnaMutantTier;
+  primaryHueShift: number;
+  secondaryHueShift: number;
+  accentTint: string;
+  scaleMult: number;
+  patternStyle: DnaPatternStyle;
+  crestOrSpines: DnaCrestStyle;
+  bodyMorph: DnaBodyMorph;
+  tailStyle: DnaTailStyle;
+  earOrFinStyle: DnaEarOrFinStyle;
+  eyeStyle: DnaEyeStyle;
+  auraStyle: DnaAuraStyle;
+  mutationTag: string;
+  seedHashNum: number;
+  bioluminescent: boolean;
+  scarred: boolean;
+}
 
 export interface AnimalEntity {
   id: number;
@@ -604,6 +661,7 @@ export interface AnimalEntity {
   gaitPhase: number;
   aiState?: 'graze' | 'stalk' | 'charge' | 'flee';
   aiTimer?: number;
+  dnaPhenotype?: ProyectoNDnaPhenotype;
 }
 
 export type CropKind = 'algas' | 'maiz_mar' | 'tomate_coral' | 'calabaza_sal';
@@ -720,7 +778,13 @@ export type EnemyKind =
   | 'cross_guild_enforcer'
   | 'bounty_hunter'
   | 'rev_raider'
-  | 'rev_commander';
+  | 'rev_commander'
+  | 'island_raptor'
+  | 'magma_golem'
+  | 'frost_yeti'
+  | 'jungle_hydra'
+  | 'sand_basilisk'
+  | 'dna_chimera';
 
 export interface EnemyEntity {
   id: number;
@@ -763,6 +827,7 @@ export interface EnemyEntity {
   swallowTimer?: number;
   homeX?: number;
   homeY?: number;
+  homeIslandId?: string;
   territoryRadius?: number;
   aiState?: 'patrol' | 'stalk' | 'flank' | 'lunge' | 'flee' | 'board' | 'swallow';
   aiTimer?: number;
@@ -777,7 +842,9 @@ export interface EnemyEntity {
   patrolAngle?: number;
   syncId?: string;
   roomOwnerId?: string;
+  targetPlayerId?: string;
   rankMult?: number;
+  dnaPhenotype?: ProyectoNDnaPhenotype;
 }
 
 export interface ProjectileEntity {
@@ -1193,6 +1260,8 @@ export interface WorldBotShipEntity {
   targetY: number;
   atkCd: number;
   hitT: number;
+  provokedTimer?: number;
+  combatTargetPlayer?: boolean;
   speech?: string;
   speechT?: number;
 }
@@ -1268,7 +1337,11 @@ export interface RoomEnemySyncRecord {
   isLeviathan?: boolean;
   leviathanStage?: 'baby' | 'adult' | 'elder';
   rankMult?: number;
+  provoked?: boolean;
+  alerted?: boolean;
+  targetPlayerId?: string;
   alive: boolean;
+  respawnAt?: number;
   ownerId: string;
   updatedAt: number;
 }
@@ -1278,6 +1351,11 @@ export interface RoomEnemyDeltaPayload {
   hp: number;
   maxHp: number;
   alive: boolean;
+  respawned?: boolean;
+  respawnAt?: number;
+  provoked?: boolean;
+  alerted?: boolean;
+  targetPlayerId?: string;
   x: number;
   y: number;
   attackerId?: string;
@@ -1292,6 +1370,8 @@ export interface RoomEnemyPosUpdate {
   vx: number;
   vy: number;
   provoked?: boolean;
+  alerted?: boolean;
+  targetPlayerId?: string;
   ownerId?: string;
 }
 
@@ -1312,6 +1392,7 @@ export interface RoomAnimalSyncRecord {
   radius: number;
   alive: boolean;
   capturedBy?: string;
+  respawnAt?: number;
   ownerId: string;
   seq?: number;
   updatedAt: number;
@@ -1323,6 +1404,8 @@ export interface RoomAnimalDeltaPayload {
   hp: number;
   maxHp: number;
   alive: boolean;
+  respawned?: boolean;
+  respawnAt?: number;
   capturedBy?: string;
   winnerId?: string;
   killerId?: string;
@@ -1339,6 +1422,16 @@ export interface RoomAnimalPosUpdate {
   vx: number;
   vy: number;
   ownerId?: string;
+}
+
+export interface RoomWorldClockPayload {
+  roomWorldSeconds: number;
+  dayClock: number;
+  roomDayCount: number;
+  roomWeather: WeatherType;
+  nextWeatherAt?: number;
+  worldGovDecree: string;
+  serverNow?: number;
 }
 
 export interface RoomBotSyncRecord {
@@ -1508,6 +1601,8 @@ export interface GameSettings {
   autoFullscreen: boolean;
   graphicsQuality?: GraphicsQualityMode;
   showPerfHud?: boolean;
+  chunkRenderRadius?: number;
+  titanBridgeUrl?: string;
 }
 
 export interface PersistentState {

@@ -1,4 +1,5 @@
 import { Anchor, Award, BookOpen, Compass, Heart, Sparkles, Swords, X } from 'lucide-react';
+import { memo } from 'react';
 import { pickCreatorSupportPrompt } from '../game/supportPrompts';
 import { GAME_CREATOR_NAME } from './DonationModal';
 
@@ -8,7 +9,7 @@ interface CreditsModalProps {
   onOpenDonations?: () => void;
 }
 
-export function CreditsModal({ open, onClose, onOpenDonations }: CreditsModalProps) {
+export const CreditsModal = memo(function CreditsModal({ open, onClose, onOpenDonations }: CreditsModalProps) {
   if (!open) return null;
 
   return (
@@ -145,4 +146,4 @@ export function CreditsModal({ open, onClose, onOpenDonations }: CreditsModalPro
       </div>
     </div>
   );
-}
+});

@@ -1,15 +1,54 @@
 import type { WebSocket } from 'ws';
-import { clampFinite, clampInt, cleanText, isPlainObject } from './security.ts';
+import { clampFinite, clampInt, cleanText, isPlainObject, stripUnsafeKeys } from './security.ts';
 
 export const MAX_PLAYERS_PER_ROOM = 6;
 export const MAX_CUSTOM_ROOMS = 40;
 export const MAX_CLANS_PER_ROOM = 16;
-export const MAX_DROPS_PER_ROOM = 48;
-export const MAX_ENTITY_DELTAS_PER_ROOM = 280;
-export const MAX_CLAIMED_DROP_HISTORY = 220;
+export const MAX_DROPS_PER_ROOM = 64;
+export const MAX_ENTITY_DELTAS_PER_ROOM = 400;
+export const MAX_CLAIMED_DROP_HISTORY = 320;
 export const MAX_ENEMIES_PER_ROOM = 90;
 export const MAX_ANIMALS_PER_ROOM = 110;
 export const MAX_BOTS_PER_ROOM = 16;
+export const MAX_AGENT_CACHE_ENTRIES_PER_ROOM = 160;
+export const MAX_AGENT_CACHE_PAYLOAD_BYTES = 12 * 1024;
+
+export type ServerRoomWeather = 'despejado' | 'brisa' | 'lluvia' | 'tormenta' | 'niebla' | 'oleaje';
+
+export const DAY_CYCLE_SECONDS_SERVER = 300;
+export const ROOM_WEATHER_INTERVAL_MS = 45_000;
+export const ROOM_WEATHER_OPTIONS_SERVER: ServerRoomWeather[] = [
+  'despejado',
+  'brisa',
+  'lluvia',
+  'tormenta',
+  'niebla',
+  'oleaje',
+];
+export const WORLD_GOV_DECREES_SERVER: string[] = [
+  'Decreto I: Aguas Libres — La Marina aún no emite orden de captura sobre ti',
+  'Decreto II: Patrullas de La Marina autorizadas a interceptar piratas emergentes',
+  'Decreto III: Alerta de Vicealmirante y Almirante sobre capitanes de alta recompensa',
+  'Decreto IV: Estado de Almirantazgo Máximo — El Gobierno Mundial despliega Agentes Élite',
+];
+
+export function createInitialRoomClockFields(now = Date.now()): {
+  roomWorldSeconds: number;
+  roomDayCount: number;
+  roomWeather: ServerRoomWeather;
+  nextWeatherAt: number;
+  worldGovDecree: string;
+  lastWorldTickAt: number;
+} {
+  return {
+    roomWorldSeconds: 0,
+    roomDayCount: 1,
+    roomWeather: 'despejado',
+    nextWeatherAt: now + ROOM_WEATHER_INTERVAL_MS,
+    worldGovDecree: WORLD_GOV_DECREES_SERVER[1 % WORLD_GOV_DECREES_SERVER.length],
+    lastWorldTickAt: now,
+  };
+}
 
 export interface ServerRoomPlayer {
   id: string;
@@ -136,6 +175,9 @@ export interface ServerRoomDrop {
   vx: number;
   vy: number;
   bob: number;
+  age?: number;
+  maxAge?: number;
+  seq?: number;
   createdAt: number;
 }
 
@@ -183,6 +225,9 @@ export interface ServerRoomEnemy {
   isLeviathan?: boolean;
   leviathanStage?: 'baby' | 'adult' | 'elder';
   rankMult?: number;
+  provoked?: boolean;
+  alerted?: boolean;
+  targetPlayerId?: string;
   alive: boolean;
   respawnAt?: number;
   ownerId: string;
@@ -196,12 +241,26 @@ export interface ServerRoomEnemyPosUpdate {
   vx: number;
   vy: number;
   provoked?: boolean;
+  alerted?: boolean;
+  targetPlayerId?: string;
   ownerId?: string;
 }
 
 export interface ServerRoomAnimal {
   syncId: string;
-  kind: 'chicken' | 'pig' | 'goat' | 'boar' | 'scorpion' | 'wolf';
+  kind:
+    | 'chicken'
+    | 'pig'
+    | 'goat'
+    | 'boar'
+    | 'scorpion'
+    | 'wolf'
+    | 'jaguar'
+    | 'salamander'
+    | 'frost_bear'
+    | 'sand_drake'
+    | 'abyss_stalker'
+    | 'celestial_stag';
   name: string;
   islandId: string;
   isWild: boolean;
@@ -272,6 +331,64 @@ export interface ServerRoomBot {
   updatedAt: number;
 }
 
+export type ServerAgentRoleDomain = 'sector_cache' | 'entity_ai_cache' | 'dna_gen_cache' | 'room_sync';
+export type ServerAgentCachePriority = 'high' | 'normal' | 'low';
+
+export interface ServerSpecializedAgentNode {
+  id: string;
+  parentDomain: ServerAgentRoleDomain;
+  specialty: string;
+  assignedNodeId: string;
+  assignedNodeName: string;
+  priority: ServerAgentCachePriority;
+  status: 'active' | 'standby' | 'reassigned';
+  tasksHandled: number;
+  updatedAt: number;
+}
+
+export interface ServerSubAgentDescriptor {
+  domain: ServerAgentRoleDomain;
+  label: string;
+  coordinatorNodeId: string;
+  coordinatorNodeName: string;
+  priority: ServerAgentCachePriority;
+  activeFocus: string;
+  specialists: ServerSpecializedAgentNode[];
+}
+
+export interface ServerAgentCompanyConnectedNode {
+  nodeId: string;
+  nodeName: string;
+  role: 'mother' | 'sub_coordinator' | 'specialist';
+  activeSpecialties: number;
+}
+
+export interface ServerRoomAgentCompanyState {
+  roomId: string | null;
+  motherAgentId: string | null;
+  motherNodeName: string;
+  prioritizedFocus: string;
+  subAgents: ServerSubAgentDescriptor[];
+  connectedNodes: ServerAgentCompanyConnectedNode[];
+  reassignmentCount: number;
+  seq: number;
+  updatedAt: number;
+}
+
+export interface ServerRoomAgentCacheEntry {
+  key: string;
+  domain: ServerAgentRoleDomain;
+  priority: ServerAgentCachePriority;
+  seq: number;
+  sectorKey?: string;
+  ownerNodeId: string;
+  ownerNodeName: string;
+  checksum?: string;
+  ttlMs?: number;
+  updatedAt: number;
+  payload: unknown;
+}
+
 export interface MultiplayerRoom {
   id: string;
   name: string;
@@ -285,6 +402,12 @@ export interface MultiplayerRoom {
   lastActiveAt: number;
   entitySeq: number;
   eventSeq: number;
+  roomWorldSeconds: number;
+  roomDayCount: number;
+  roomWeather: ServerRoomWeather;
+  nextWeatherAt: number;
+  worldGovDecree: string;
+  lastWorldTickAt: number;
   clients: Map<WebSocket, ServerRoomPlayer>;
   messages: ServerRoomChatMsg[];
   sharedEvents: ServerRoomSharedEvent[];
@@ -300,6 +423,8 @@ export interface MultiplayerRoom {
   roomAnimals: Map<string, ServerRoomAnimal>;
   defeatedAnimalIds: Map<string, number>;
   roomBots: Map<string, ServerRoomBot>;
+  agentCompany: ServerRoomAgentCompanyState;
+  agentSharedCache: Map<string, ServerRoomAgentCacheEntry>;
 }
 
 const ALLOWED_CHEST_KEYS = new Set(['mad', 'pie', 'hie', 'car', 'oro', 'gui', 'hier', 'cht', 'agu', 'veg', 'pez', 'tit', 'cri', 'tec']);
@@ -524,10 +649,11 @@ export function sanitizeRoomReputation(raw: unknown): ServerRoomReputation | nul
   };
 }
 
-export function sanitizeRoomDrop(raw: unknown, ownerId: string): ServerRoomDrop | null {
+export function sanitizeRoomDrop(raw: unknown, fallbackOwnerId: string): ServerRoomDrop | null {
   if (!isPlainObject(raw)) return null;
   const syncId = cleanText(raw.syncId, 64, '').replace(/[^A-Za-z0-9_-]/g, '');
   if (!syncId || syncId.length < 4) return null;
+  const ownerId = sanitizePlayerId(raw.ownerId, fallbackOwnerId);
   const kind: ServerRoomDrop['kind'] =
     raw.kind === 'devil_fruit' || raw.kind === 'weapon' || raw.kind === 'pvp_chest'
       ? raw.kind
@@ -545,13 +671,26 @@ export function sanitizeRoomDrop(raw: unknown, ownerId: string): ServerRoomDrop 
       if (n > 0) chestLoot[k] = n;
     }
   }
+  const defaultMaxAge = kind === 'pvp_chest' ? 95 : 52;
+  const maxAge =
+    kind === 'devil_fruit'
+      ? undefined
+      : typeof raw.maxAge === 'number' && Number.isFinite(raw.maxAge)
+        ? Math.round(clampFinite(raw.maxAge, 10, 180, defaultMaxAge) * 10) / 10
+        : defaultMaxAge;
+  const age =
+    kind === 'devil_fruit'
+      ? undefined
+      : typeof raw.age === 'number' && Number.isFinite(raw.age)
+        ? Math.round(clampFinite(raw.age, 0, 175, 0) * 100) / 100
+        : 0;
   return {
     syncId,
     ownerId,
     kind,
     devilFruitKind: dfKind,
     resourceKey: typeof raw.resourceKey === 'string' ? cleanText(raw.resourceKey, 24, 'mad') : undefined,
-    amount: typeof raw.amount === 'number' ? clampInt(raw.amount, 1, 20, 1) : undefined,
+    amount: typeof raw.amount === 'number' ? clampInt(raw.amount, 1, 200, 1) : undefined,
     weaponId: typeof raw.weaponId === 'string' ? cleanText(raw.weaponId, 36, '') : undefined,
     floatingOnWater: Boolean(raw.floatingOnWater),
     chestLoot,
@@ -562,6 +701,8 @@ export function sanitizeRoomDrop(raw: unknown, ownerId: string): ServerRoomDrop 
     vx: Math.round(clampFinite(raw.vx, -120, 120, 0) * 10) / 10,
     vy: Math.round(clampFinite(raw.vy, -120, 120, 0) * 10) / 10,
     bob: Math.round(clampFinite(raw.bob, 0, 12, 0) * 100) / 100,
+    ...(age !== undefined ? { age } : {}),
+    ...(maxAge !== undefined ? { maxAge } : {}),
     createdAt: Date.now(),
   };
 }
@@ -668,7 +809,14 @@ export function sanitizeWorldEntityDelta(
 
 export function pruneRoomDropsAndClaims(room: MultiplayerRoom, now = Date.now()): void {
   for (const [did, drop] of room.roomDrops.entries()) {
-    if (now - drop.createdAt > 180_000) room.roomDrops.delete(did);
+    const ttlMs =
+      drop.kind === 'devil_fruit'
+        ? 180_000
+        : Math.min(
+            180_000,
+            Math.max(15_000, ((drop.maxAge ?? (drop.kind === 'pvp_chest' ? 95 : 52)) - (drop.age ?? 0)) * 1000)
+          );
+    if (now - drop.createdAt > ttlMs) room.roomDrops.delete(did);
   }
   for (const [did, claimedAt] of room.claimedDropIds.entries()) {
     if (now - claimedAt > 240_000) room.claimedDropIds.delete(did);
@@ -732,6 +880,12 @@ const ALLOWED_ENEMY_KINDS = new Set([
   'bounty_hunter',
   'rev_raider',
   'rev_commander',
+  'island_raptor',
+  'magma_golem',
+  'frost_yeti',
+  'jungle_hydra',
+  'sand_basilisk',
+  'dna_chimera',
 ]);
 
 export function sanitizeRoomEnemy(raw: unknown, fallbackOwnerId: string): ServerRoomEnemy | null {
@@ -781,6 +935,12 @@ export function sanitizeRoomEnemy(raw: unknown, fallbackOwnerId: string): Server
       typeof raw.rankMult === 'number' && Number.isFinite(raw.rankMult)
         ? Math.round(clampFinite(raw.rankMult, 0.4, 8, 1) * 100) / 100
         : undefined,
+    provoked: Boolean(raw.provoked),
+    alerted: Boolean(raw.alerted),
+    targetPlayerId:
+      typeof raw.targetPlayerId === 'string' && raw.targetPlayerId.trim()
+        ? cleanText(raw.targetPlayerId, 32, '').replace(/[^A-Za-z0-9_.-]/g, '') || undefined
+        : undefined,
     alive: hp > 0 && raw.alive !== false,
     ownerId: sanitizePlayerId(raw.ownerId, fallbackOwnerId),
     updatedAt: Date.now(),
@@ -791,6 +951,10 @@ export function sanitizeRoomEnemyPosUpdate(raw: unknown): ServerRoomEnemyPosUpda
   if (!isPlainObject(raw)) return null;
   const syncId = cleanText(raw.syncId, 64, '').replace(/[^A-Za-z0-9_.:-]/g, '');
   if (!syncId) return null;
+  const targetPlayerId =
+    typeof raw.targetPlayerId === 'string' && raw.targetPlayerId.trim()
+      ? cleanText(raw.targetPlayerId, 32, '').replace(/[^A-Za-z0-9_.-]/g, '') || undefined
+      : undefined;
   return {
     syncId,
     x: Math.round(clampFinite(raw.x, -250_000, 250_000, 0) * 10) / 10,
@@ -798,14 +962,18 @@ export function sanitizeRoomEnemyPosUpdate(raw: unknown): ServerRoomEnemyPosUpda
     vx: Math.round(clampFinite(raw.vx, -600, 600, 0) * 10) / 10,
     vy: Math.round(clampFinite(raw.vy, -600, 600, 0) * 10) / 10,
     provoked: typeof raw.provoked === 'boolean' ? raw.provoked : undefined,
+    alerted: typeof raw.alerted === 'boolean' ? raw.alerted : undefined,
+    ...(targetPlayerId ? { targetPlayerId } : {}),
   };
 }
 
-export function pruneRoomEnemies(room: MultiplayerRoom, now = Date.now()): void {
+export function pruneRoomEnemies(room: MultiplayerRoom, now = Date.now()): ServerRoomEnemy[] {
+  const respawned: ServerRoomEnemy[] = [];
   for (const [sid, en] of room.roomEnemies.entries()) {
     if (!en.alive && en.respawnAt && now >= en.respawnAt) {
       room.roomEnemies.delete(sid);
       room.defeatedEnemyIds.delete(sid);
+      respawned.push(en);
       continue;
     }
     if (en.alive && now - en.updatedAt > 180_000) {
@@ -822,9 +990,23 @@ export function pruneRoomEnemies(room: MultiplayerRoom, now = Date.now()): void 
     if (!oldest) break;
     room.roomEnemies.delete(oldest);
   }
+  return respawned;
 }
 
-const ALLOWED_ANIMAL_KINDS = new Set(['chicken', 'pig', 'goat', 'boar', 'scorpion', 'wolf']);
+const ALLOWED_ANIMAL_KINDS = new Set([
+  'chicken',
+  'pig',
+  'goat',
+  'boar',
+  'scorpion',
+  'wolf',
+  'jaguar',
+  'salamander',
+  'frost_bear',
+  'sand_drake',
+  'abyss_stalker',
+  'celestial_stag',
+]);
 
 export function sanitizeRoomAnimal(
   raw: unknown,
@@ -834,7 +1016,7 @@ export function sanitizeRoomAnimal(
   if (!isPlainObject(raw)) return null;
   const syncId = cleanText(raw.syncId, 64, '').replace(/[^A-Za-z0-9_.:-]/g, '');
   if (!syncId || syncId.length < 4) return null;
-  const rawKind = cleanText(raw.kind, 16, 'chicken');
+  const rawKind = cleanText(raw.kind, 24, 'chicken');
   if (!ALLOWED_ANIMAL_KINDS.has(rawKind)) return null;
   const islandId = cleanText(raw.islandId, 48, '');
   if (!islandId) return null;
@@ -879,11 +1061,13 @@ export function sanitizeRoomAnimalPosUpdate(raw: unknown): ServerRoomAnimalPosUp
   };
 }
 
-export function pruneRoomAnimals(room: MultiplayerRoom, now = Date.now()): void {
+export function pruneRoomAnimals(room: MultiplayerRoom, now = Date.now()): ServerRoomAnimal[] {
+  const respawned: ServerRoomAnimal[] = [];
   for (const [sid, an] of room.roomAnimals.entries()) {
     if (!an.alive && an.respawnAt && now >= an.respawnAt) {
       room.roomAnimals.delete(sid);
       room.defeatedAnimalIds.delete(sid);
+      respawned.push(an);
       continue;
     }
     if (an.alive && now - an.updatedAt > 240_000) {
@@ -900,6 +1084,7 @@ export function pruneRoomAnimals(room: MultiplayerRoom, now = Date.now()): void 
     if (!oldest) break;
     room.roomAnimals.delete(oldest);
   }
+  return respawned;
 }
 
 const ALLOWED_BOT_TIERS = new Set(['novato', 'supernova', 'guerrero_mar', 'emperador', 'rey_pirata']);
@@ -982,3 +1167,273 @@ export function sanitizeRoomBot(raw: unknown, seq = 1): ServerRoomBot | null {
     updatedAt: Date.now(),
   };
 }
+
+const AGENT_SUB_TEMPLATES: Array<{
+  domain: ServerAgentRoleDomain;
+  label: string;
+  defaultPriority: ServerAgentCachePriority;
+  defaultFocus: string;
+  specialties: Array<{ suffix: string; specialty: string; priority: ServerAgentCachePriority }>;
+}> = [
+  {
+    domain: 'sector_cache',
+    label: 'Sub-Agente Sectores & Entidades',
+    defaultPriority: 'high',
+    defaultFocus: 'Chunks cercanos al capitán/cámara',
+    specialties: [
+      { suffix: 'chunk_layout', specialty: 'Geometría y nodos de chunk', priority: 'high' },
+      { suffix: 'entity_summary', specialty: 'Resumen de entidades activas', priority: 'high' },
+    ],
+  },
+  {
+    domain: 'entity_ai_cache',
+    label: 'Sub-Agente IA Táctica',
+    defaultPriority: 'high',
+    defaultFocus: 'Consultas activas de IA',
+    specialties: [
+      { suffix: 'ai_step', specialty: 'Consultas stepEntityAiHybrid', priority: 'high' },
+      { suffix: 'threat_eval', specialty: 'Evaluación táctica cercana', priority: 'normal' },
+    ],
+  },
+  {
+    domain: 'dna_gen_cache',
+    label: 'Sub-Agente ADN & Fenotipos',
+    defaultPriority: 'normal',
+    defaultFocus: 'Fenotipos de fauna y criaturas',
+    specialties: [
+      { suffix: 'fauna_dna', specialty: 'ADN y fenotipo de criaturas', priority: 'normal' },
+      { suffix: 'biome_traits', specialty: 'Rasgos adaptativos por bioma', priority: 'low' },
+    ],
+  },
+  {
+    domain: 'room_sync',
+    label: 'Sub-Agente Sincronía de Sala',
+    defaultPriority: 'high',
+    defaultFocus: 'Replicación priorizada P2P/Sala',
+    specialties: [
+      { suffix: 'cache_relay', specialty: 'Difusión room_agent_cache_share', priority: 'high' },
+      { suffix: 'failover_guard', specialty: 'Reasignación por salida de nodo', priority: 'high' },
+    ],
+  },
+];
+
+export function createInitialRoomAgentCompany(roomId: string | null, now = Date.now()): ServerRoomAgentCompanyState {
+  const subAgents: ServerSubAgentDescriptor[] = AGENT_SUB_TEMPLATES.map((tpl) => ({
+    domain: tpl.domain,
+    label: tpl.label,
+    coordinatorNodeId: 'standby',
+    coordinatorNodeName: 'En espera',
+    priority: tpl.defaultPriority,
+    activeFocus: tpl.defaultFocus,
+    specialists: tpl.specialties.map((sp) => ({
+      id: `spec:${tpl.domain}:${sp.suffix}`,
+      parentDomain: tpl.domain,
+      specialty: sp.specialty,
+      assignedNodeId: 'standby',
+      assignedNodeName: 'En espera',
+      priority: sp.priority,
+      status: 'standby',
+      tasksHandled: 0,
+      updatedAt: now,
+    })),
+  }));
+
+  return {
+    roomId,
+    motherAgentId: null,
+    motherNodeName: 'Sin nodo activo',
+    prioritizedFocus: 'Cercano al jugador/cámara + consultas activas',
+    subAgents,
+    connectedNodes: [],
+    reassignmentCount: 0,
+    seq: 1,
+    updatedAt: now,
+  };
+}
+
+export function recomputeRoomAgentCompany(room: MultiplayerRoom, now = Date.now()): boolean {
+  if (!room.agentCompany) {
+    room.agentCompany = createInitialRoomAgentCompany(room.id, now);
+  }
+  const players = Array.from(room.clients.values());
+  const prev = room.agentCompany;
+
+  if (players.length === 0) {
+    const hadMother = prev.motherAgentId !== null || prev.connectedNodes.length > 0;
+    prev.motherAgentId = null;
+    prev.motherNodeName = 'Sin nodo activo';
+    prev.connectedNodes = [];
+    for (const sub of prev.subAgents) {
+      sub.coordinatorNodeId = 'standby';
+      sub.coordinatorNodeName = 'En espera';
+      for (const sp of sub.specialists) {
+        sp.assignedNodeId = 'standby';
+        sp.assignedNodeName = 'En espera';
+        sp.status = 'standby';
+        sp.updatedAt = now;
+      }
+    }
+    if (hadMother) {
+      prev.seq += 1;
+      prev.updatedAt = now;
+    }
+    return hadMother;
+  }
+
+  const prevMotherId = prev.motherAgentId;
+  const stillConnectedMother = prevMotherId ? players.find((p) => p.id === prevMotherId) : undefined;
+  const motherPlayer = stillConnectedMother || players[0];
+  let reassignmentsThisPass = 0;
+  if (prevMotherId && prevMotherId !== motherPlayer.id) {
+    reassignmentsThisPass += 1;
+  }
+
+  const nodeSpecialtyCounts = new Map<string, number>();
+  for (const p of players) nodeSpecialtyCounts.set(p.id, 0);
+
+  prev.motherAgentId = motherPlayer.id;
+  prev.motherNodeName = motherPlayer.name;
+  prev.roomId = room.id;
+
+  const connectedIds = new Set(players.map((p) => p.id));
+
+  prev.subAgents.forEach((sub, subIdx) => {
+    const preferredIdx = (subIdx + (players.length > 1 ? 1 : 0)) % players.length;
+    const prevCoord = players.find((p) => p.id === sub.coordinatorNodeId);
+    const nextCoord = prevCoord || players[preferredIdx];
+    if (sub.coordinatorNodeId && sub.coordinatorNodeId !== 'standby' && !connectedIds.has(sub.coordinatorNodeId) && nextCoord.id !== sub.coordinatorNodeId) {
+      reassignmentsThisPass += 1;
+    }
+    sub.coordinatorNodeId = nextCoord.id;
+    sub.coordinatorNodeName = nextCoord.name;
+
+    sub.specialists.forEach((sp, spIdx) => {
+      const targetPlayer = players[(subIdx + spIdx) % players.length];
+      const prevOwnerLeft =
+        sp.assignedNodeId !== 'standby' &&
+        !connectedIds.has(sp.assignedNodeId) &&
+        sp.assignedNodeId !== targetPlayer.id;
+      const keepExisting =
+        sp.assignedNodeId !== 'standby' &&
+        connectedIds.has(sp.assignedNodeId) &&
+        players.length === 1;
+      const chosen = keepExisting
+        ? players.find((p) => p.id === sp.assignedNodeId) || targetPlayer
+        : targetPlayer;
+
+      if (prevOwnerLeft) {
+        reassignmentsThisPass += 1;
+        sp.status = 'reassigned';
+      } else {
+        sp.status = 'active';
+      }
+      sp.assignedNodeId = chosen.id;
+      sp.assignedNodeName = chosen.name;
+      sp.updatedAt = now;
+      nodeSpecialtyCounts.set(chosen.id, (nodeSpecialtyCounts.get(chosen.id) || 0) + 1);
+    });
+  });
+
+  const subCoordinatorIds = new Set(prev.subAgents.map((s) => s.coordinatorNodeId));
+  prev.connectedNodes = players.map((p) => ({
+    nodeId: p.id,
+    nodeName: p.name,
+    role: p.id === motherPlayer.id ? 'mother' : subCoordinatorIds.has(p.id) ? 'sub_coordinator' : 'specialist',
+    activeSpecialties: nodeSpecialtyCounts.get(p.id) || 0,
+  }));
+
+  if (reassignmentsThisPass > 0) {
+    prev.reassignmentCount += 1;
+  }
+  prev.seq += 1;
+  prev.updatedAt = now;
+  return true;
+}
+
+const ALLOWED_AGENT_DOMAINS = new Set<ServerAgentRoleDomain>([
+  'sector_cache',
+  'entity_ai_cache',
+  'dna_gen_cache',
+  'room_sync',
+]);
+const ALLOWED_AGENT_PRIORITIES = new Set<ServerAgentCachePriority>(['high', 'normal', 'low']);
+const PRIORITY_WEIGHT_SERVER: Record<ServerAgentCachePriority, number> = {
+  high: 3,
+  normal: 2,
+  low: 1,
+};
+
+export function sanitizeAgentCacheEntry(
+  raw: unknown,
+  fallbackOwnerId: string,
+  fallbackOwnerName: string,
+  now = Date.now()
+): ServerRoomAgentCacheEntry | null {
+  if (!isPlainObject(raw)) return null;
+  const key = cleanText(raw.key, 96, '').replace(/[^A-Za-z0-9_.,:-]/g, '');
+  if (key.length < 3) return null;
+
+  const rawDomain = cleanText(raw.domain, 24, 'sector_cache') as ServerAgentRoleDomain;
+  const domain: ServerAgentRoleDomain = ALLOWED_AGENT_DOMAINS.has(rawDomain) ? rawDomain : 'sector_cache';
+
+  const rawPriority = cleanText(raw.priority, 12, 'normal') as ServerAgentCachePriority;
+  const priority: ServerAgentCachePriority = ALLOWED_AGENT_PRIORITIES.has(rawPriority) ? rawPriority : 'normal';
+
+  const cleanPayload = stripUnsafeKeys(raw.payload);
+  if (cleanPayload === undefined) return null;
+
+  try {
+    const serialized = JSON.stringify(cleanPayload);
+    if (!serialized || Buffer.byteLength(serialized, 'utf8') > MAX_AGENT_CACHE_PAYLOAD_BYTES) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const sectorKey =
+    typeof raw.sectorKey === 'string' && raw.sectorKey.trim()
+      ? cleanText(raw.sectorKey, 48, '').replace(/[^A-Za-z0-9_.,:-]/g, '')
+      : undefined;
+
+  return {
+    key,
+    domain,
+    priority,
+    seq: clampInt(raw.seq, 1, Number.MAX_SAFE_INTEGER, 1),
+    ...(sectorKey ? { sectorKey } : {}),
+    ownerNodeId: cleanText(raw.ownerNodeId, 36, fallbackOwnerId) || fallbackOwnerId,
+    ownerNodeName: cleanText(raw.ownerNodeName, 36, fallbackOwnerName) || fallbackOwnerName,
+    ...(typeof raw.checksum === 'string' && raw.checksum.trim()
+      ? { checksum: cleanText(raw.checksum, 40, '') }
+      : {}),
+    ...(typeof raw.ttlMs === 'number' && Number.isFinite(raw.ttlMs)
+      ? { ttlMs: clampInt(raw.ttlMs, 5_000, 3_600_000, 120_000) }
+      : {}),
+    updatedAt: now,
+    payload: cleanPayload,
+  };
+}
+
+export function pruneRoomAgentCache(room: MultiplayerRoom, now = Date.now()): void {
+  if (!room.agentSharedCache) return;
+  for (const [k, entry] of room.agentSharedCache.entries()) {
+    if (entry.ttlMs && now - entry.updatedAt > entry.ttlMs) {
+      room.agentSharedCache.delete(k);
+    }
+  }
+  if (room.agentSharedCache.size <= MAX_AGENT_CACHE_ENTRIES_PER_ROOM) return;
+
+  const sorted = Array.from(room.agentSharedCache.values()).sort((a, b) => {
+    const pw = PRIORITY_WEIGHT_SERVER[a.priority] - PRIORITY_WEIGHT_SERVER[b.priority];
+    if (pw !== 0) return pw; // low evicted before normal before high
+    return a.updatedAt - b.updatedAt; // oldest first within priority
+  });
+  let toRemove = room.agentSharedCache.size - MAX_AGENT_CACHE_ENTRIES_PER_ROOM;
+  for (const candidate of sorted) {
+    if (toRemove <= 0) break;
+    room.agentSharedCache.delete(candidate.key);
+    toRemove -= 1;
+  }
+}
+

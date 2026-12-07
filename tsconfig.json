@@ -22,7 +22,8 @@
       ]
     },
     "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
     "noEmit": true
   },
-  "exclude": ["dist", "android"]
+  "exclude": ["dist", "android", "public/assets/aistudio"]
 }

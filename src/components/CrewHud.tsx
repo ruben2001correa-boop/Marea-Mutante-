@@ -12,6 +12,7 @@ export interface CrewHudProps {
   crewStatuses: Partial<Record<SurvivorId, { label: string; tone: CrewStatusTone }>>;
   topPx: number;
   leftPx: number;
+  widthPx?: number;
   maxHeightPx: number;
   compactByDefault: boolean;
   onOpenCrewTab: () => void;
@@ -47,6 +48,7 @@ export const CrewHud = memo(function CrewHud({
   crewStatuses,
   topPx,
   leftPx,
+  widthPx = 144,
   maxHeightPx,
   compactByDefault,
   onOpenCrewTab,
@@ -88,9 +90,10 @@ export const CrewHud = memo(function CrewHud({
       style={{
         top: `${topPx}px`,
         left: `${leftPx}px`,
+        width: `${widthPx}px`,
         maxHeight: `${Math.max(36, maxHeightPx)}px`,
       }}
-      className="absolute z-20 w-[144px] bg-[#061522]/35 hover:bg-[#061522]/85 focus-within:bg-[#061522]/85 backdrop-blur-[2px] border border-[#224766]/50 rounded-lg p-1 shadow-md opacity-60 hover:opacity-100 focus-within:opacity-100 transition-all flex flex-col overflow-hidden"
+      className="absolute z-20 bg-[#061522]/35 hover:bg-[#061522]/85 focus-within:bg-[#061522]/85 backdrop-blur-[2px] border border-[#224766]/50 rounded-lg p-1 shadow-md opacity-60 hover:opacity-100 focus-within:opacity-100 transition-all flex flex-col overflow-hidden"
     >
       <div className="flex items-center justify-between gap-1 px-1 pb-0.5 shrink-0">
         <button

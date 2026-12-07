@@ -765,19 +765,34 @@ export function stepNonOmniscientFactionDirector(
     if (day <= fd.lastSimDay && fd.pirateBots.length > 0) return {};
     fd.lastSimDay = day;
 
-    // 1) Non-omniscient public intel reading ONLY
-    const publicArticles = (state.newspaper.articles || []).filter(
-      (a) => a.isPublic !== false && (!a.censoredByMarina || a.truthRevealed)
-    );
-    const publicDigest = publicArticles.map((a) => `${a.headline} ${a.body}`.toLowerCase()).join(' | ');
+    // 1) Non-omniscient public intel reading ONLY (zero-allocation scan over recent articles)
+    const articles = state.newspaper.articles || [];
     const playerNameLower = (state.playerProfile.name || 'Lufro').toLowerCase();
+    let publicCount = 0;
+    let playerInPublicNews = false;
+    const scanLimit = Math.min(articles.length, 40);
+    for (let i = 0; i < scanLimit; i++) {
+      const a = articles[i];
+      if (a.isPublic !== false && (!a.censoredByMarina || a.truthRevealed)) {
+        publicCount += 1;
+        if (
+          !playerInPublicNews &&
+          (a.headline.toLowerCase().includes(playerNameLower) ||
+            a.body.toLowerCase().includes(playerNameLower))
+        ) {
+          playerInPublicNews = true;
+        }
+      }
+    }
     const playerFameVisible =
-      publicDigest.includes(playerNameLower) || (state.bounty || 0) >= 5_000_000 || state.level >= 5;
+      playerInPublicNews || (state.bounty || 0) >= 5_000_000 || state.level >= 5;
 
-    publicNewsIndexCache.set(`public_count_d_${day}`, publicArticles.length);
+    publicNewsIndexCache.set(`public_count_d_${day}`, publicCount);
 
     // 2) Advance Supernova / Emperor Bot progression
-    for (const bot of fd.pirateBots) {
+    let exploringCount = 0;
+    for (let bi = 0; bi < fd.pirateBots.length; bi++) {
+      const bot = fd.pirateBots[bi];
       const gain = bot.tier === 'rey_pirata' || bot.tier === 'emperador' ? 1 : 2;
       bot.onePieceProgress = Math.min(99, bot.onePieceProgress + (day % 2 === 0 ? gain : 0));
       bot.power += bot.tier === 'emperador' || bot.tier === 'rey_pirata' ? 14 : 9;
@@ -786,10 +801,10 @@ export function stepNonOmniscientFactionDirector(
       if (!bot.statusLabel) {
         bot.statusLabel = 'Explorando otros mares / patrullando rutas';
       }
+      if (bot.statusLabel.includes('Explorando otros mares')) {
+        exploringCount += 1;
+      }
     }
-    const exploringCount = fd.pirateBots.filter((b) =>
-      (b.statusLabel || '').includes('Explorando otros mares')
-    ).length;
     if (exploringCount > 0 && day % 2 === 1) {
       const patrolNote = `🧭 ${exploringCount} capitanes bot siguen explorando otros mares / patrullando rutas lejanas.`;
       if (!fd.botAlliancesLog.includes(patrolNote)) {
@@ -798,10 +813,11 @@ export function stepNonOmniscientFactionDirector(
     }
 
     // Expire overdue alliance contracts cleanly
-    fd.activeContracts = (fd.activeContracts || []).filter((c) => {
-      if (c.status === 'completed') return true;
-      return day <= c.expiresDay;
-    });
+    if (fd.activeContracts && fd.activeContracts.length > 0) {
+      fd.activeContracts = fd.activeContracts.filter(
+        (c) => c.status === 'completed' || day <= c.expiresDay
+      );
+    }
 
     // Occasional visible Bot-to-Bot alliance (timeline-aware)
     let headlineArticle: NewsArticle | undefined;

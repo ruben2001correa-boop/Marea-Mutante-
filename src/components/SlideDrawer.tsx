@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   Anvil,
   Beer,
@@ -173,7 +173,7 @@ interface SlideDrawerProps {
   playerY?: number;
 }
 
-export function SlideDrawer({
+export const SlideDrawer = memo(function SlideDrawer({
   open,
   tab,
   state,
@@ -1690,6 +1690,6 @@ export function SlideDrawer({
       </div>
     </aside>
   );
-}
+});
 
 export type { ResourceKey };

@@ -81,7 +81,7 @@ interface DonationModalProps {
   ) => void;
 }
 
-export const GAME_CREATOR_NAME = 'Rubén Darío Correa Cuellar';
+export const GAME_CREATOR_NAME = 'Ruben Correa';
 const BREB_KEY_FALLBACK = '@3155552964';
 
 export function DonationModal({

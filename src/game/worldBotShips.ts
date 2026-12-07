@@ -17,6 +17,7 @@ import type {
   NewsArticle,
   PersistentState,
   PirateBotCaptain,
+  ProjectileEntity,
   ResourceKey,
   RoomBotHitPayload,
   RoomBotSyncRecord,
@@ -102,6 +103,8 @@ export interface WorldBotStepResult {
   onePieceProgressGained: Array<{ botId: string; botName: string; progress: number }>;
   builtStructures: WorldBotBuiltStructureEvent[];
   playerHitEvents: Array<{ botId: string; botName: string; rawDmg: number; x: number; y: number }>;
+  projectiles: ProjectileEntity[];
+  cannonAlerts: Array<{ botId: string; botName: string; x: number; y: number }>;
   structureDamageEvents: Array<{
     botId: string;
     botName: string;
@@ -213,6 +216,26 @@ export class WorldBotShipsManager {
   private decisionCache = new TtlLruCache<string, number>(64, 45_000);
   private simAccum = 0;
 
+  // Reusable per-step scratch buffers (zero allocations per simulation step)
+  private scratchBotMap = new Map<string, PirateBotCaptain>();
+  private scratchIslandById = new Map<string, IslandEntity>();
+  private scratchFortCache = new Map<string, IslandStructure>();
+  private scratchGarrisonedIds = new Set<string>();
+  private scratchStepResult: WorldBotStepResult = {
+    botShips: [],
+    clanJoinedEvents: [],
+    clanLeftEvents: [],
+    combatKillEvents: [],
+    onePieceProgressGained: [],
+    builtStructures: [],
+    playerHitEvents: [],
+    projectiles: [],
+    cannonAlerts: [],
+    structureDamageEvents: [],
+    marinaIncidentEvents: [],
+    marinaNodeRaidEvents: [],
+  };
+
   reset(): void {
     this.ships = [];
     this.lastIslandNames.clear();
@@ -229,15 +252,18 @@ export class WorldBotShipsManager {
   }
 
   getActiveGarrisonedBotIds(): Set<string> {
-    const ids = new Set<string>();
+    this.scratchGarrisonedIds.clear();
     for (let i = 0; i < this.ships.length; i++) {
-      if (this.ships[i].garrisoned) ids.add(this.ships[i].id);
+      if (this.ships[i].garrisoned) this.scratchGarrisonedIds.add(this.ships[i].id);
     }
-    return ids;
+    return this.scratchGarrisonedIds;
   }
 
   getShipById(id: string): WorldBotShipEntity | undefined {
-    return this.ships.find((s) => s.id === id);
+    for (let i = 0; i < this.ships.length; i++) {
+      if (this.ships[i].id === id) return this.ships[i];
+    }
+    return undefined;
   }
 
   getSyncRecords(): RoomBotSyncRecord[] {
@@ -248,11 +274,12 @@ export class WorldBotShipsManager {
     records: RoomBotSyncRecord[],
     isLeader: boolean,
     state: PersistentState,
-    worldSync: RoomWorldSyncCoordinator
+    worldSync: RoomWorldSyncCoordinator,
+    forceAdopt = false
   ): void {
     if (!Array.isArray(records) || records.length === 0) return;
     worldSync.syncRemoteBotBountiesToDirector(records, state);
-    if (isLeader) return;
+    if (isLeader && !forceAdopt) return;
 
     worldSync.recordBotTargets(records);
     const byId = new Map(this.ships.map((s) => [s.id, s]));
@@ -274,6 +301,13 @@ export class WorldBotShipsManager {
         existing.clanTag = rec.clanTag;
         existing.shipClass = rec.shipClass;
         existing.raftLevel = rec.raftLevel;
+        if (forceAdopt) {
+          existing.x = rec.x;
+          existing.y = rec.y;
+          existing.angle = rec.angle;
+          existing.landAnchorX = rec.landAnchorX;
+          existing.landAnchorY = rec.landAnchorY;
+        }
         existing.vx = rec.vx;
         existing.vy = rec.vy;
         existing.maxHp = Math.max(1, rec.maxHp);
@@ -285,8 +319,21 @@ export class WorldBotShipsManager {
         existing.alliedBotIds = rec.alliedBotIds;
         existing.onLand = Boolean(rec.onLand);
         existing.landIslandId = rec.landIslandId ?? null;
-        existing.landTargetX = rec.landTargetX;
-        existing.landTargetY = rec.landTargetY;
+        if (!existing.onLand) {
+          existing.landAnchorX = undefined;
+          existing.landAnchorY = undefined;
+          existing.landTargetX = undefined;
+          existing.landTargetY = undefined;
+        } else {
+          if (typeof rec.landAnchorX === 'number' && existing.landAnchorX === undefined) {
+            existing.landAnchorX = rec.landAnchorX;
+          }
+          if (typeof rec.landAnchorY === 'number' && existing.landAnchorY === undefined) {
+            existing.landAnchorY = rec.landAnchorY;
+          }
+          existing.landTargetX = rec.landTargetX;
+          existing.landTargetY = rec.landTargetY;
+        }
         if (typeof rec.landAngle === 'number') existing.landAngle = rec.landAngle;
         existing.garrisoned = Boolean(rec.garrisoned);
         existing.evadingStrongThreat = Boolean(rec.evadingStrongThreat);
@@ -295,6 +342,9 @@ export class WorldBotShipsManager {
         if (rec.speech) {
           existing.speech = rec.speech;
           existing.speechT = rec.speechT ?? 2.6;
+        } else if (forceAdopt) {
+          existing.speech = undefined;
+          existing.speechT = 0;
         }
         nextShips.push(existing);
       } else {
@@ -360,14 +410,23 @@ export class WorldBotShipsManager {
     state: PersistentState
   ): IslandStructure | undefined {
     if (!islandId) return undefined;
+    if (this.scratchFortCache.size > 0) {
+      return this.scratchFortCache.get(`${shipId}|${islandId}`);
+    }
     const prefix = `botst_${shipId}_`;
-    return (state.islandStructures || []).find(
-      (st) =>
+    const list = state.islandStructures || [];
+    for (let i = 0; i < list.length; i++) {
+      const st = list[i];
+      if (
         st.islandId === islandId &&
         st.id.startsWith(prefix) &&
         isBotFortStructureKind(st.kind) &&
         (st.hp === undefined || st.hp > 0)
-    );
+      ) {
+        return st;
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -607,6 +666,7 @@ export class WorldBotShipsManager {
     const isl = islands.find((i) => i.id === structure.islandId);
     for (const ship of this.ships) {
       if (!structure.id.startsWith(`${prefix}${ship.id}_`)) continue;
+      ship.provokedTimer = 28;
       if (ship.garrisoned && (destroyed || (structure.hp ?? 1) <= (structure.maxHp ?? 240) * 0.65)) {
         const exitPos = findSafeStructureExit(structure, isl);
         ship.garrisoned = false;
@@ -691,6 +751,7 @@ export class WorldBotShipsManager {
 
     ship.hp = Math.max(0, ship.hp - Math.max(1, dmg));
     ship.hitT = 0.16;
+    ship.provokedTimer = 30;
     if (ship.hp <= 0) {
       const rewardOro =
         ship.tier === 'rey_pirata'
@@ -906,21 +967,26 @@ export class WorldBotShipsManager {
     playerY: number,
     enemies: EnemyEntity[],
     islands: IslandEntity[] = [],
-    raft?: { x: number; y: number; level: number },
-    weather: WeatherType = 'despejado'
+    raft?: { x: number; y: number; level: number; vx?: number; vy?: number },
+    weather: WeatherType = 'despejado',
+    nextProjId?: () => number,
+    playerInSafeZone = false,
+    workerBotTargets?: Record<string, number>,
+    enemiesById?: Map<number, EnemyEntity>
   ): WorldBotStepResult {
-    const result: WorldBotStepResult = {
-      botShips: this.ships,
-      clanJoinedEvents: [],
-      clanLeftEvents: [],
-      combatKillEvents: [],
-      onePieceProgressGained: [],
-      builtStructures: [],
-      playerHitEvents: [],
-      structureDamageEvents: [],
-      marinaIncidentEvents: [],
-      marinaNodeRaidEvents: [],
-    };
+    const result = this.scratchStepResult;
+    result.botShips = this.ships;
+    result.clanJoinedEvents.length = 0;
+    result.clanLeftEvents.length = 0;
+    result.combatKillEvents.length = 0;
+    result.onePieceProgressGained.length = 0;
+    result.builtStructures.length = 0;
+    result.playerHitEvents.length = 0;
+    result.projectiles.length = 0;
+    result.cannonAlerts.length = 0;
+    result.structureDamageEvents.length = 0;
+    result.marinaIncidentEvents.length = 0;
+    result.marinaNodeRaidEvents.length = 0;
 
     if (this.ships.length === 0) {
       this.syncFromDirector(state, playerX, playerY, islands);
@@ -933,19 +999,69 @@ export class WorldBotShipsManager {
       this.evaluateFreeWillClans(state, result);
     }
 
-    const botMap = new Map<string, PirateBotCaptain>();
-    for (const b of state.factionDirector?.pirateBots || []) {
+    const botMap = this.scratchBotMap;
+    botMap.clear();
+    const directorBots = state.factionDirector?.pirateBots || [];
+    for (let i = 0; i < directorBots.length; i++) {
+      const b = directorBots[i];
       botMap.set(b.id, b);
     }
 
-    const islandById = new Map<string, IslandEntity>();
+    this.scratchFortCache.clear();
+    const allStructs = state.islandStructures || [];
+    for (let i = 0; i < allStructs.length; i++) {
+      const st = allStructs[i];
+      if (
+        st.id.startsWith('botst_') &&
+        isBotFortStructureKind(st.kind) &&
+        (st.hp === undefined || st.hp > 0)
+      ) {
+        const rest = st.id.slice(6);
+        const islSep = rest.lastIndexOf(`_${st.islandId}`);
+        if (islSep > 0) {
+          const shipId = rest.slice(0, islSep);
+          const fKey = `${shipId}|${st.islandId}`;
+          if (!this.scratchFortCache.has(fKey)) {
+            this.scratchFortCache.set(fKey, st);
+          }
+        }
+      }
+    }
+
+    const islandById = this.scratchIslandById;
+    islandById.clear();
+    let playerInHostileZone = false;
+    let playerOnSafeIsland = false;
     for (let k = 0; k < islands.length; k++) {
       const isl = islands[k];
       islandById.set(isl.id, isl);
       this.lastIslandNames.set(isl.id, isl.name);
+      const idx = isl.x - playerX;
+      const idy = isl.y - playerY;
+      const dPlIslSq = idx * idx + idy * idy;
+      if (isl.isSafeZone) {
+        const safeR = isl.radius + 90;
+        if (dPlIslSq <= safeR * safeR) {
+          playerOnSafeIsland = true;
+        }
+      } else if (
+        isl.factionControl === 'pirate' ||
+        isl.factionControl === 'marina_gov' ||
+        isl.dangerous
+      ) {
+        const hostR = isl.radius + 360;
+        if (dPlIslSq <= hostR * hostR) {
+          playerInHostileZone = true;
+        }
+      }
     }
 
+    const playerSafe = playerInSafeZone || playerOnSafeIsland;
     const playerPower = computePlayerPowerScore(state);
+    const playerLowOrDamaged =
+      (state.hp || 0) / Math.max(1, state.maxHp || 100) < 0.58 ||
+      (state.raft?.hp ?? 100) / Math.max(1, state.raft?.maxHp || 100) < 0.55 ||
+      Boolean(state.raft?.damagedMode);
     const raftPosX = raft?.x ?? playerX;
     const raftPosY = raft?.y ?? playerY;
     const raftRadius = getRaftHalfSize(raft?.level || state.raft.level || 1) + 34;
@@ -955,6 +1071,7 @@ export class WorldBotShipsManager {
       const ship = this.ships[i];
       ship.hitT = Math.max(0, ship.hitT - dt);
       ship.atkCd = Math.max(0, ship.atkCd - dt);
+      ship.provokedTimer = Math.max(0, (ship.provokedTimer ?? 0) - dt);
       ship.decisionCooldown = Math.max(0, (ship.decisionCooldown ?? 2) - dt);
       ship.landBuildCd = Math.max(0, (ship.landBuildCd ?? 6) - dt);
       if ((ship.speechT || 0) > 0) {
@@ -964,6 +1081,7 @@ export class WorldBotShipsManager {
       const hpRatio = ship.hp / Math.max(1, ship.maxHp);
       const botPower = ship.powerScore || computeBotPowerScore(ship, botMap.get(ship.id));
       const isFriendly = isBotFriendlyToPlayer(ship, state);
+      ship.combatTargetPlayer = false;
 
       // Recovery: faster when garrisoned on island shelter
       if (ship.hp < ship.maxHp) {
@@ -1078,23 +1196,39 @@ export class WorldBotShipsManager {
           ship.evadingStrongThreat = false;
         }
 
-        // 1) Look for hostile threats on or near the island (never attack allies/Sabo/rev_; peaceful mercader won't initiate vs Marina)
+        // 1) Look for hostile threats on or near the island (use worker spatial target when fresh)
         let landEnemy: EnemyEntity | null = null;
         let minLandEnemyDist = Math.max(260, landIsl.radius * 0.95);
         if (!retreatingToFortOrShore) {
-          for (let ei = 0; ei < enemies.length; ei++) {
-            const en = enemies[ei];
-            if (en.hp <= 0 || en.isLeviathan) continue;
-            if (ship.isRevolutionary && en.kind.startsWith('rev_')) continue;
-            if (isFriendly && en.kind.startsWith('rev_')) continue;
-            if (ship.personality === 'mercader' && (en.kind.startsWith('marine_') || en.kind === 'gov_agent')) {
-              continue;
+          const wLandTargetId = workerBotTargets ? workerBotTargets[ship.id] : undefined;
+          if (wLandTargetId !== undefined && enemiesById) {
+            const candidate = enemiesById.get(wLandTargetId);
+            if (candidate && candidate.hp > 0 && !candidate.isLeviathan) {
+              const dSq = (candidate.x - ax) * (candidate.x - ax) + (candidate.y - ay) * (candidate.y - ay);
+              if (dSq < minLandEnemyDist * minLandEnemyDist) {
+                landEnemy = candidate;
+                minLandEnemyDist = Math.sqrt(dSq);
+              }
             }
-            const d = Math.hypot(en.x - ax, en.y - ay);
-            if (d < minLandEnemyDist) {
-              minLandEnemyDist = d;
-              landEnemy = en;
+          } else {
+            let bestSq = minLandEnemyDist * minLandEnemyDist;
+            for (let ei = 0; ei < enemies.length; ei++) {
+              const en = enemies[ei];
+              if (en.hp <= 0 || en.isLeviathan) continue;
+              if (ship.isRevolutionary && en.kind.startsWith('rev_')) continue;
+              if (isFriendly && en.kind.startsWith('rev_')) continue;
+              if (ship.personality === 'mercader' && (en.kind.startsWith('marine_') || en.kind === 'gov_agent')) {
+                continue;
+              }
+              const edx = en.x - ax;
+              const edy = en.y - ay;
+              const dSq = edx * edx + edy * edy;
+              if (dSq < bestSq) {
+                bestSq = dSq;
+                landEnemy = en;
+              }
             }
+            if (landEnemy) minLandEnemyDist = Math.sqrt(bestSq);
           }
         }
 
@@ -1439,14 +1573,43 @@ export class WorldBotShipsManager {
         ship.targetY = playerY + Math.sin(reAng + 1.2) * 1450;
       }
 
-      // Cautious threat check against stronger player OR low HP
-      const threatPowerRatio = ship.personality === 'temerario' ? 1.38 : 1.08;
+      // Cautious threat check against stronger player OR low HP (unless recently provoked and healthy enough)
+      const isProvoked = (ship.provokedTimer || 0) > 0;
+      const threatPowerRatio = ship.personality === 'temerario' ? 1.42 : 1.15;
+      const playerMuchStronger = !isProvoked && playerPower > botPower * threatPowerRatio;
       const shouldFleePlayer =
         !isFriendly &&
         distPlayer < 820 &&
-        (playerPower > botPower * threatPowerRatio || hpRatio < 0.48);
+        (playerMuchStronger || hpRatio < 0.44);
       if (shouldFleePlayer && !ship.evadingStrongThreat) {
         ship.decisionCooldown = Math.min(ship.decisionCooldown ?? 0, 0.35);
+      }
+
+      // Smart Naval Combat Evaluation against Player/Raft (~340–480 units)
+      const personality = ship.personality || 'ambicioso';
+      let wantsNavalCombat = false;
+      if (!isFriendly && !playerSafe && !shouldFleePlayer && distPlayer <= 480 && hpRatio >= 0.44) {
+        if (isProvoked) {
+          wantsNavalCombat = true;
+        } else if (playerMuchStronger) {
+          wantsNavalCombat = false;
+        } else if (personality === 'mercader') {
+          wantsNavalCombat = false;
+        } else if (personality === 'temerario') {
+          wantsNavalCombat = distPlayer <= 470;
+        } else if (personality === 'territorial') {
+          wantsNavalCombat = (playerInHostileZone && distPlayer <= 450) || distPlayer <= 355;
+        } else if (personality === 'ambicioso') {
+          wantsNavalCombat =
+            (playerLowOrDamaged && distPlayer <= 465) ||
+            (playerInHostileZone && distPlayer <= 435) ||
+            distPlayer <= 350;
+        } else {
+          // calculador: strikes only with tactical advantage or vulnerable prey
+          wantsNavalCombat =
+            (playerLowOrDamaged && distPlayer <= 440) ||
+            (botPower >= playerPower * 0.94 && (playerInHostileZone || distPlayer <= 385));
+        }
       }
 
       // Staggered high-level decision tick (garrison only in own fort/safe zone, disembark cautiously, evade)
@@ -1508,12 +1671,13 @@ export class WorldBotShipsManager {
           ship.targetX = ship.x + Math.cos(awayAng) * 1250;
           ship.targetY = ship.y + Math.sin(awayAng) * 1250;
           ship.speech =
-            hpRatio < 0.48
+            hpRatio < 0.44
               ? '💨 ¡Casco dañado, virando con cautela!'
               : '💨 ¡Rival peligroso, manteniendo distancia!';
           ship.speechT = 2.8;
         } else if (
           !ship.isSabo &&
+          !wantsNavalCombat &&
           nearestIsl &&
           nearestIslDist < 135 &&
           !anotherHostileOnIsland &&
@@ -1534,7 +1698,7 @@ export class WorldBotShipsManager {
               : '🏝️ Desembarcando para patrullar y construir';
           ship.speechT = 2.8;
           continue;
-        } else if (!isFriendly && distPlayer < 520 && ship.personality !== 'temerario') {
+        } else if (!isFriendly && !wantsNavalCombat && distPlayer < 520 && ship.personality !== 'temerario') {
           // Cautious standoff orbit rather than charging directly onto player raft
           const tangAng = Math.atan2(ship.y - playerY, ship.x - playerX) + 1.15;
           ship.targetX = playerX + Math.cos(tangAng) * 760;
@@ -1542,33 +1706,64 @@ export class WorldBotShipsManager {
         }
       }
 
-      // Find nearest hostile entity (skip Sabo/revolutionary allies vs rev_, and peaceful mercader vs Marina)
+      // Find nearest hostile entity (prefer worker spatial target when fresh; fallback to squared-dist scan)
       let targetEnemy: EnemyEntity | null = null;
       let minEnemyDist = 420;
       if (!ship.evadingStrongThreat) {
-        for (let ei = 0; ei < enemies.length; ei++) {
-          const en = enemies[ei];
-          if (en.hp <= 0 || en.isLeviathan) continue;
-          if (ship.isRevolutionary && en.kind.startsWith('rev_')) continue;
-          if (ship.personality === 'mercader' && (en.kind.startsWith('marine_') || en.kind === 'gov_agent')) {
-            continue;
+        const wSeaTargetId = workerBotTargets ? workerBotTargets[ship.id] : undefined;
+        if (wSeaTargetId !== undefined && enemiesById) {
+          const candidate = enemiesById.get(wSeaTargetId);
+          if (candidate && candidate.hp > 0 && !candidate.isLeviathan) {
+            const edx = candidate.x - ship.x;
+            const edy = candidate.y - ship.y;
+            const dSq = edx * edx + edy * edy;
+            if (dSq < 420 * 420) {
+              targetEnemy = candidate;
+              minEnemyDist = Math.sqrt(dSq);
+            }
           }
-          const d = Math.hypot(en.x - ship.x, en.y - ship.y);
-          if (d < minEnemyDist) {
-            minEnemyDist = d;
-            targetEnemy = en;
+        } else {
+          let bestSq = 420 * 420;
+          for (let ei = 0; ei < enemies.length; ei++) {
+            const en = enemies[ei];
+            if (en.hp <= 0 || en.isLeviathan) continue;
+            if (ship.isRevolutionary && en.kind.startsWith('rev_')) continue;
+            if (isFriendly && en.kind.startsWith('rev_')) continue;
+            if (ship.personality === 'mercader' && (en.kind.startsWith('marine_') || en.kind === 'gov_agent')) {
+              continue;
+            }
+            const edx = en.x - ship.x;
+            const edy = en.y - ship.y;
+            const dSq = edx * edx + edy * edy;
+            if (dSq < bestSq) {
+              bestSq = dSq;
+              targetEnemy = en;
+            }
           }
+          if (targetEnemy) minEnemyDist = Math.sqrt(bestSq);
         }
       }
 
-      // Goal steering
-      const goalX = targetEnemy ? targetEnemy.x : ship.targetX;
-      const goalY = targetEnemy ? targetEnemy.y : ship.targetY;
+      const engagingPlayerAtSea = wantsNavalCombat && (!targetEnemy || minEnemyDist > 235);
+      ship.combatTargetPlayer = engagingPlayerAtSea;
+
+      // Goal steering (tactical broadside combat orbit when engaging player)
+      let goalX = targetEnemy ? targetEnemy.x : ship.targetX;
+      let goalY = targetEnemy ? targetEnemy.y : ship.targetY;
+      if (engagingPlayerAtSea) {
+        const relAng = Math.atan2(ship.y - raftPosY, ship.x - raftPosX);
+        const orbitSide = i % 2 === 0 ? 1 : -1;
+        const idealDist = personality === 'temerario' ? 235 : 285;
+        const leadAng = relAng + orbitSide * 0.55;
+        goalX = raftPosX + Math.cos(leadAng) * idealDist;
+        goalY = raftPosY + Math.sin(leadAng) * idealDist;
+      }
+
       const dx = goalX - ship.x;
       const dy = goalY - ship.y;
       const distGoal = Math.hypot(dx, dy);
 
-      if (!targetEnemy && distGoal < 150) {
+      if (!targetEnemy && !engagingPlayerAtSea && distGoal < 150) {
         const nextAng = ship.angle + (Math.random() - 0.5) * 1.9;
         const hopDist = 920 + Math.random() * 1050;
         ship.targetX = playerX + Math.cos(nextAng) * hopDist;
@@ -1629,8 +1824,65 @@ export class WorldBotShipsManager {
         ship.y += (dyRaft / distRaft) * push;
       }
 
-      // Resolve combat against enemies (skip if distant to save CPU)
-      if (targetEnemy && distPlayer < 2000 && ship.atkCd <= 0 && minEnemyDist <= 280) {
+      // Resolve naval cannon combat against player / player vessel when evaluated as hostile target
+      if (engagingPlayerAtSea && ship.atkCd <= 0 && distPlayer <= 475) {
+        ship.atkCd =
+          ship.tier === 'rey_pirata'
+            ? 1.4
+            : ship.tier === 'emperador'
+              ? 1.65
+              : ship.tier === 'guerrero_mar'
+                ? 1.85
+                : 2.1;
+        const cannonDmg = Math.round(7 + ship.raftLevel * 1.45);
+        const projSpeed = 335 + ship.raftLevel * 9;
+        const leadTime = Math.min(0.6, distPlayer / projSpeed);
+        const aimX = playerX + (raft?.vx || 0) * leadTime * 0.55;
+        const aimY = playerY + (raft?.vy || 0) * leadTime * 0.55;
+        const aimAng = Math.atan2(aimY - ship.y, aimX - ship.x);
+
+        if (nextProjId) {
+          result.projectiles.push({
+            id: nextProjId(),
+            fromPlayer: false,
+            faction: 'pirate',
+            kind: 'enemy_shot',
+            x: ship.x + Math.cos(aimAng) * 24,
+            y: ship.y + Math.sin(aimAng) * 24,
+            vx: Math.cos(aimAng) * projSpeed,
+            vy: Math.sin(aimAng) * projSpeed,
+            dmg: cannonDmg,
+            life: 1.75,
+            color:
+              ship.tier === 'rey_pirata' || ship.tier === 'emperador'
+                ? '#fb7185'
+                : '#f97316',
+          });
+        } else if (distPlayer <= 340) {
+          result.playerHitEvents.push({
+            botId: ship.id,
+            botName: ship.name,
+            rawDmg: cannonDmg,
+            x: playerX,
+            y: playerY,
+          });
+        }
+        result.cannonAlerts.push({
+          botId: ship.id,
+          botName: ship.name,
+          x: ship.x,
+          y: ship.y,
+        });
+        if (!ship.speechT || ship.speechT <= 0) {
+          ship.speech = isProvoked
+            ? '🔥 ¡Pagará esa afrenta! ¡Cañones listos!'
+            : personality === 'temerario'
+              ? '💣 ¡Fuego a babor! ¡El mar es nuestro!'
+              : '⚔️ ¡Abran fuego contra ese navío!';
+          ship.speechT = 2.8;
+        }
+      } else if (targetEnemy && distPlayer < 2000 && ship.atkCd <= 0 && minEnemyDist <= 280) {
+        // Resolve combat against enemies (skip if distant to save CPU)
         ship.atkCd = ship.isSabo ? 1.3 : 1.75;
         const cannonDmg = Math.round(10 + ship.raftLevel * 1.9);
         targetEnemy.hp -= cannonDmg;

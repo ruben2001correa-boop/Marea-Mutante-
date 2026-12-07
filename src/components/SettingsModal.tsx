@@ -327,9 +327,65 @@ export function SettingsModal({
                 })}
               </div>
               <p className="text-[10.5px] text-slate-400">
-                En <b>Bajo</b> o <b>Medio</b> se desactivan gradientes pesados por frame y se reduce DPR para mantener FPS estables sin tarjeta gráfica dedicada.
+                En <b>Bajo</b> o <b>Medio</b> se optimizan sombras/DPR para sostener FPS estables sin GPU dedicada.
               </p>
             </div>
+
+            {(() => {
+              const chunkR = Math.max(1, Math.min(4, Math.round(settings.chunkRenderRadius ?? 2)));
+              const gridSide = chunkR * 2 + 1;
+              const chunkPresets = [
+                { val: 1, title: '1 · 3×3', sub: 'Ultra Fluido' },
+                { val: 2, title: '2 · 5×5', sub: 'Estándar' },
+                { val: 3, title: '3 · 7×7', sub: 'Amplio' },
+                { val: 4, title: '4 · 9×9', sub: 'Horizonte' },
+              ] as const;
+              return (
+                <div className="space-y-2 pt-1 rounded-xl bg-[#071522]/80 border border-[#1f4263] p-3">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <label htmlFor="chunk-render-radius-slider" className="font-semibold text-slate-200">
+                      Radio de Chunks Renderizados (Distancia / Niebla)
+                    </label>
+                    <span className="font-mono-num text-cyan-300 font-bold">
+                      {chunkR} ({gridSide}×{gridSide} chunks)
+                    </span>
+                  </div>
+                  <input
+                    id="chunk-render-radius-slider"
+                    type="range"
+                    min={1}
+                    max={4}
+                    step={1}
+                    value={chunkR}
+                    onChange={(e) => onChangeSettings({ chunkRenderRadius: Number(e.target.value) })}
+                    className="w-full accent-cyan-400 cursor-pointer"
+                  />
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {chunkPresets.map((p) => {
+                      const active = chunkR === p.val;
+                      return (
+                        <button
+                          key={p.val}
+                          type="button"
+                          onClick={() => onChangeSettings({ chunkRenderRadius: p.val })}
+                          className={`min-h-[38px] px-1.5 py-1 rounded-lg border text-[11px] font-bold flex flex-col items-center justify-center leading-tight cursor-pointer ${
+                            active
+                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                              : 'bg-[#081726] border-[#1f4263] text-slate-300 hover:border-sky-400/50'
+                          }`}
+                        >
+                          <span>{p.title}</span>
+                          <span className="text-[9.5px] font-normal opacity-80">{p.sub}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10.5px] text-slate-400">
+                    Reduce el radio a <b>1 (3×3)</b> para ganar más FPS en móvil/TV; amplíalo a <b>3–4</b> para alejar la niebla de borde de chunks.
+                  </p>
+                </div>
+              );
+            })()}
 
             <button
               type="button"

@@ -1,5 +1,5 @@
 import { BookOpen, Compass, HelpCircle, X } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { getActiveOnboardingStep } from '../game/onboardingGuide';
 import type { PersistentState } from '../game/types';
 
@@ -11,7 +11,7 @@ interface TutorialGuideCardProps {
   onDismiss: () => void;
 }
 
-export function TutorialGuideCard({
+export const TutorialGuideCard = memo(function TutorialGuideCard({
   state,
   bottomPx,
   onOpenStory,
@@ -113,4 +113,4 @@ export function TutorialGuideCard({
       )}
     </div>
   );
-}
+});

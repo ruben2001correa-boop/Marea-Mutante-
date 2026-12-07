@@ -18,6 +18,8 @@ import {
   type ServerRoomReputation,
   type ServerRoomSharedEvent,
   createEmptyRoomNewspaper,
+  createInitialRoomAgentCompany,
+  createInitialRoomClockFields,
   deriveRoomSeed,
   sanitizeClaimedIsland,
   sanitizeNewsArticle,
@@ -213,6 +215,7 @@ export function hydrateRoomFromPersisted(
     lastActiveAt,
     entitySeq: maxSeq,
     eventSeq: maxSeq,
+    ...createInitialRoomClockFields(now),
     clients: new Map(),
     messages,
     sharedEvents,
@@ -228,6 +231,8 @@ export function hydrateRoomFromPersisted(
     roomAnimals: new Map(),
     defeatedAnimalIds: new Map(),
     roomBots: new Map(),
+    agentCompany: createInitialRoomAgentCompany(rawId, now),
+    agentSharedCache: new Map(),
     reputations,
   };
 }

@@ -252,6 +252,93 @@ export function writeJsonArrayAtomic<T>(filePath: string, data: T[]): void {
   }
 }
 
+interface PendingJsonWrite {
+  timer: ReturnType<typeof setTimeout> | null;
+  getData: () => unknown[];
+  writing: boolean;
+  dirtyAgain: boolean;
+  delayMs: number;
+}
+
+const pendingJsonWrites = new Map<string, PendingJsonWrite>();
+
+async function executeAsyncAtomicJsonWrite(filePath: string, entry: PendingJsonWrite): Promise<void> {
+  if (entry.writing) {
+    entry.dirtyAgain = true;
+    return;
+  }
+  entry.writing = true;
+  entry.dirtyAgain = false;
+  try {
+    const dir = path.dirname(filePath);
+    await fs.promises.mkdir(dir, { recursive: true });
+    const serialized = JSON.stringify(entry.getData(), null, 2);
+    const tmpPath = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    await fs.promises.writeFile(tmpPath, serialized, 'utf-8');
+    try {
+      await fs.promises.access(filePath);
+      await fs.promises.copyFile(filePath, `${filePath}.bak`);
+    } catch {
+      // Ignore missing original or best-effort backup copy failure
+    }
+    await fs.promises.rename(tmpPath, filePath);
+  } catch (err) {
+    console.error(`Error guardando (async) ${path.basename(filePath)}:`, err);
+  } finally {
+    entry.writing = false;
+    if (entry.dirtyAgain) {
+      entry.dirtyAgain = false;
+      entry.timer = setTimeout(() => {
+        entry.timer = null;
+        void executeAsyncAtomicJsonWrite(filePath, entry);
+      }, entry.delayMs);
+      if (typeof entry.timer.unref === 'function') entry.timer.unref();
+    } else if (!entry.timer) {
+      pendingJsonWrites.delete(filePath);
+    }
+  }
+}
+
+export function scheduleJsonArrayAtomic<T>(filePath: string, getData: () => T[], delayMs = 900): void {
+  let entry = pendingJsonWrites.get(filePath);
+  if (!entry) {
+    entry = {
+      timer: null,
+      getData,
+      writing: false,
+      dirtyAgain: false,
+      delayMs,
+    };
+    pendingJsonWrites.set(filePath, entry);
+  } else {
+    entry.getData = getData;
+    entry.delayMs = delayMs;
+  }
+  if (entry.writing) {
+    entry.dirtyAgain = true;
+    return;
+  }
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => {
+    if (entry) {
+      entry.timer = null;
+      void executeAsyncAtomicJsonWrite(filePath, entry);
+    }
+  }, delayMs);
+  if (typeof entry.timer.unref === 'function') entry.timer.unref();
+}
+
+export function flushScheduledJsonWritesSync(): void {
+  for (const [filePath, entry] of pendingJsonWrites.entries()) {
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    writeJsonArrayAtomic(filePath, entry.getData());
+  }
+  pendingJsonWrites.clear();
+}
+
 export function validateCloudSavePayload(raw: unknown): { ok: true; data: Record<string, unknown> } | { ok: false; error: string } {
   if (!isPlainObject(raw)) {
     return { ok: false, error: 'Datos de partida inválidos.' };

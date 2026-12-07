@@ -48,6 +48,9 @@ export function buildEnemySyncSnapshot(enemy: EnemyEntity, ownerId: string): Roo
     isLeviathan: Boolean(enemy.isLeviathan),
     leviathanStage: enemy.leviathanStage,
     rankMult: typeof enemy.rankMult === 'number' ? enemy.rankMult : undefined,
+    provoked: Boolean(enemy.provoked),
+    alerted: Boolean(enemy.alerted),
+    targetPlayerId: enemy.targetPlayerId,
     alive: enemy.hp > 0,
     ownerId: enemy.roomOwnerId || ownerId,
     updatedAt: Date.now(),
@@ -110,6 +113,8 @@ interface RemoteEnemyTargetState {
   vx: number;
   vy: number;
   provoked?: boolean;
+  alerted?: boolean;
+  targetPlayerId?: string;
   ownerId?: string;
   updatedAt: number;
 }
@@ -119,6 +124,7 @@ export class RoomEnemiesCoordinator {
   private recentLocalHits = new Map<string, number>();
   private targetStates = new Map<string, RemoteEnemyTargetState>();
   private syncedRegistry = new Map<string, number>();
+  private lastSentEnemyPosSig = new Map<string, { sig: string; at: number }>();
   private lastPosSendAt = 0;
 
   reset(): void {
@@ -126,6 +132,7 @@ export class RoomEnemiesCoordinator {
     this.recentLocalHits.clear();
     this.targetStates.clear();
     this.syncedRegistry.clear();
+    this.lastSentEnemyPosSig.clear();
     this.lastPosSendAt = 0;
   }
 
@@ -134,11 +141,13 @@ export class RoomEnemiesCoordinator {
     this.recentLocalHits.set(syncId, Date.now());
   }
 
-  markLocalDefeated(syncId?: string): void {
+  markLocalDefeated(syncId?: string, respawnAt?: number): void {
     if (!syncId) return;
-    this.defeatedSyncIds.set(syncId, Date.now());
+    const now = Date.now();
+    this.defeatedSyncIds.set(syncId, respawnAt && respawnAt > now ? respawnAt : now + 65_000);
     this.targetStates.delete(syncId);
     this.syncedRegistry.delete(syncId);
+    this.lastSentEnemyPosSig.delete(syncId);
   }
 
   markRegistered(syncIds: string[]): void {
@@ -150,9 +159,9 @@ export class RoomEnemiesCoordinator {
 
   isRecentlyDefeated(syncId?: string): boolean {
     if (!syncId) return false;
-    const at = this.defeatedSyncIds.get(syncId);
-    if (!at) return false;
-    if (Date.now() - at > 65_000) {
+    const expiresAt = this.defeatedSyncIds.get(syncId);
+    if (!expiresAt) return false;
+    if (Date.now() >= expiresAt) {
       this.defeatedSyncIds.delete(syncId);
       return false;
     }
@@ -160,14 +169,17 @@ export class RoomEnemiesCoordinator {
   }
 
   private prune(now: number): void {
-    for (const [sid, at] of this.defeatedSyncIds.entries()) {
-      if (now - at > 65_000) this.defeatedSyncIds.delete(sid);
+    for (const [sid, expiresAt] of this.defeatedSyncIds.entries()) {
+      if (now >= expiresAt) this.defeatedSyncIds.delete(sid);
     }
     for (const [sid, at] of this.recentLocalHits.entries()) {
       if (now - at > 1200) this.recentLocalHits.delete(sid);
     }
     for (const [sid, st] of this.targetStates.entries()) {
       if (now - st.updatedAt > 20_000) this.targetStates.delete(sid);
+    }
+    for (const [sid, sigEntry] of this.lastSentEnemyPosSig.entries()) {
+      if (now - sigEntry.at > 20_000) this.lastSentEnemyPosSig.delete(sid);
     }
   }
 
@@ -189,7 +201,10 @@ export class RoomEnemiesCoordinator {
       const existingIdx = enemies.findIndex((e) => e.syncId === rec.syncId);
 
       if (!rec.alive || rec.hp <= 0) {
-        this.defeatedSyncIds.set(rec.syncId, now);
+        this.defeatedSyncIds.set(
+          rec.syncId,
+          rec.respawnAt && rec.respawnAt > now ? rec.respawnAt : now + 65_000
+        );
         this.targetStates.delete(rec.syncId);
         if (existingIdx >= 0) {
           enemies.splice(existingIdx, 1);
@@ -209,12 +224,18 @@ export class RoomEnemiesCoordinator {
         existing.hp = hitRecently
           ? Math.min(existing.hp, rec.hp)
           : Math.max(1, Math.min(existing.maxHp, rec.hp));
+        if (typeof rec.provoked === 'boolean') existing.provoked = rec.provoked;
+        if (typeof rec.alerted === 'boolean') existing.alerted = rec.alerted;
+        if (rec.targetPlayerId) existing.targetPlayerId = rec.targetPlayerId;
         if (rec.ownerId) existing.roomOwnerId = rec.ownerId;
         this.targetStates.set(rec.syncId, {
           x: rec.x,
           y: rec.y,
           vx: rec.vx,
           vy: rec.vy,
+          provoked: rec.provoked,
+          alerted: rec.alerted,
+          targetPlayerId: rec.targetPlayerId,
           ownerId: rec.ownerId,
           updatedAt: now,
         });
@@ -229,12 +250,18 @@ export class RoomEnemiesCoordinator {
           created.y = rec.y;
           created.vx = rec.vx;
           created.vy = rec.vy;
+          if (typeof rec.provoked === 'boolean') created.provoked = rec.provoked;
+          if (typeof rec.alerted === 'boolean') created.alerted = rec.alerted;
+          if (rec.targetPlayerId) created.targetPlayerId = rec.targetPlayerId;
           enemies.push(created);
           this.targetStates.set(rec.syncId, {
             x: rec.x,
             y: rec.y,
             vx: rec.vx,
             vy: rec.vy,
+            provoked: rec.provoked,
+            alerted: rec.alerted,
+            targetPlayerId: rec.targetPlayerId,
             ownerId: rec.ownerId,
             updatedAt: now,
           });
@@ -249,13 +276,22 @@ export class RoomEnemiesCoordinator {
   applyEnemyDelta(
     enemies: EnemyEntity[],
     delta: RoomEnemyDeltaPayload
-  ): { removedEnemy?: EnemyEntity; hitEnemy?: EnemyEntity; killedRemotely?: boolean } {
+  ): { removedEnemy?: EnemyEntity; hitEnemy?: EnemyEntity; killedRemotely?: boolean; respawned?: boolean } {
     if (!delta || !delta.syncId) return {};
     const now = Date.now();
     const idx = enemies.findIndex((e) => e.syncId === delta.syncId);
 
+    if (delta.respawned && delta.alive) {
+      this.defeatedSyncIds.delete(delta.syncId);
+      this.syncedRegistry.delete(delta.syncId);
+      return { respawned: true };
+    }
+
     if (!delta.alive || delta.hp <= 0) {
-      this.defeatedSyncIds.set(delta.syncId, now);
+      this.defeatedSyncIds.set(
+        delta.syncId,
+        delta.respawnAt && delta.respawnAt > now ? delta.respawnAt : now + 65_000
+      );
       this.targetStates.delete(delta.syncId);
       if (idx >= 0) {
         const [removedEnemy] = enemies.splice(idx, 1);
@@ -272,6 +308,7 @@ export class RoomEnemiesCoordinator {
       e.hitT = 0.14;
       e.provoked = true;
       e.alerted = true;
+      if (delta.targetPlayerId) e.targetPlayerId = delta.targetPlayerId;
       return { hitEnemy: e };
     }
     return {};
@@ -287,6 +324,8 @@ export class RoomEnemiesCoordinator {
         vx: u.vx,
         vy: u.vy,
         provoked: u.provoked,
+        alerted: u.alerted,
+        targetPlayerId: u.targetPlayerId,
         ownerId: u.ownerId,
         updatedAt: now,
       });
@@ -321,6 +360,12 @@ export class RoomEnemiesCoordinator {
       if (typeof target.provoked === 'boolean') {
         e.provoked = target.provoked;
       }
+      if (typeof target.alerted === 'boolean') {
+        e.alerted = target.alerted;
+      }
+      if (target.targetPlayerId) {
+        e.targetPlayerId = target.targetPlayerId;
+      }
       if (Math.hypot(target.vx, target.vy) > 6 || dist > 2) {
         e.gaitPhase += dt * 9;
       }
@@ -338,21 +383,58 @@ export class RoomEnemiesCoordinator {
     if (nowPerf - this.lastPosSendAt < 80) return null;
     this.lastPosSendAt = nowPerf;
 
+    const nowMs = Date.now();
     const updates: RoomEnemyPosUpdate[] = [];
-    for (const e of enemies) {
+    const keepaliveQueue: RoomEnemyPosUpdate[] = [];
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
       if (!e.syncId || e.hp <= 0) continue;
-      if (Math.hypot(e.x - localX, e.y - localY) > 1650) continue;
+      const dx = e.x - localX;
+      const dy = e.y - localY;
+      if (dx * dx + dy * dy > 2_722_500) continue;
       if (!isAuthorityFn(e)) continue;
-      updates.push({
-        syncId: e.syncId,
-        x: Math.round(e.x * 10) / 10,
-        y: Math.round(e.y * 10) / 10,
-        vx: Math.round(e.vx * 10) / 10,
-        vy: Math.round(e.vy * 10) / 10,
-        provoked: Boolean(e.provoked),
-        ownerId: localId,
-      });
-      if (updates.length >= 24) break;
+      const rx = Math.round(e.x * 10) / 10;
+      const ry = Math.round(e.y * 10) / 10;
+      const rvx = Math.round(e.vx * 10) / 10;
+      const rvy = Math.round(e.vy * 10) / 10;
+      const provoked = Boolean(e.provoked);
+      const alerted = Boolean(e.alerted);
+      const sig = `${rx},${ry},${rvx},${rvy},${provoked ? 1 : 0},${alerted ? 1 : 0},${e.targetPlayerId || ''}`;
+      const prev = this.lastSentEnemyPosSig.get(e.syncId);
+      const changed = !prev || prev.sig !== sig;
+      if (changed) {
+        this.lastSentEnemyPosSig.set(e.syncId, { sig, at: nowMs });
+        updates.push({
+          syncId: e.syncId,
+          x: rx,
+          y: ry,
+          vx: rvx,
+          vy: rvy,
+          provoked,
+          alerted,
+          ...(e.targetPlayerId ? { targetPlayerId: e.targetPlayerId } : {}),
+          ownerId: localId,
+        });
+        if (updates.length >= 24) break;
+      } else if (nowMs - prev.at >= 350 && updates.length + keepaliveQueue.length < 24) {
+        keepaliveQueue.push({
+          syncId: e.syncId,
+          x: rx,
+          y: ry,
+          vx: rvx,
+          vy: rvy,
+          provoked,
+          alerted,
+          ...(e.targetPlayerId ? { targetPlayerId: e.targetPlayerId } : {}),
+          ownerId: localId,
+        });
+      }
+    }
+    for (let k = 0; k < keepaliveQueue.length && updates.length < 24; k++) {
+      const ku = keepaliveQueue[k];
+      const prev = this.lastSentEnemyPosSig.get(ku.syncId);
+      if (prev) prev.at = nowMs;
+      updates.push(ku);
     }
     return updates.length > 0 ? updates : null;
   }
@@ -365,15 +447,18 @@ export class RoomEnemiesCoordinator {
   ): RoomEnemySyncRecord[] {
     const now = Date.now();
     const batch: RoomEnemySyncRecord[] = [];
-    for (const e of enemies) {
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
       if (!e.syncId || e.hp <= 0) continue;
       if (this.isRecentlyDefeated(e.syncId)) continue;
-      if (Math.hypot(e.x - localX, e.y - localY) > 1650) continue;
+      const dx = e.x - localX;
+      const dy = e.y - localY;
+      if (dx * dx + dy * dy > 2_722_500) continue;
       const lastReg = this.syncedRegistry.get(e.syncId) || 0;
       if (now - lastReg < 15_000) continue;
       this.syncedRegistry.set(e.syncId, now);
       batch.push(buildEnemySyncSnapshot(e, localId));
-      if (batch.length >= 20) break;
+      if (batch.length >= 24) break;
     }
     return batch;
   }

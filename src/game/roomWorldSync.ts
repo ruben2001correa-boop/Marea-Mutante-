@@ -1,4 +1,5 @@
 import type { RemotePlayerState, RoomMultiplayerClient } from './multiplayer';
+import { computeProyectoNDna } from './proyectoNDna';
 import { safeSubsystemRun, TtlLruCache } from './runtimeCache';
 import type {
   AnimalEntity,
@@ -143,9 +144,13 @@ interface RemoteAnimalTargetState {
 interface RemoteBotTargetState {
   x: number;
   y: number;
+  vx: number;
+  vy: number;
   angle: number;
   landAnchorX?: number;
   landAnchorY?: number;
+  landAngle?: number;
+  onLand?: boolean;
   updatedAt: number;
 }
 
@@ -157,15 +162,17 @@ interface RemoteBotTargetState {
  */
 export class RoomWorldSyncCoordinator {
   private claimingDrops = new Map<string, PendingDropClaim>();
+  private awardedDropSyncIds = new TtlLruCache<string, boolean>(320, 240_000);
   private pendingNodeClaims = new Map<string, PendingNodeClaim>();
   private pendingNodeDepleteRewards = new Map<string, () => void>();
-  private awardedNodeKeys = new TtlLruCache<string, boolean>(260, 240_000);
+  private awardedNodeKeys = new TtlLruCache<string, boolean>(320, 240_000);
 
   // Animals state
   private defeatedAnimalSyncIds = new Map<string, number>();
   private recentAnimalHits = new Map<string, number>();
   private animalTargets = new Map<string, RemoteAnimalTargetState>();
   private animalRegistry = new Map<string, number>();
+  private lastSentAnimalPosSig = new Map<string, { sig: string; at: number }>();
   private lastAnimalPosSendAt = 0;
 
   // Bots state
@@ -174,6 +181,7 @@ export class RoomWorldSyncCoordinator {
 
   reset(): void {
     this.claimingDrops.clear();
+    this.awardedDropSyncIds.clear();
     this.pendingNodeClaims.clear();
     this.pendingNodeDepleteRewards.clear();
     this.awardedNodeKeys.clear();
@@ -181,6 +189,7 @@ export class RoomWorldSyncCoordinator {
     this.recentAnimalHits.clear();
     this.animalTargets.clear();
     this.animalRegistry.clear();
+    this.lastSentAnimalPosSig.clear();
     this.lastAnimalPosSendAt = 0;
     this.botTargets.clear();
     this.lastBotSyncSendAt = 0;
@@ -200,6 +209,11 @@ export class RoomWorldSyncCoordinator {
     localDrops: FloatingDrop[]
   ): void {
     if (!drop.syncId || !client?.isConnectedToRoom()) return;
+    if (client.isDropClaimed(drop.syncId) || this.awardedDropSyncIds.get(drop.syncId)) {
+      const staleIdx = localDrops.findIndex((d) => d.syncId === drop.syncId);
+      if (staleIdx >= 0) localDrops.splice(staleIdx, 1);
+      return;
+    }
     if (this.claimingDrops.has(drop.syncId)) return;
     this.claimingDrops.set(drop.syncId, { drop: { ...drop }, at: Date.now() });
     drop.claimingAt = Date.now();
@@ -213,6 +227,8 @@ export class RoomWorldSyncCoordinator {
     this.claimingDrops.delete(syncId);
     if (!entry) return null;
     if (claimedById === localId) {
+      if (this.awardedDropSyncIds.get(syncId)) return null;
+      this.awardedDropSyncIds.set(syncId, true);
       return entry.drop;
     }
     return null;
@@ -226,10 +242,10 @@ export class RoomWorldSyncCoordinator {
 
   pruneStaleClaims(now = Date.now()): void {
     for (const [sid, entry] of this.claimingDrops.entries()) {
-      if (now - entry.at > 4000) this.claimingDrops.delete(sid);
+      if (now - entry.at > 8000) this.claimingDrops.delete(sid);
     }
     for (const [nid, entry] of this.pendingNodeClaims.entries()) {
-      if (now - entry.at > 4500) this.pendingNodeClaims.delete(nid);
+      if (now - entry.at > 6000) this.pendingNodeClaims.delete(nid);
     }
   }
 
@@ -254,6 +270,8 @@ export class RoomWorldSyncCoordinator {
       params.onWin();
       return true;
     }
+    const existingDelta = client.getWorldEntityDelta(params.id);
+    if (existingDelta?.depleted) return false;
     if (this.pendingNodeClaims.has(params.id)) return false;
     this.pendingNodeClaims.set(params.id, {
       id: params.id,
@@ -303,6 +321,11 @@ export class RoomWorldSyncCoordinator {
       if (params.hp <= 0) params.onDepletedWin?.();
       return;
     }
+    const existingDelta = client.getWorldEntityDelta(params.id);
+    if (existingDelta?.depleted) {
+      this.pendingNodeDepleteRewards.delete(params.id);
+      return;
+    }
     if (params.onDepletedWin) {
       this.pendingNodeDepleteRewards.set(params.id, params.onDepletedWin);
     }
@@ -341,7 +364,6 @@ export class RoomWorldSyncCoordinator {
         wonInstantClaim = true;
       } else {
         rejectedPendingClaim = true;
-        // Revert optimistic local depletion if server rejected? Server delta already marks depleted=true for canonical winner!
         for (const isl of islands) {
           if (isl.id !== delta.islandId) continue;
           const nd = isl.nodes.find((n) => n.id === delta.id);
@@ -360,6 +382,8 @@ export class RoomWorldSyncCoordinator {
         this.awardedNodeKeys.set(dedupKey, true);
         safeSubsystemRun(undefined, () => depleteHandler());
         wonDeplete = true;
+      } else if (delta.winnerId !== localId) {
+        rejectedPendingClaim = true;
       }
     }
 
@@ -374,22 +398,48 @@ export class RoomWorldSyncCoordinator {
     this.recentAnimalHits.set(syncId, Date.now());
   }
 
-  markAnimalDefeated(syncId?: string): void {
+  markAnimalDefeated(syncId?: string, respawnAt?: number): void {
     if (!syncId) return;
-    this.defeatedAnimalSyncIds.set(syncId, Date.now());
+    const now = Date.now();
+    this.defeatedAnimalSyncIds.set(
+      syncId,
+      respawnAt && respawnAt > now ? respawnAt : now + 95_000
+    );
     this.animalTargets.delete(syncId);
     this.animalRegistry.delete(syncId);
+    this.lastSentAnimalPosSig.delete(syncId);
+  }
+
+  isAnimalDefeated(syncId?: string): boolean {
+    if (!syncId) return false;
+    const expiresAt = this.defeatedAnimalSyncIds.get(syncId);
+    if (!expiresAt) return false;
+    if (Date.now() >= expiresAt) {
+      this.defeatedAnimalSyncIds.delete(syncId);
+      return false;
+    }
+    return true;
+  }
+
+  markAnimalsConfirmed(syncIds: string[]): void {
+    const now = Date.now();
+    for (const sid of syncIds) {
+      if (sid) this.animalRegistry.set(sid, now);
+    }
   }
 
   private pruneAnimals(now: number): void {
-    for (const [sid, at] of this.defeatedAnimalSyncIds.entries()) {
-      if (now - at > 95_000) this.defeatedAnimalSyncIds.delete(sid);
+    for (const [sid, expiresAt] of this.defeatedAnimalSyncIds.entries()) {
+      if (now >= expiresAt) this.defeatedAnimalSyncIds.delete(sid);
     }
     for (const [sid, at] of this.recentAnimalHits.entries()) {
       if (now - at > 1200) this.recentAnimalHits.delete(sid);
     }
     for (const [sid, st] of this.animalTargets.entries()) {
       if (now - st.updatedAt > 20_000) this.animalTargets.delete(sid);
+    }
+    for (const [sid, sigEntry] of this.lastSentAnimalPosSig.entries()) {
+      if (now - sigEntry.at > 20_000) this.lastSentAnimalPosSig.delete(sid);
     }
   }
 
@@ -410,7 +460,10 @@ export class RoomWorldSyncCoordinator {
       const idx = animals.findIndex((a) => a.syncId === rec.syncId);
 
       if (!rec.alive || rec.hp <= 0 || rec.capturedBy) {
-        this.defeatedAnimalSyncIds.set(rec.syncId, now);
+        this.defeatedAnimalSyncIds.set(
+          rec.syncId,
+          rec.respawnAt && rec.respawnAt > now ? rec.respawnAt : now + 95_000
+        );
         this.animalTargets.delete(rec.syncId);
         if (idx >= 0) {
           animals.splice(idx, 1);
@@ -419,7 +472,7 @@ export class RoomWorldSyncCoordinator {
         continue;
       }
 
-      if (this.defeatedAnimalSyncIds.has(rec.syncId)) continue;
+      if (this.isAnimalDefeated(rec.syncId)) continue;
 
       if (idx >= 0) {
         const existing = animals[idx];
@@ -462,6 +515,10 @@ export class RoomWorldSyncCoordinator {
           gaitPhase: Math.random() * 6,
           aiState: 'graze',
           aiTimer: 1.5,
+          dnaPhenotype: computeProyectoNDna({
+            speciesKey: rec.kind,
+            seedKey: rec.syncId,
+          }),
         });
         this.animalTargets.set(rec.syncId, {
           x: rec.x,
@@ -481,13 +538,22 @@ export class RoomWorldSyncCoordinator {
   applyAnimalDelta(
     animals: AnimalEntity[],
     delta: RoomAnimalDeltaPayload
-  ): { removedAnimal?: AnimalEntity; hitAnimal?: AnimalEntity; killedRemotely?: boolean } {
+  ): { removedAnimal?: AnimalEntity; hitAnimal?: AnimalEntity; killedRemotely?: boolean; respawned?: boolean } {
     if (!delta || !delta.syncId) return {};
     const now = Date.now();
     const idx = animals.findIndex((a) => a.syncId === delta.syncId);
 
+    if (delta.respawned && delta.alive) {
+      this.defeatedAnimalSyncIds.delete(delta.syncId);
+      this.animalRegistry.delete(delta.syncId);
+      return { respawned: true };
+    }
+
     if (!delta.alive || delta.hp <= 0 || delta.capturedBy) {
-      this.defeatedAnimalSyncIds.set(delta.syncId, now);
+      this.defeatedAnimalSyncIds.set(
+        delta.syncId,
+        delta.respawnAt && delta.respawnAt > now ? delta.respawnAt : now + 95_000
+      );
       this.animalTargets.delete(delta.syncId);
       if (idx >= 0) {
         const [removedAnimal] = animals.splice(idx, 1);
@@ -564,20 +630,50 @@ export class RoomWorldSyncCoordinator {
     if (nowPerf - this.lastAnimalPosSendAt < 80) return null;
     this.lastAnimalPosSendAt = nowPerf;
 
+    const nowMs = Date.now();
     const updates: RoomAnimalPosUpdate[] = [];
-    for (const a of animals) {
+    const keepaliveQueue: RoomAnimalPosUpdate[] = [];
+    for (let i = 0; i < animals.length; i++) {
+      const a = animals[i];
       if (!a.syncId || a.hp <= 0) continue;
-      if (Math.hypot(a.x - localX, a.y - localY) > 1350) continue;
+      const dx = a.x - localX;
+      const dy = a.y - localY;
+      if (dx * dx + dy * dy > 1_822_500) continue;
       if (!isAuthorityFn(a)) continue;
-      updates.push({
-        syncId: a.syncId,
-        x: Math.round(a.x * 10) / 10,
-        y: Math.round(a.y * 10) / 10,
-        vx: Math.round(a.vx * 10) / 10,
-        vy: Math.round(a.vy * 10) / 10,
-        ownerId: localId,
-      });
-      if (updates.length >= 24) break;
+      const rx = Math.round(a.x * 10) / 10;
+      const ry = Math.round(a.y * 10) / 10;
+      const rvx = Math.round(a.vx * 10) / 10;
+      const rvy = Math.round(a.vy * 10) / 10;
+      const sig = `${rx},${ry},${rvx},${rvy}`;
+      const prev = this.lastSentAnimalPosSig.get(a.syncId);
+      const changed = !prev || prev.sig !== sig;
+      if (changed) {
+        this.lastSentAnimalPosSig.set(a.syncId, { sig, at: nowMs });
+        updates.push({
+          syncId: a.syncId,
+          x: rx,
+          y: ry,
+          vx: rvx,
+          vy: rvy,
+          ownerId: localId,
+        });
+        if (updates.length >= 24) break;
+      } else if (nowMs - prev.at >= 350 && updates.length + keepaliveQueue.length < 24) {
+        keepaliveQueue.push({
+          syncId: a.syncId,
+          x: rx,
+          y: ry,
+          vx: rvx,
+          vy: rvy,
+          ownerId: localId,
+        });
+      }
+    }
+    for (let k = 0; k < keepaliveQueue.length && updates.length < 24; k++) {
+      const ku = keepaliveQueue[k];
+      const prev = this.lastSentAnimalPosSig.get(ku.syncId);
+      if (prev) prev.at = nowMs;
+      updates.push(ku);
     }
     return updates.length > 0 ? updates : null;
   }
@@ -590,14 +686,17 @@ export class RoomWorldSyncCoordinator {
   ): RoomAnimalSyncRecord[] {
     const now = Date.now();
     const batch: RoomAnimalSyncRecord[] = [];
-    for (const a of animals) {
-      if (!a.syncId || a.hp <= 0 || this.defeatedAnimalSyncIds.has(a.syncId)) continue;
-      if (Math.hypot(a.x - localX, a.y - localY) > 1350) continue;
+    for (let i = 0; i < animals.length; i++) {
+      const a = animals[i];
+      if (!a.syncId || a.hp <= 0 || this.isAnimalDefeated(a.syncId)) continue;
+      const dx = a.x - localX;
+      const dy = a.y - localY;
+      if (dx * dx + dy * dy > 1_822_500) continue;
       const lastReg = this.animalRegistry.get(a.syncId) || 0;
       if (now - lastReg < 15_000) continue;
       this.animalRegistry.set(a.syncId, now);
       batch.push(buildAnimalSyncSnapshot(a, localId));
-      if (batch.length >= 24) break;
+      if (batch.length >= 28) break;
     }
     return batch;
   }
@@ -605,9 +704,9 @@ export class RoomWorldSyncCoordinator {
   // -------------------------------------------------------------------------
   // 4. World Bot Room Synchronization
   // -------------------------------------------------------------------------
-  shouldPublishBotSync(intervalMs = 340): boolean {
+  shouldPublishBotSync(intervalMs = 200, force = false): boolean {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (now - this.lastBotSyncSendAt < intervalMs) return false;
+    if (!force && now - this.lastBotSyncSendAt < intervalMs) return false;
     this.lastBotSyncSendAt = now;
     return true;
   }
@@ -619,9 +718,13 @@ export class RoomWorldSyncCoordinator {
       this.botTargets.set(r.id, {
         x: r.x,
         y: r.y,
+        vx: r.vx,
+        vy: r.vy,
         angle: r.angle,
         landAnchorX: r.landAnchorX,
         landAnchorY: r.landAnchorY,
+        landAngle: r.landAngle,
+        onLand: Boolean(r.onLand),
         updatedAt: now,
       });
     }
@@ -630,7 +733,7 @@ export class RoomWorldSyncCoordinator {
   interpolateNonLeaderBots(ships: WorldBotShipEntity[], dt: number): void {
     if (dt <= 0) return;
     const now = Date.now();
-    const alpha = Math.min(1, dt * 10);
+    const alpha = Math.min(1, dt * 12);
     for (const s of ships) {
       const tgt = this.botTargets.get(s.id);
       if (!tgt || now - tgt.updatedAt > 6500) continue;
@@ -644,13 +747,26 @@ export class RoomWorldSyncCoordinator {
         const diff = Math.atan2(Math.sin(tgt.angle - s.angle), Math.cos(tgt.angle - s.angle));
         s.angle += diff * alpha;
       }
-      if (typeof tgt.landAnchorX === 'number' && typeof tgt.landAnchorY === 'number') {
-        if (s.landAnchorX === undefined || s.landAnchorY === undefined || Math.hypot(tgt.landAnchorX - s.landAnchorX, tgt.landAnchorY - s.landAnchorY) > 220) {
+      s.vx = tgt.vx;
+      s.vy = tgt.vy;
+      if (!tgt.onLand) {
+        s.onLand = false;
+        s.landAnchorX = undefined;
+        s.landAnchorY = undefined;
+      } else if (typeof tgt.landAnchorX === 'number' && typeof tgt.landAnchorY === 'number') {
+        if (
+          s.landAnchorX === undefined ||
+          s.landAnchorY === undefined ||
+          Math.hypot(tgt.landAnchorX - s.landAnchorX, tgt.landAnchorY - s.landAnchorY) > 220
+        ) {
           s.landAnchorX = tgt.landAnchorX;
           s.landAnchorY = tgt.landAnchorY;
         } else {
           s.landAnchorX += (tgt.landAnchorX - s.landAnchorX) * alpha;
           s.landAnchorY += (tgt.landAnchorY - s.landAnchorY) * alpha;
+        }
+        if (typeof tgt.landAngle === 'number') {
+          s.landAngle = tgt.landAngle;
         }
       }
       if ((s.speechT || 0) > 0) s.speechT = Math.max(0, (s.speechT || 0) - dt);
@@ -685,6 +801,7 @@ export class RoomWorldSyncCoordinator {
       ship.hp = Math.max(0, ship.hp - Math.max(1, hit.dmg));
     }
     ship.hitT = 0.16;
+    ship.provokedTimer = 28;
     if (hit.sunk || ship.hp <= 0) {
       ship.hp = ship.maxHp;
       ship.garrisoned = true;
@@ -695,6 +812,8 @@ export class RoomWorldSyncCoordinator {
       ship.landAnchorY = undefined;
       ship.speech = '¡Retirada táctica al astillero!';
       ship.speechT = 3.2;
+    } else {
+      ship.garrisoned = false;
     }
     return ship;
   }

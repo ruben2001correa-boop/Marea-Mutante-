@@ -49,6 +49,11 @@ export function WorldMapModal({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [center, setCenter] = useState<{ x: number; y: number }>({ x: player.x, y: player.y });
   const [zoom, setZoom] = useState<number>(0.16);
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number; dpr: number }>({
+    w: 0,
+    h: 0,
+    dpr: 1,
+  });
   const dragRef = useRef<{
     active: boolean;
     pointerId: number;
@@ -62,6 +67,8 @@ export function WorldMapModal({
   useEffect(() => {
     if (open) {
       setCenter({ x: player.x, y: player.y });
+    } else {
+      dragRef.current = null;
     }
   }, [open, player.x, player.y]);
 
@@ -69,17 +76,68 @@ export function WorldMapModal({
     if (!open) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
+
+    let rafId: number | null = null;
+    let timerId: number | null = null;
+
+    const syncCanvasSize = () => {
+      const target = canvasRef.current;
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const w = Math.max(1, Math.round(rect.width));
+      const h = Math.max(1, Math.round(rect.height));
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      setViewportSize((prev) =>
+        prev.w === w && prev.h === h && prev.dpr === dpr ? prev : { w, h, dpr }
+      );
+    };
+
+    const handleOrientation = () => {
+      syncCanvasSize();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(syncCanvasSize);
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(syncCanvasSize, 120);
+    };
+
+    syncCanvasSize();
+    rafId = window.requestAnimationFrame(syncCanvasSize);
+
+    const observeTarget = canvas.parentElement || canvas;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncCanvasSize) : null;
+    ro?.observe(observeTarget);
+    window.addEventListener('resize', syncCanvasSize);
+    window.addEventListener('orientationchange', handleOrientation);
+
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncCanvasSize);
+      window.removeEventListener('orientationchange', handleOrientation);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const w = Math.max(280, Math.floor(rect.width));
-    const h = Math.max(220, Math.floor(rect.height));
-    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
+    const w = Math.max(1, Math.round(rect.width || viewportSize.w || 280));
+    const h = Math.max(1, Math.round(rect.height || viewportSize.h || 220));
+    const targetW = Math.round(w * dpr);
+    const targetH = Math.round(h * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.save();
     ctx.scale(dpr, dpr);
 
@@ -429,7 +487,7 @@ export function WorldMapModal({
     }
 
     ctx.restore();
-  }, [open, center, zoom, islands, enemies, worldNpcs, remotePlayers, sharedEvents, claimedIslands, voiceSnapshot, player.x, player.y, raft.x, raft.y, state.hqIslandId, state.checkpoint, state.storyMissions, state.customWaypoint, state.discoveredMysteries, state.playerProfile.id]);
+  }, [open, viewportSize, center, zoom, islands, enemies, worldNpcs, remotePlayers, sharedEvents, claimedIslands, voiceSnapshot, player.x, player.y, raft.x, raft.y, state.hqIslandId, state.checkpoint, state.storyMissions, state.customWaypoint, state.discoveredMysteries, state.playerProfile.id]);
 
   if (!open) return null;
 
@@ -439,7 +497,11 @@ export function WorldMapModal({
     : 0;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore environments without pointer capture
+    }
     dragRef.current = {
       active: true,
       pointerId: e.pointerId,
@@ -453,7 +515,7 @@ export function WorldMapModal({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const d = dragRef.current;
-    if (!d || !d.active) return;
+    if (!d || !d.active || d.pointerId !== e.pointerId) return;
     const dx = e.clientX - d.startClientX;
     const dy = e.clientY - d.startClientY;
     if (Math.hypot(dx, dy) > 6) d.moved = true;
@@ -463,20 +525,44 @@ export function WorldMapModal({
     });
   };
 
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (dragRef.current?.pointerId === e.pointerId) {
+      dragRef.current = null;
+    } else {
+      dragRef.current = null;
+    }
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
+  };
+
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const d = dragRef.current;
     dragRef.current = null;
-    if (!d || d.moved) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
+    if (!d || d.pointerId !== e.pointerId || d.moved) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
 
     if (onToggleMuteVoicePeer && remotePlayers.length > 0) {
       const hitPlayer = remotePlayers.find((rp) => {
-        const rpSx = rect.width / 2 + (rp.x - center.x) * zoom;
-        const rpSy = rect.height / 2 + (rp.y - center.y) * zoom;
+        const rpSx = w / 2 + (rp.x - center.x) * zoom;
+        const rpSy = h / 2 + (rp.y - center.y) * zoom;
         return Math.hypot(rpSx - sx, rpSy - sy) <= 22;
       });
       if (hitPlayer) {
@@ -485,8 +571,8 @@ export function WorldMapModal({
       }
     }
 
-    const wx = center.x + (sx - rect.width / 2) / zoom;
-    const wy = center.y + (sy - rect.height / 2) / zoom;
+    const wx = center.x + (sx - w / 2) / zoom;
+    const wy = center.y + (sy - h / 2) / zoom;
 
     const hitIsl = islands.find((isl) => Math.hypot(isl.x - wx, isl.y - wy) <= Math.max(isl.radius, 80));
     const label = hitIsl ? `Rumbo: ${hitIsl.name}` : `Ruta (${Math.round(wx)}, ${Math.round(wy)})`;
@@ -547,6 +633,7 @@ export function WorldMapModal({
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
             className="w-full h-full block touch-none cursor-crosshair"
           />
 

@@ -1,3 +1,4 @@
+import { drawCachedRadialGlow } from './renderGradients';
 import type { GraphicsQualityMode, WeatherType } from './types';
 
 export function drawWeatherOverlay(
@@ -7,12 +8,20 @@ export function drawWeatherOverlay(
   weather: WeatherType,
   lightningAlpha: number,
   time: number,
-  quality: GraphicsQualityMode = 'medio'
+  quality: GraphicsQualityMode = 'medio',
+  adaptiveLowPerf = false,
+  densityOverride?: number
 ): void {
-  const densityScale = quality === 'bajo' ? 0.35 : quality === 'medio' ? 0.65 : 1;
+  const effLow = adaptiveLowPerf || quality === 'bajo';
+  const baseScale = adaptiveLowPerf ? 0.22 : quality === 'bajo' ? 0.32 : quality === 'medio' ? 0.65 : 1;
+  const densityScale =
+    typeof densityOverride === 'number'
+      ? Math.max(0.15, Math.min(baseScale, baseScale * densityOverride))
+      : baseScale;
+  const skipSplashes = effLow || (typeof densityOverride === 'number' && densityOverride < 0.7);
   if (weather === 'lluvia' || weather === 'tormenta') {
     const baseCount = weather === 'tormenta' ? 105 : 60;
-    const count = Math.max(12, Math.round(baseCount * densityScale));
+    const count = Math.max(8, Math.round(baseCount * densityScale));
     ctx.save();
     ctx.strokeStyle =
       weather === 'tormenta' ? 'rgba(186, 230, 253, 0.38)' : 'rgba(147, 197, 253, 0.26)';
@@ -26,7 +35,7 @@ export function drawWeatherOverlay(
     }
     ctx.stroke();
 
-    if (quality !== 'bajo') {
+    if (!skipSplashes) {
       ctx.strokeStyle = 'rgba(224, 242, 254, 0.16)';
       const splashN = quality === 'alto' ? 8 : 4;
       for (let i = 0; i < splashN; i++) {
@@ -42,7 +51,7 @@ export function drawWeatherOverlay(
   }
 
   if (weather === 'brisa' || weather === 'oleaje') {
-    const waveCount = Math.max(5, Math.round(14 * densityScale));
+    const waveCount = Math.max(4, Math.round(14 * densityScale));
     ctx.save();
     ctx.strokeStyle =
       weather === 'oleaje' ? 'rgba(125, 211, 252, 0.22)' : 'rgba(224, 242, 254, 0.15)';
@@ -60,32 +69,35 @@ export function drawWeatherOverlay(
 
   if (weather === 'niebla') {
     ctx.save();
-    if (quality === 'alto') {
+    ctx.fillStyle = effLow ? 'rgba(203, 213, 225, 0.14)' : 'rgba(203, 213, 225, 0.16)';
+    ctx.fillRect(0, 0, width, height);
+    if (!effLow && quality === 'alto') {
+      const fogStops = [
+        [0, 'rgba(226, 232, 240, 0.22)'],
+        [1, 'rgba(203, 213, 225, 0)'],
+      ] as const;
       for (let i = 0; i < 6; i++) {
         const fx = ((i * 280 + time * 18) % (width + 320)) - 160;
         const fy = (i * 140 + 60) % height;
-        const grad = ctx.createRadialGradient(fx, fy, 20, fx, fy, 170);
-        grad.addColorStop(0, 'rgba(203, 213, 225, 0.18)');
-        grad.addColorStop(1, 'rgba(203, 213, 225, 0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(fx, fy, 170, 0, Math.PI * 2);
-        ctx.fill();
+        drawCachedRadialGlow(ctx, fx, fy, 185, 0.14, fogStops);
       }
-    } else {
-      ctx.fillStyle = 'rgba(203, 213, 225, 0.08)';
-      ctx.fillRect(0, 0, width, height);
+    } else if (!effLow && quality === 'medio') {
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.10)';
+      for (let i = 0; i < 4; i++) {
+        const fx = ((i * 340 + time * 16) % (width + 320)) - 220;
+        const fy = ((i * 175 + 40) % Math.max(120, height - 80));
+        ctx.fillRect(fx, fy, 240, 52);
+      }
     }
     ctx.restore();
   }
 
-  if (weather === 'despejado' && quality === 'alto') {
+  if (weather === 'despejado' && quality === 'alto' && !adaptiveLowPerf) {
     ctx.save();
-    const sunGrad = ctx.createRadialGradient(width * 0.15, 0, 10, width * 0.15, 0, 260);
-    sunGrad.addColorStop(0, 'rgba(253, 224, 71, 0.09)');
-    sunGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
-    ctx.fillStyle = sunGrad;
-    ctx.fillRect(0, 0, width, height);
+    drawCachedRadialGlow(ctx, width * 0.15, 0, 260, 0.05, [
+      [0, 'rgba(253, 224, 71, 0.09)'],
+      [1, 'rgba(253, 224, 71, 0)'],
+    ]);
     ctx.restore();
   }
 
@@ -128,13 +140,16 @@ export function drawOceanCurrents(
   time: number,
   weather: WeatherType,
   dangerousWater: boolean,
-  quality: GraphicsQualityMode = 'medio'
+  quality: GraphicsQualityMode = 'medio',
+  adaptiveLowPerf = false
 ): void {
-  const cell = quality === 'bajo' ? 210 : 150;
-  const startX = Math.floor((camX - width * 0.6) / cell) * cell;
-  const endX = camX + width * 0.6 + cell;
-  const startY = Math.floor((camY - height * 0.6) / cell) * cell;
-  const endY = camY + height * 0.6 + cell;
+  const effLow = adaptiveLowPerf || quality === 'bajo';
+  const baseCell = adaptiveLowPerf ? 290 : quality === 'bajo' ? 235 : 165;
+  const cell = width * height > 2_050_000 ? Math.round(baseCell * 1.38) : baseCell;
+  const startX = Math.floor((camX - width * 0.54) / cell) * cell;
+  const endX = camX + width * 0.54 + cell;
+  const startY = Math.floor((camY - height * 0.54) / cell) * cell;
+  const endY = camY + height * 0.54 + cell;
 
   ctx.save();
   ctx.strokeStyle = dangerousWater
@@ -154,12 +169,12 @@ export function drawOceanCurrents(
   }
   ctx.stroke();
 
-  if (quality !== 'bajo') {
+  if (!effLow) {
     const mGrid = 1450;
-    const mStartX = Math.floor((camX - width * 0.65) / mGrid) * mGrid;
-    const mEndX = camX + width * 0.65 + mGrid;
-    const mStartY = Math.floor((camY - height * 0.65) / mGrid) * mGrid;
-    const mEndY = camY + height * 0.65 + mGrid;
+    const mStartX = Math.floor((camX - width * 0.6) / mGrid) * mGrid;
+    const mEndX = camX + width * 0.6 + mGrid;
+    const mStartY = Math.floor((camY - height * 0.6) / mGrid) * mGrid;
+    const mEndY = camY + height * 0.6 + mGrid;
     for (let mx = mStartX; mx <= mEndX; mx += mGrid) {
       for (let my = mStartY; my <= mEndY; my += mGrid) {
         if (Math.hypot(mx, my) <= 950) continue;

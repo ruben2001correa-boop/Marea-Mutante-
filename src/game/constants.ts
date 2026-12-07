@@ -48,6 +48,10 @@ export const SAVE_KEY = 'marea_mutante_v6_save';
 export const PROFILE_KEY = 'marea_mutante_profile_v1';
 export const DONOR_PERK_KEY = 'marea_mutante_donor_v1';
 export const MAX_FREE_DEATHS = 5;
+export const DAY_CYCLE_SECONDS = 300;
+export const MIN_CHUNK_RENDER_RADIUS = 1;
+export const MAX_CHUNK_RENDER_RADIUS = 4;
+export const DEFAULT_CHUNK_RENDER_RADIUS = 2;
 
 export const DEFAULT_GAME_SETTINGS: GameSettings = {
   hudScale: 1,
@@ -59,6 +63,8 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   autoFullscreen: true,
   graphicsQuality: 'medio',
   showPerfHud: false,
+  chunkRenderRadius: DEFAULT_CHUNK_RENDER_RADIUS,
+  titanBridgeUrl: '',
 };
 
 export interface DifficultyDef {
@@ -1480,6 +1486,24 @@ export function mergeLoadedState(rawInput: Record<string, any>): PersistentState
         ? rawSettings.graphicsQuality
         : 'medio',
     showPerfHud: Boolean(rawSettings.showPerfHud),
+    chunkRenderRadius: finiteInt(
+      rawSettings.chunkRenderRadius,
+      DEFAULT_CHUNK_RENDER_RADIUS,
+      MIN_CHUNK_RENDER_RADIUS,
+      MAX_CHUNK_RENDER_RADIUS
+    ),
+    titanBridgeUrl: (() => {
+      if (typeof rawSettings.titanBridgeUrl !== 'string') return '';
+      const raw = rawSettings.titanBridgeUrl.trim();
+      if (!raw) return '';
+      if (raw.startsWith('/') && !raw.startsWith('//')) return raw.slice(0, 240);
+      try {
+        const u = new URL(raw);
+        return u.protocol === 'http:' || u.protocol === 'https:' ? raw.slice(0, 240) : '';
+      } catch {
+        return '';
+      }
+    })(),
   };
 
   const rawResources = isPlainRecord(d.resources) ? d.resources : {};

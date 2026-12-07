@@ -8,7 +8,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState, type Ref } from 'react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface InstallAppModalProps {
@@ -16,7 +16,23 @@ interface InstallAppModalProps {
   onClose: () => void;
 }
 
-export function InstallAppButton({ onOpenGuide }: { onOpenGuide?: () => void }) {
+interface InstallAppButtonProps {
+  onOpenGuide?: () => void;
+  buttonRef?: Ref<HTMLButtonElement>;
+  onMouseEnter?: () => void;
+  onFocus?: () => void;
+  onPointerDown?: () => void;
+  onTouchStart?: () => void;
+}
+
+export const InstallAppButton = memo(function InstallAppButton({
+  onOpenGuide,
+  buttonRef,
+  onMouseEnter,
+  onFocus,
+  onPointerDown,
+  onTouchStart,
+}: InstallAppButtonProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
   if (isInstalled) {
@@ -26,7 +42,12 @@ export function InstallAppButton({ onOpenGuide }: { onOpenGuide?: () => void }) 
   if (isInstallable) {
     return (
       <button
+        ref={buttonRef}
         type="button"
+        onMouseEnter={onMouseEnter}
+        onFocus={onFocus}
+        onPointerDown={onPointerDown}
+        onTouchStart={onTouchStart}
         onClick={() => {
           void install();
         }}
@@ -41,7 +62,12 @@ export function InstallAppButton({ onOpenGuide }: { onOpenGuide?: () => void }) 
 
   return (
     <button
+      ref={buttonRef}
       type="button"
+      onMouseEnter={onMouseEnter}
+      onFocus={onFocus}
+      onPointerDown={onPointerDown}
+      onTouchStart={onTouchStart}
       onClick={onOpenGuide}
       className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-sky-200 font-semibold text-xs cursor-pointer transition-colors whitespace-nowrap"
       title={isIOS ? 'Instalar en iPhone / iPad' : 'Instalar en Android o compilar .APK'}
@@ -50,9 +76,9 @@ export function InstallAppButton({ onOpenGuide }: { onOpenGuide?: () => void }) 
       <span>{isIOS ? 'Instalar iOS' : 'Android / APK'}</span>
     </button>
   );
-}
+});
 
-export function InstallAppModal({ open, onClose }: InstallAppModalProps) {
+export const InstallAppModal = memo(function InstallAppModal({ open, onClose }: InstallAppModalProps) {
   const { isInstallable, isInstalled, isIOS, isAndroid, install } = usePWAInstall();
   const [installedJustNow, setInstalledJustNow] = useState(false);
 
@@ -229,4 +255,4 @@ cd android && ./gradlew assembleDebug`}
       </div>
     </div>
   );
-}
+});

@@ -1,3 +1,5 @@
+import { ANIMAL_BASE_STATS, deriveIslandFaunaIdentity } from './islandEcology';
+import { computeProyectoNDna } from './proyectoNDna';
 import type {
   AnimalEntity,
   AnimalKind,
@@ -9,6 +11,7 @@ import type {
   WorldNpcEntity,
   WorldNpcRole,
 } from './types';
+export { computeProyectoNDna } from './proyectoNDna';
 
 // Large Chunk Size so vast islands and full villages feel truly epic & proportional!
 export const CHUNK_SIZE = 1850;
@@ -758,45 +761,37 @@ export function generateChunkIsland(
   }
 
   const islandId = `isl_${cx}_${cy}`;
+  const faunaIdentity = deriveIslandFaunaIdentity(
+    cx,
+    cy,
+    biome,
+    radius,
+    dangerous,
+    worldSeed,
+    isSafeZone
+  );
   const animals: AnimalEntity[] = [];
-  const animalCount = 5 + Math.floor(hash2D(cx, cy, 610, worldSeed) * 5);
+  const rawCount = 3 + Math.floor(hash2D(cx, cy, 610, worldSeed) * 3);
+  const animalCount = Math.min(faunaIdentity.maxAnimals, rawCount);
+  const pool = faunaIdentity.faunaPool;
   for (let a = 0; a < animalCount; a++) {
     const ang = hash2D(cx, cy, 650 + a, worldSeed) * Math.PI * 2;
     const dist = (0.18 + hash2D(cx, cy, 700 + a, worldSeed) * 0.5) * radius;
-    let kind: AnimalKind = 'chicken';
     const roll = hash2D(cx, cy, 750 + a, worldSeed);
-
-    if (isSafeZone || biome === 'pradera' || hasVillage) {
-      kind = roll > 0.65 ? 'goat' : roll > 0.32 ? 'pig' : 'chicken';
-    } else if (biome === 'desierto') {
-      kind = roll > 0.4 ? 'scorpion' : 'goat';
-    } else if (biome === 'glaciar') {
-      kind = roll > 0.42 ? 'wolf' : 'goat';
-    } else if (biome === 'jungla') {
-      kind = roll > 0.45 ? 'boar' : 'scorpion';
-    } else if (biome === 'celestial') {
-      kind = roll > 0.5 ? 'goat' : 'chicken';
-    } else if (biome === 'volcanica' || biome === 'pirata' || biome === 'minera' || biome === 'zombie' || biome === 'niebla_maldita') {
-      kind = roll > 0.48 ? 'boar' : 'wolf';
-    } else {
-      kind = roll > 0.5 ? 'boar' : 'chicken';
-    }
-
-    const stats: Record<
-      AnimalKind,
-      { name: string; isWild: boolean; capturable: boolean; hp: number; dmg: number; r: number }
-    > = {
-      chicken: { name: 'Gallina Isleña', isWild: false, capturable: true, hp: 18, dmg: 0, r: 8 },
-      pig: { name: 'Cerdo de Granja', isWild: false, capturable: true, hp: 32, dmg: 0, r: 11 },
-      goat: { name: 'Cabra Montesa', isWild: false, capturable: true, hp: 30, dmg: 4, r: 11 },
-      boar: { name: 'Jabalí Salvaje', isWild: true, capturable: true, hp: 48, dmg: 9, r: 13 },
-      scorpion: { name: 'Escorpión Gigante', isWild: true, capturable: false, hp: 42, dmg: 11, r: 12 },
-      wolf: { name: 'Lobo de Costa', isWild: true, capturable: false, hp: 44, dmg: 10, r: 12 },
-    };
-    const st = stats[kind];
+    const kind: AnimalKind = pool[Math.floor(roll * pool.length) % pool.length] || 'chicken';
+    const st = ANIMAL_BASE_STATS[kind];
+    const seedSalt = Math.floor(hash2D(cx, cy, 770 + a, worldSeed) * 1679616).toString(36);
+    const animalSyncId = `ranim_${cx}_${cy}_${a}_${seedSalt}`;
+    const dnaPhenotype = computeProyectoNDna({
+      speciesKey: kind,
+      biome,
+      seedKey: animalSyncId,
+      worldSeed,
+    });
+    const scaledHp = Math.max(10, Math.round(st.hp * dnaPhenotype.vigorGene));
     animals.push({
       id: nextEid(),
-      syncId: `ranim_${cx}_${cy}_${a}`,
+      syncId: animalSyncId,
       kind,
       name: st.name,
       islandId,
@@ -806,14 +801,15 @@ export function generateChunkIsland(
       y: y + Math.sin(ang) * dist,
       vx: 0,
       vy: 0,
-      hp: st.hp,
-      maxHp: st.hp,
+      hp: scaledHp,
+      maxHp: scaledHp,
       dmg: st.dmg,
       radius: st.r,
       hitT: 0,
       cd: 0,
       wanderT: hash2D(cx, cy, 780 + a, worldSeed) * 3,
       gaitPhase: hash2D(cx, cy, 790 + a, worldSeed) * 6,
+      dnaPhenotype,
     });
   }
 
@@ -862,6 +858,7 @@ export function generateChunkIsland(
       points,
       nodes,
       discovered: false,
+      faunaIdentity,
     },
     animals,
   };
@@ -904,10 +901,13 @@ export function getIslandRadiusAtAngle(isl: IslandEntity, dx: number, dy: number
 export function pointInIsland(px: number, py: number, isl: IslandEntity): boolean {
   const dx = px - isl.x;
   const dy = py - isl.y;
-  const dist = Math.hypot(dx, dy);
-  if (dist > isl.radius * 1.15) return false;
-  if (dist < isl.radius * 0.72) return true;
-  return dist <= getIslandRadiusAtAngle(isl, dx, dy);
+  const d2 = dx * dx + dy * dy;
+  const outer = isl.radius * 1.15;
+  if (d2 > outer * outer) return false;
+  const inner = isl.radius * 0.72;
+  if (d2 < inner * inner) return true;
+  const edgeR = getIslandRadiusAtAngle(isl, dx, dy);
+  return d2 <= edgeR * edgeR;
 }
 
 /**
@@ -922,11 +922,14 @@ export function resolveIslandBoundary(
   let nx = x;
   let ny = y;
   let collided = false;
-  for (const isl of islands) {
+  for (let i = 0; i < islands.length; i++) {
+    const isl = islands[i];
+    const maxR = isl.radius * 1.3 + entityRadius;
     const dx = nx - isl.x;
     const dy = ny - isl.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > isl.radius * 1.3 + entityRadius) continue;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > maxR * maxR) continue;
+    const dist = Math.sqrt(d2);
     const edgeR = getIslandRadiusAtAngle(isl, dx, dy) + entityRadius;
     if (dist < edgeR) {
       collided = true;
@@ -952,9 +955,9 @@ export function resolveRaftBoatCollision(
   const minDist = raftHalfSize * 0.98 + entityRadius;
   const dx = entityX - raftX;
   const dy = entityY - raftY;
-  const dist = Math.hypot(dx, dy);
-  if (dist < minDist) {
-    const safe = Math.max(0.001, dist);
+  const d2 = dx * dx + dy * dy;
+  if (d2 < minDist * minDist) {
+    const safe = Math.max(0.001, Math.sqrt(d2));
     return {
       x: raftX + (dx / safe) * minDist,
       y: raftY + (dy / safe) * minDist,

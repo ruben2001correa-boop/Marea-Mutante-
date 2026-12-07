@@ -1,4 +1,3 @@
-import { Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { hasSavedProgress, loadStateWithRecovery } from '../game/constants';
 
@@ -19,6 +18,10 @@ interface BootSequenceOverlayProps {
   active: boolean;
   soundEnabled: boolean;
   onComplete: () => void;
+}
+
+export function resolveInitialBootMute(soundEnabled: boolean): boolean {
+  return !soundEnabled;
 }
 
 export function releaseBootVideoElement(el: HTMLVideoElement | null): void {
@@ -45,13 +48,52 @@ export function computeBootProgressPct(
   return Math.max(0, Math.min(100, Math.round(safeInit * 0.45 + safeVideo * 0.55)));
 }
 
+/**
+ * Starts a boot video with sound active by default whenever `soundEnabled` is true.
+ * If the browser/WebView blocks unmuted autoplay due to missing prior interaction,
+ * falls back cleanly to muted playback so the sequence never freezes or stalls.
+ */
+async function startBootVideoPlayback(
+  videoEl: HTMLVideoElement,
+  soundEnabled: boolean,
+  onFallbackMuted: () => void,
+  onHardFailure: () => void
+): Promise<void> {
+  const wantMuted = resolveInitialBootMute(soundEnabled);
+  try {
+    videoEl.defaultMuted = wantMuted;
+    videoEl.muted = wantMuted;
+    const res = videoEl.play();
+    if (res && typeof res.then === 'function') {
+      await res;
+    }
+  } catch {
+    if (!wantMuted) {
+      try {
+        videoEl.defaultMuted = true;
+        videoEl.muted = true;
+        onFallbackMuted();
+        const retryRes = videoEl.play();
+        if (retryRes && typeof retryRes.then === 'function') {
+          await retryRes;
+        }
+        return;
+      } catch {
+        onHardFailure();
+        return;
+      }
+    }
+    onHardFailure();
+  }
+}
+
 export function BootSequenceOverlay({
   active,
   soundEnabled,
   onComplete,
 }: BootSequenceOverlayProps) {
   const [stage, setStage] = useState<BootStage>('studio');
-  const [muted, setMuted] = useState<boolean>(true);
+  const [autoplayMutedFallback, setAutoplayMutedFallback] = useState<boolean>(false);
   const [videoFailed, setVideoFailed] = useState<boolean>(false);
   const [initProgress, setInitProgress] = useState<number>(0);
   const [initLabel, setInitLabel] = useState<string>('Verificando diario de a bordo...');
@@ -63,70 +105,84 @@ export function BootSequenceOverlay({
   const loadingVideoRef = useRef<HTMLVideoElement | null>(null);
   const completedRef = useRef<boolean>(false);
   const stageAdvancedRef = useRef<boolean>(false);
+  const errorTimerRef = useRef<number | null>(null);
 
-  // Sync mute state if user toggles audio button
-  const applyMuteState = (nextMuted: boolean) => {
-    setMuted(nextMuted);
+  const effectiveMuted = resolveInitialBootMute(soundEnabled) || autoplayMutedFallback;
+
+  // Allow first passive user tap/key anywhere to unmute if browser blocked unmuted autoplay
+  useEffect(() => {
+    if (!active || !soundEnabled || !autoplayMutedFallback) return;
     const activeVideo = stage === 'studio' ? studioVideoRef.current : loadingVideoRef.current;
-    if (activeVideo) {
+    if (!activeVideo) return;
+
+    const unlockAudio = () => {
       try {
-        activeVideo.muted = nextMuted;
+        activeVideo.defaultMuted = false;
+        activeVideo.muted = false;
+        setAutoplayMutedFallback(false);
+        if (activeVideo.paused) {
+          void activeVideo.play().catch(() => {
+            activeVideo.muted = true;
+            setAutoplayMutedFallback(true);
+          });
+        }
       } catch {
         // ignore
       }
-    }
-  };
+    };
+
+    window.addEventListener('pointerdown', unlockAudio, { once: true, passive: true });
+    window.addEventListener('keydown', unlockAudio, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+    };
+  }, [active, stage, soundEnabled, autoplayMutedFallback]);
 
   // Stage 1: Studio Intro ("Marea Mutante Studio") — strictly non-skippable
   useEffect(() => {
     if (!active || stage !== 'studio') return;
     stageAdvancedRef.current = false;
     setVideoFailed(false);
+    setAutoplayMutedFallback(false);
 
     const advanceToLoading = () => {
       if (stageAdvancedRef.current) return;
       stageAdvancedRef.current = true;
+      if (errorTimerRef.current !== null) {
+        window.clearTimeout(errorTimerRef.current);
+        errorTimerRef.current = null;
+      }
       releaseBootVideoElement(studioVideoRef.current);
       setStage('loading');
     };
 
     const safetyTimer = window.setTimeout(advanceToLoading, STUDIO_SAFETY_TIMEOUT_MS);
-    let errorTimer: number | null = null;
 
     const videoEl = studioVideoRef.current;
     if (videoEl) {
-      videoEl.defaultMuted = true;
-      videoEl.muted = muted;
-      const playPromise = videoEl.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.catch(() => {
-          // If autoplay with current mute setting was rejected, retry strictly muted
-          try {
-            videoEl.muted = true;
-            setMuted(true);
-            void videoEl.play().catch(() => {
-              setVideoFailed(true);
-              if (errorTimer === null) {
-                errorTimer = window.setTimeout(advanceToLoading, STUDIO_ERROR_HOLD_MS);
-              }
-            });
-          } catch {
-            setVideoFailed(true);
-            if (errorTimer === null) {
-              errorTimer = window.setTimeout(advanceToLoading, STUDIO_ERROR_HOLD_MS);
-            }
+      void startBootVideoPlayback(
+        videoEl,
+        soundEnabled,
+        () => setAutoplayMutedFallback(true),
+        () => {
+          setVideoFailed(true);
+          if (errorTimerRef.current === null) {
+            errorTimerRef.current = window.setTimeout(advanceToLoading, STUDIO_ERROR_HOLD_MS);
           }
-        });
-      }
+        }
+      );
     }
 
     return () => {
       window.clearTimeout(safetyTimer);
-      if (errorTimer !== null) window.clearTimeout(errorTimer);
+      if (errorTimerRef.current !== null) {
+        window.clearTimeout(errorTimerRef.current);
+        errorTimerRef.current = null;
+      }
       releaseBootVideoElement(studioVideoRef.current);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, stage]);
+  }, [active, stage, soundEnabled]);
 
   // Stage 2: Loading Scene ("One Pice · Supervivencia Marina en 2D") + Real Init Checks
   useEffect(() => {
@@ -134,6 +190,7 @@ export function BootSequenceOverlay({
 
     let cancelled = false;
     setVideoFailed(false);
+    setAutoplayMutedFallback(false);
     setVideoProgress(0);
     setInitProgress(10);
     setInitLabel('Comprobando diario de a bordo y respaldos...');
@@ -184,51 +241,39 @@ export function BootSequenceOverlay({
       }
     }, LOADING_SAFETY_TIMEOUT_MS);
 
-    let errorTimer: number | null = null;
     const videoEl = loadingVideoRef.current;
     if (videoEl) {
-      videoEl.defaultMuted = true;
-      videoEl.muted = muted;
-      const playPromise = videoEl.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.catch(() => {
-          try {
-            videoEl.muted = true;
-            setMuted(true);
-            void videoEl.play().catch(() => {
-              setVideoFailed(true);
-              if (errorTimer === null) {
-                errorTimer = window.setTimeout(() => {
-                  if (!cancelled) {
-                    setVideoProgress(100);
-                    setLoadingVideoDone(true);
-                  }
-                }, LOADING_ERROR_HOLD_MS);
+      void startBootVideoPlayback(
+        videoEl,
+        soundEnabled,
+        () => {
+          if (!cancelled) setAutoplayMutedFallback(true);
+        },
+        () => {
+          if (cancelled) return;
+          setVideoFailed(true);
+          if (errorTimerRef.current === null) {
+            errorTimerRef.current = window.setTimeout(() => {
+              if (!cancelled) {
+                setVideoProgress(100);
+                setLoadingVideoDone(true);
               }
-            });
-          } catch {
-            setVideoFailed(true);
-            if (errorTimer === null) {
-              errorTimer = window.setTimeout(() => {
-                if (!cancelled) {
-                  setVideoProgress(100);
-                  setLoadingVideoDone(true);
-                }
-              }, LOADING_ERROR_HOLD_MS);
-            }
+            }, LOADING_ERROR_HOLD_MS);
           }
-        });
-      }
+        }
+      );
     }
 
     return () => {
       cancelled = true;
       window.clearTimeout(safetyTimer);
-      if (errorTimer !== null) window.clearTimeout(errorTimer);
+      if (errorTimerRef.current !== null) {
+        window.clearTimeout(errorTimerRef.current);
+        errorTimerRef.current = null;
+      }
       releaseBootVideoElement(loadingVideoRef.current);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, stage]);
+  }, [active, stage, soundEnabled]);
 
   // Complete boot ONLY when both real initialization AND Stage 2 video cycle finish
   useEffect(() => {
@@ -275,26 +320,6 @@ export function BootSequenceOverlay({
       onContextMenu={(e) => e.preventDefault()}
       className="fixed inset-0 z-[90] bg-[#040910] flex flex-col items-center justify-center overflow-hidden select-none safe-p-all"
     >
-      {/* Subtle sound toggle (does NOT skip or interrupt playback) */}
-      {soundEnabled && !videoFailed && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            applyMuteState(!muted);
-          }}
-          className="absolute top-3 right-3 z-30 min-h-[40px] min-w-[40px] px-3 py-2 rounded-lg bg-[#081523]/80 hover:bg-[#102840] border border-[#244969] text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 backdrop-blur-sm cursor-pointer transition-colors"
-          aria-label={muted ? 'Activar audio de presentación' : 'Silenciar audio de presentación'}
-        >
-          {muted ? (
-            <VolumeX className="w-4 h-4 text-slate-300" />
-          ) : (
-            <Volume2 className="w-4 h-4 text-amber-300" />
-          )}
-          <span className="whitespace-nowrap">{muted ? 'Sonido' : 'Audio activo'}</span>
-        </button>
-      )}
-
       {stage === 'studio' && (
         <div className="relative w-full h-full flex items-center justify-center bg-[#04080e]">
           {!videoFailed ? (
@@ -302,7 +327,7 @@ export function BootSequenceOverlay({
               ref={studioVideoRef}
               src={STUDIO_INTRO_VIDEO_SRC}
               autoPlay
-              muted={muted}
+              muted={effectiveMuted}
               playsInline
               preload="auto"
               disablePictureInPicture
@@ -316,13 +341,15 @@ export function BootSequenceOverlay({
               }}
               onError={() => {
                 setVideoFailed(true);
-                window.setTimeout(() => {
-                  if (!stageAdvancedRef.current) {
-                    stageAdvancedRef.current = true;
-                    releaseBootVideoElement(studioVideoRef.current);
-                    setStage('loading');
-                  }
-                }, STUDIO_ERROR_HOLD_MS);
+                if (errorTimerRef.current === null) {
+                  errorTimerRef.current = window.setTimeout(() => {
+                    if (!stageAdvancedRef.current) {
+                      stageAdvancedRef.current = true;
+                      releaseBootVideoElement(studioVideoRef.current);
+                      setStage('loading');
+                    }
+                  }, STUDIO_ERROR_HOLD_MS);
+                }
               }}
               className="w-full h-full max-w-full max-h-full object-contain pointer-events-none"
             />
@@ -350,7 +377,7 @@ export function BootSequenceOverlay({
               ref={loadingVideoRef}
               src={LOADING_SCENE_VIDEO_SRC}
               autoPlay
-              muted={muted}
+              muted={effectiveMuted}
               playsInline
               preload="auto"
               disablePictureInPicture
@@ -373,10 +400,12 @@ export function BootSequenceOverlay({
               }}
               onError={() => {
                 setVideoFailed(true);
-                window.setTimeout(() => {
-                  setVideoProgress(100);
-                  setLoadingVideoDone(true);
-                }, LOADING_ERROR_HOLD_MS);
+                if (errorTimerRef.current === null) {
+                  errorTimerRef.current = window.setTimeout(() => {
+                    setVideoProgress(100);
+                    setLoadingVideoDone(true);
+                  }, LOADING_ERROR_HOLD_MS);
+                }
               }}
               className="w-full h-full max-w-full max-h-full object-contain pointer-events-none"
             />

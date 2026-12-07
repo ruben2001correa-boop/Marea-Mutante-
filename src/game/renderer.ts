@@ -1,12 +1,39 @@
-import { getRaftHalfSize, getRelicTotals, getShipModuleBonusTotals, getHakiBonuses, getIslandCorralLimit, getRaftCorralLimit } from './constants';
+import {
+  DAY_CYCLE_SECONDS,
+  DEFAULT_CHUNK_RENDER_RADIUS,
+  getHakiBonuses,
+  getIslandCorralLimit,
+  getRaftCorralLimit,
+  getRaftHalfSize,
+  getRelicTotals,
+} from './constants';
 import { SITUATIONAL_META } from './needsAndPsychology';
 import { SURVIVORS_CATALOG } from './destinyTree';
 import { ROMANCE_CANDIDATES, CROPS_CATALOG, TITLE_MAP } from './socialAndKingdoms';
-import { WEAPON_MAP, getRarityColor } from './weapons';
+import { WEAPON_MAP } from './weapons';
 import { getEnemyFaction, getEnemyObservationRadius } from './entityAi';
-import { getIslandFactionControl, getPirateRankInfo, isCursedFogOceanAt, MYSTERY_MAP } from './worldGen';
+import { CHUNK_SIZE, getIslandFactionControl, getPirateRankInfo, isCursedFogOceanAt, MYSTERY_MAP } from './worldGen';
+import { shiftHexColor } from './proyectoNDna';
 import { isBotStructureFriendly } from './clanDiplomacy';
 import { drawFishFrenzySchools, drawOceanCurrents, drawWeatherOverlay } from './renderEnvironment';
+import {
+  drawCachedBeamCone,
+  drawCachedRadialGlow,
+  getCachedScreenRadialGradient,
+  type GradientStop,
+} from './renderGradients';
+import {
+  applyCachedPattern,
+  drawArticulatedTopDownAvatar,
+  drawHandTorchOrLantern,
+  drawVesselLanternSconce,
+  drawWorldSeaTextureLayer,
+  fillTexturedBox,
+  getCachedTorchBloomSprite,
+  type ArticulatedAvatarOptions,
+  type TorchLightKind,
+} from './shipAndWorldTextures';
+import { drawRedesignedPlayerVessel, drawStyledParkedPirateBoat, getPlayerVesselTorchOffsets } from './shipRenderer';
 import {
   drawBartolomeBarrier,
   drawCampfireVisual,
@@ -26,6 +53,7 @@ import type {
   FarmPlot,
   FloatingDrop,
   FloatingPopup,
+  GraphicsQualityMode,
   IntroCutsceneState,
   IslandEntity,
   IslandStructure,
@@ -36,6 +64,7 @@ import type {
   PersistentState,
   PlayerEntity,
   ProjectileEntity,
+  ProyectoNDnaPhenotype,
   RaftEntity,
   RandomEventState,
   RescueBoatEntity,
@@ -46,6 +75,7 @@ import type {
   WorldNpcEntity,
 } from './types';
 import type { ClaimedRoomIsland, RemotePlayerState, SharedWorldEvent } from './multiplayer';
+import type { AdaptivePerfProfile } from './perfDiagnostics';
 
 export type { NpcAnimState };
 
@@ -91,47 +121,779 @@ export interface TopDownRenderContext {
   localClanTag?: string;
   barrierActive?: boolean;
   worldBotShips?: WorldBotShipEntity[];
+  turboMode?: boolean;
+  lowOverhead?: boolean;
+  adaptivePerf?: AdaptivePerfProfile;
+  chunkRenderRadius?: number;
+  dayClock?: number;
+}
+
+let frameLowOverhead = false;
+let frameSkipShadows = false;
+let frameAdaptiveLevel = 0;
+
+// Reusable per-frame containers (cleared every frame, zero per-frame allocations)
+const _frameOfflineClaimsByIsland = new Map<string, ClaimedRoomIsland>();
+const _frameOfflineShroudedIslands: IslandEntity[] = [];
+const _frameIslandsById = new Map<string, IslandEntity>();
+const _frameCulledIslands: IslandEntity[] = [];
+
+interface IslandPalette {
+  shore: string;
+  wetSand: string;
+  inner: string;
+  innerHi: string;
+  ring: string;
+}
+
+const ISLAND_BIOME_PALETTES: Record<IslandEntity['biome'], IslandPalette> = {
+  tropical: { shore: '#f3d999', wetSand: '#d9b978', inner: '#256c3e', innerHi: '#349456', ring: 'rgba(125, 211, 252, 0.25)' },
+  desierto: { shore: '#fde68a', wetSand: '#e2bd64', inner: '#d99b26', innerHi: '#f5be41', ring: 'rgba(250, 204, 21, 0.24)' },
+  volcanica: { shore: '#78716c', wetSand: '#57534e', inner: '#292524', innerHi: '#44403c', ring: 'rgba(249, 115, 22, 0.24)' },
+  minera: { shore: '#a8a29e', wetSand: '#78716c', inner: '#44403c', innerHi: '#57534e', ring: 'rgba(148, 163, 184, 0.24)' },
+  chatarra: { shore: '#c2b280', wetSand: '#96875b', inner: '#3f4d5e', innerHi: '#526378', ring: 'rgba(56, 189, 248, 0.24)' },
+  pirata: { shore: '#e7c687', wetSand: '#b8945a', inner: '#5c2626', innerHi: '#783232', ring: 'rgba(225, 29, 72, 0.26)' },
+  pradera: { shore: '#f3d999', wetSand: '#d4b472', inner: '#2e8b4e', innerHi: '#4ade80', ring: 'rgba(74, 222, 128, 0.24)' },
+  abisal: { shore: '#818cf8', wetSand: '#4f46e5', inner: '#1e1b4b', innerHi: '#312e81', ring: 'rgba(192, 132, 252, 0.30)' },
+  zombie: { shore: '#9ca3af', wetSand: '#6b7280', inner: '#1e3a2f', innerHi: '#3f6212', ring: 'rgba(132, 204, 22, 0.28)' },
+  glaciar: { shore: '#e0f2fe', wetSand: '#7dd3fc', inner: '#bae6fd', innerHi: '#f0f9ff', ring: 'rgba(186, 230, 253, 0.34)' },
+  jungla: { shore: '#ebd59b', wetSand: '#c8ab6c', inner: '#14532d', innerHi: '#15803d', ring: 'rgba(34, 197, 94, 0.26)' },
+  celestial: { shore: '#fef9c3', wetSand: '#fde68a', inner: '#e0f2fe', innerHi: '#fef08a', ring: 'rgba(253, 224, 71, 0.32)' },
+  niebla_maldita: { shore: '#94a3b8', wetSand: '#475569', inner: '#1e293b', innerHi: '#334155', ring: 'rgba(148, 163, 184, 0.30)' },
+};
+
+const OCEAN_SCREEN_STOPS: Record<'swim' | 'danger' | 'storm' | 'night' | 'day', readonly GradientStop[]> = {
+  swim: [[0, '#0a4866'], [1, '#041a29']],
+  danger: [[0, '#0f3642'], [1, '#05151e']],
+  storm: [[0, '#09314a'], [1, '#041421']],
+  night: [[0, '#0b3c58'], [1, '#061d2e']],
+  day: [[0, '#0f5478'], [1, '#061d2e']],
+};
+
+const CURSED_FOG_SCREEN_STOPS: readonly GradientStop[] = [
+  [0, 'rgba(30, 41, 59, 0.06)'],
+  [1, 'rgba(15, 23, 42, 0.44)'],
+];
+
+const SWIM_VIGNETTE_STOPS: readonly GradientStop[] = [
+  [0, 'rgba(0,0,0,0)'],
+  [1, 'rgba(3, 24, 38, 0.45)'],
+];
+
+const INTRO_RAFT_GLOW_STOPS: readonly GradientStop[] = [
+  [0, 'rgba(251, 191, 36, 0.34)'],
+  [1, 'rgba(56, 189, 248, 0)'],
+];
+const SHROUDED_DOME_STOPS: readonly GradientStop[] = [
+  [0, 'rgba(226, 232, 240, 0.72)'],
+  [0.55, 'rgba(148, 163, 184, 0.66)'],
+  [0.88, 'rgba(71, 85, 105, 0.56)'],
+  [1, 'rgba(56, 189, 248, 0.32)'],
+];
+const SANCTUARY_DOME_STOPS: readonly GradientStop[] = [
+  [0, 'rgba(16, 185, 129, 0.04)'],
+  [0.8, 'rgba(16, 185, 129, 0.09)'],
+  [1, 'rgba(16, 185, 129, 0)'],
+];
+const DONOR_SHELTER_GLOW_STOPS: readonly GradientStop[] = [
+  [0, 'rgba(251, 191, 36, 0.24)'],
+  [1, 'rgba(16, 185, 129, 0)'],
+];
+const DONOR_PLAYER_GLOW_STOPS: readonly GradientStop[] = [
+  [0, 'rgba(251, 191, 36, 0.34)'],
+  [1, 'rgba(16, 185, 129, 0)'],
+];
+const SZS_GLOW_STOPS: readonly GradientStop[] = [
+  [0, 'rgba(253, 224, 71, 0.4)'],
+  [1, 'rgba(253, 224, 71, 0)'],
+];
+const ABYSMAL_BOSS_STOPS: readonly GradientStop[] = [
+  [0, 'rgba(192, 38, 211, 0.34)'],
+  [1, 'rgba(2, 6, 23, 0)'],
+];
+const ABYSMAL_MINI_STOPS: readonly GradientStop[] = [
+  [0, 'rgba(6, 182, 212, 0.28)'],
+  [1, 'rgba(2, 6, 23, 0)'],
+];
+const LEVIATHAN_GLOW_STOPS = {
+  elder: [
+    [0, 'rgba(153, 27, 27, 0.32)'],
+    [1, 'rgba(6, 78, 59, 0)'],
+  ] as readonly GradientStop[],
+  baby: [
+    [0, 'rgba(56, 189, 248, 0.22)'],
+    [1, 'rgba(6, 78, 59, 0)'],
+  ] as readonly GradientStop[],
+  adult: [
+    [0, 'rgba(8, 145, 178, 0.26)'],
+    [1, 'rgba(6, 78, 59, 0)'],
+  ] as readonly GradientStop[],
+};
+const DEVIL_FRUIT_GLOW_STOPS = {
+  hielo: [
+    [0, 'rgba(56, 189, 248, 0.72)'],
+    [1, 'rgba(0, 0, 0, 0)'],
+  ] as readonly GradientStop[],
+  gravedad: [
+    [0, 'rgba(168, 85, 247, 0.75)'],
+    [1, 'rgba(0, 0, 0, 0)'],
+  ] as readonly GradientStop[],
+  onda: [
+    [0, 'rgba(251, 146, 60, 0.75)'],
+    [1, 'rgba(0, 0, 0, 0)'],
+  ] as readonly GradientStop[],
+};
+
+const COLOR_GLOW_STOPS_CACHE = new Map<string, readonly GradientStop[]>();
+function getSimpleColorGlowStops(innerHexWithAlpha: string, outerHexWithAlpha = 'rgba(0, 0, 0, 0)'): readonly GradientStop[] {
+  const key = `${innerHexWithAlpha}|${outerHexWithAlpha}`;
+  let stops = COLOR_GLOW_STOPS_CACHE.get(key);
+  if (!stops) {
+    stops = [
+      [0, innerHexWithAlpha],
+      [1, outerHexWithAlpha],
+    ];
+    COLOR_GLOW_STOPS_CACHE.set(key, stops);
+  }
+  return stops;
+}
+
+
+const CROP_BY_ID = new Map(CROPS_CATALOG.map((c) => [c.id, c]));
+const SURVIVOR_BY_ID = new Map(SURVIVORS_CATALOG.map((c) => [c.id, c]));
+const ROMANCE_BY_ID = new Map(ROMANCE_CANDIDATES.map((c) => [c.id, c]));
+const SETTLEMENT_BANNER_COLORS: Record<string, string> = {
+  dorado: '#fbbf24',
+  esmeralda: '#10b981',
+  carmesi: '#e11d48',
+  cian: '#22d3ee',
+};
+const WORLD_NPC_BADGES: Record<WorldNpcEntity['role'], string> = {
+  armero: '⚒ Armero',
+  forjador: '✧ Forjador',
+  mercader: '⚖ Mercader',
+  alquimista: '⚗ Alquimista',
+  cartografo: '🧭 Cartógrafo',
+  chatarrero: '⚙ Chatarrero',
+  hacker: '💻 Hacker',
+};
+
+const COMIC_TEXT_WIDTH_CACHE = new Map<string, number>();
+
+interface IslandGeomCache {
+  pointCount: number;
+  cos: Float32Array;
+  sin: Float32Array;
+  r: Float32Array;
+  shroudedCliffPath: Path2D | null;
+  wetSandPath: Path2D | null;
+  shorePath: Path2D | null;
+  inlandPath: Path2D | null;
+  highlightPath: Path2D | null;
+}
+
+const islandGeomCache = new WeakMap<IslandEntity, IslandGeomCache>();
+const HAS_PATH2D = typeof Path2D !== 'undefined';
+
+function getIslandGeom(isl: IslandEntity): IslandGeomCache {
+  const pts = isl.points;
+  const n = pts.length;
+  const hit = islandGeomCache.get(isl);
+  if (hit && hit.pointCount === n) return hit;
+
+  const cos = new Float32Array(n);
+  const sin = new Float32Array(n);
+  const r = new Float32Array(n);
+
+  const buildPath = (scale: number, addR: number, offsetY: number): Path2D | null => {
+    if (!HAS_PATH2D || n === 0) return null;
+    const p = new Path2D();
+    for (let i = 0; i < n; i++) {
+      const rad = r[i] * scale + addR;
+      const px = cos[i] * rad;
+      const py = sin[i] * rad + offsetY;
+      if (i === 0) p.moveTo(px, py);
+      else p.lineTo(px, py);
+    }
+    p.closePath();
+    return p;
+  };
+
+  for (let i = 0; i < n; i++) {
+    cos[i] = Math.cos(pts[i].angle);
+    sin[i] = Math.sin(pts[i].angle);
+    r[i] = pts[i].r;
+  }
+
+  const next: IslandGeomCache = {
+    pointCount: n,
+    cos,
+    sin,
+    r,
+    shroudedCliffPath: buildPath(1, 3, 26),
+    wetSandPath: buildPath(1, 4, 0),
+    shorePath: buildPath(1, 0, 0),
+    inlandPath: buildPath(0.77, 0, 0),
+    highlightPath: buildPath(0.52, 0, 0),
+  };
+  islandGeomCache.set(isl, next);
+  return next;
+}
+
+let sharedLightmapCanvas: HTMLCanvasElement | null = null;
+let sharedLightmapCtx: CanvasRenderingContext2D | null = null;
+let cachedCutoutSprite: HTMLCanvasElement | null = null;
+
+interface PooledLightEmitter {
+  sx: number;
+  sy: number;
+  cutoutRadiusPx: number;
+  cutoutAlpha: number;
+  bloomRadiusPx: number;
+  bloomAlpha: number;
+  kind: TorchLightKind;
+}
+
+const MAX_LIGHT_EMITTERS = 56;
+const LIGHT_EMITTER_POOL: PooledLightEmitter[] = Array.from({ length: MAX_LIGHT_EMITTERS }, () => ({
+  sx: 0,
+  sy: 0,
+  cutoutRadiusPx: 0,
+  cutoutAlpha: 1,
+  bloomRadiusPx: 0,
+  bloomAlpha: 0.45,
+  kind: 'ally_amber' as TorchLightKind,
+}));
+
+function getLightmapCutoutSprite(): HTMLCanvasElement | null {
+  if (cachedCutoutSprite) return cachedCutoutSprite;
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  const grad = g.createRadialGradient(64, 64, 4, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+  grad.addColorStop(0.38, 'rgba(255, 255, 255, 0.88)');
+  grad.addColorStop(0.72, 'rgba(255, 255, 255, 0.34)');
+  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  cachedCutoutSprite = c;
+  return c;
+}
+
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Minecraft-inspired chunk frontier mist rendered in world space so unloaded chunk borders
+ * dissolve smoothly into atmospheric horizon fog without popping or per-frame gradient allocations.
+ */
+function drawMinecraftChunkFogWorld(
+  ctx: CanvasRenderingContext2D,
+  camX: number,
+  camY: number,
+  viewW: number,
+  viewH: number,
+  chunkMinX: number,
+  chunkMaxX: number,
+  chunkMinY: number,
+  chunkMaxY: number,
+  time: number,
+  nightFactor: number,
+  duskFactor: number,
+  weather: WeatherType,
+  quality: GraphicsQualityMode
+): void {
+  const vLeft = camX - viewW * 0.6;
+  const vRight = camX + viewW * 0.6;
+  const vTop = camY - viewH * 0.6;
+  const vBottom = camY + viewH * 0.6;
+
+  const bandDepth = weather === 'niebla' ? 420 : 310;
+  const hasWest = vLeft < chunkMinX + bandDepth;
+  const hasEast = vRight > chunkMaxX - bandDepth;
+  const hasNorth = vTop < chunkMinY + bandDepth;
+  const hasSouth = vBottom > chunkMaxY - bandDepth;
+  if (!hasWest && !hasEast && !hasNorth && !hasSouth) return;
+
+  // Dynamic horizon fog color harmonized with day/dusk/night & fog weather
+  let r = 132;
+  let g = 176;
+  let b = 201;
+  if (weather === 'niebla') {
+    r = 186;
+    g = 204;
+    b = 219;
+  } else if (weather === 'tormenta') {
+    r = 38;
+    g = 62;
+    b = 84;
+  } else if (duskFactor > 0.08) {
+    r = Math.round(r + (176 - r) * duskFactor * 0.65);
+    g = Math.round(g + (116 - g) * duskFactor * 0.65);
+    b = Math.round(b + (118 - b) * duskFactor * 0.65);
+  }
+  if (nightFactor > 0.02) {
+    const nr = weather === 'niebla' ? 16 : 6;
+    const ng = weather === 'niebla' ? 28 : 13;
+    const nb = weather === 'niebla' ? 46 : 28;
+    r = Math.round(r + (nr - r) * nightFactor);
+    g = Math.round(g + (ng - g) * nightFactor);
+    b = Math.round(b + (nb - b) * nightFactor);
+  }
+
+  const solidFog = `rgba(${r}, ${g}, ${b}, 0.96)`;
+  const bandSteps = quality === 'bajo' ? 3 : 5;
+
+  // 1. Solid outer void beyond loaded chunks
+  ctx.fillStyle = solidFog;
+  if (vLeft < chunkMinX) {
+    ctx.fillRect(vLeft, vTop, chunkMinX - vLeft + 4, vBottom - vTop);
+  }
+  if (vRight > chunkMaxX) {
+    ctx.fillRect(chunkMaxX - 4, vTop, vRight - chunkMaxX + 4, vBottom - vTop);
+  }
+  const innerL = Math.max(vLeft, chunkMinX - 2);
+  const innerR = Math.min(vRight, chunkMaxX + 2);
+  if (innerR > innerL) {
+    if (vTop < chunkMinY) {
+      ctx.fillRect(innerL, vTop, innerR - innerL, chunkMinY - vTop + 4);
+    }
+    if (vBottom > chunkMaxY) {
+      ctx.fillRect(innerL, chunkMaxY - 4, innerR - innerL, vBottom - chunkMaxY + 4);
+    }
+  }
+
+  // 2. Stepped inward horizon fade strips (Minecraft-like layered fog curtain)
+  const stepW = bandDepth / bandSteps;
+  for (let i = 0; i < bandSteps; i++) {
+    const t = 1 - i / bandSteps;
+    const alpha = Math.min(0.84, t * t * (weather === 'niebla' ? 0.86 : 0.72));
+    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
+    const off0 = i * stepW;
+    if (hasWest) {
+      const bx = chunkMinX + off0;
+      ctx.fillRect(bx, Math.max(vTop, chunkMinY), stepW + 2, Math.min(vBottom, chunkMaxY) - Math.max(vTop, chunkMinY));
+    }
+    if (hasEast) {
+      const bx = chunkMaxX - off0 - stepW;
+      ctx.fillRect(bx, Math.max(vTop, chunkMinY), stepW + 2, Math.min(vBottom, chunkMaxY) - Math.max(vTop, chunkMinY));
+    }
+    if (hasNorth) {
+      const by = chunkMinY + off0;
+      ctx.fillRect(Math.max(vLeft, chunkMinX), by, Math.min(vRight, chunkMaxX) - Math.max(vLeft, chunkMinX), stepW + 2);
+    }
+    if (hasSouth) {
+      const by = chunkMaxY - off0 - stepW;
+      ctx.fillRect(Math.max(vLeft, chunkMinX), by, Math.min(vRight, chunkMaxX) - Math.max(vLeft, chunkMinX), stepW + 2);
+    }
+  }
+
+  // 3. Subtle drifting blocky mist bands along active edges (skipped on 'bajo' for peak FPS)
+  if (quality !== 'bajo') {
+    const drift = (time * 22) % 320;
+    ctx.fillStyle = `rgba(${Math.min(255, r + 24)}, ${Math.min(255, g + 24)}, ${Math.min(255, b + 24)}, ${nightFactor > 0.45 ? 0.14 : 0.22})`;
+    const spanY0 = Math.max(vTop, chunkMinY) - drift;
+    const spanY1 = Math.min(vBottom, chunkMaxY);
+    if (hasWest) {
+      for (let y = spanY0; y < spanY1; y += 220) {
+        ctx.fillRect(chunkMinX - 10, y, 165, 96);
+      }
+    }
+    if (hasEast) {
+      for (let y = spanY0 + 90; y < spanY1; y += 220) {
+        ctx.fillRect(chunkMaxX - 155, y, 165, 96);
+      }
+    }
+    const spanX0 = Math.max(vLeft, chunkMinX) - drift;
+    const spanX1 = Math.min(vRight, chunkMaxX);
+    if (hasNorth) {
+      for (let x = spanX0; x < spanX1; x += 240) {
+        ctx.fillRect(x, chunkMinY - 10, 120, 130);
+      }
+    }
+    if (hasSouth) {
+      for (let x = spanX0 + 110; x < spanX1; x += 240) {
+        ctx.fillRect(x, chunkMaxY - 120, 120, 130);
+      }
+    }
+  }
+}
+
+function getEnemyTorchLightKind(e: EnemyEntity): TorchLightKind | null {
+  if (
+    e.kind === 'marine_patrol' ||
+    e.kind === 'marine_captain' ||
+    e.kind === 'marine_vice_admiral' ||
+    e.kind === 'marine_admiral' ||
+    e.kind === 'marine_fleet_admiral' ||
+    e.kind === 'gov_agent'
+  ) {
+    return 'marine_cold';
+  }
+  if (e.kind === 'rev_raider' || e.kind === 'rev_commander') {
+    return 'ally_amber';
+  }
+  if (e.kind.startsWith('abysmal_') || e.isZombie) {
+    return 'spectral_teal';
+  }
+  if (e.isBandit || e.isHacker) {
+    return 'pirate_ember';
+  }
+  return null;
+}
+
+/**
+ * Low-resolution offscreen darkness lightmap + natural faction-colored torch cutout/bloom pass.
+ * Uses a zero-allocation emitter pool, 4 cached radial sprites, and strict viewport culling to hold 50+ FPS.
+ */
+function applyDynamicNightAndTorchLighting(
+  ctx: CanvasRenderingContext2D,
+  rc: TopDownRenderContext,
+  width: number,
+  height: number,
+  camX: number,
+  camY: number,
+  zoom: number,
+  time: number,
+  nightFactor: number,
+  duskFactor: number,
+  weather: WeatherType,
+  quality: GraphicsQualityMode,
+  culledIslands: IslandEntity[]
+): void {
+  const inCursedFog = isCursedFogOceanAt(rc.player.x, rc.player.y);
+  const weatherDark = weather === 'niebla' ? 0.16 : weather === 'tormenta' ? 0.18 : 0;
+  const duskDark = duskFactor * 0.22;
+  const maxNightDark = quality === 'bajo' ? 0.66 : 0.77;
+  const darknessAlpha = Math.min(0.82, nightFactor * maxNightDark + duskDark + weatherDark + (inCursedFog ? 0.18 : 0));
+
+  const bloomIntensity = Math.min(
+    0.82,
+    nightFactor * 0.62 + duskFactor * 0.28 + (weather === 'niebla' ? 0.22 : 0) + (inCursedFog ? 0.16 : 0)
+  );
+  if (darknessAlpha <= 0.05 && bloomIntensity <= 0.07) return;
+
+  const halfSize = getRaftHalfSize(rc.raft.level);
+  const shipTorches = getPlayerVesselTorchOffsets(rc.raft.level, halfSize);
+  const cosShip = Math.cos(rc.raft.angle);
+  const sinShip = Math.sin(rc.raft.angle);
+  const flicker = quality === 'bajo' ? 1 : 0.94 + Math.sin(time * 9.5) * 0.06;
+
+  const pTorchWorldX = rc.player.x + Math.cos(rc.player.angle) * 11 - Math.sin(rc.player.angle) * -10;
+  const pTorchWorldY = rc.player.y + Math.sin(rc.player.angle) * 11 + Math.cos(rc.player.angle) * -10;
+
+  const halfW = width * 0.5;
+  const halfH = height * 0.5;
+  const adaptiveMaxEmitters = rc.adaptivePerf?.maxLightEmitters;
+  const baseMaxEmitters = quality === 'bajo' ? 24 : MAX_LIGHT_EMITTERS;
+  const maxEmitters = Math.min(
+    MAX_LIGHT_EMITTERS,
+    typeof adaptiveMaxEmitters === 'number' ? Math.min(baseMaxEmitters, adaptiveMaxEmitters) : baseMaxEmitters
+  );
+  let lightCount = 0;
+
+  const pushLight = (
+    wx: number,
+    wy: number,
+    cutoutRadiusWorld: number,
+    cutoutAlpha: number,
+    bloomRadiusWorld: number,
+    bloomAlpha: number,
+    kind: TorchLightKind
+  ): void => {
+    if (lightCount >= maxEmitters) return;
+    const sx = halfW + (wx - camX) * zoom;
+    const sy = halfH + (wy - camY) * zoom;
+    const cRadPx = cutoutRadiusWorld * zoom;
+    const bRadPx = bloomRadiusWorld * zoom;
+    const maxR = Math.max(cRadPx, bRadPx);
+    if (sx + maxR < 0 || sx - maxR > width || sy + maxR < 0 || sy - maxR > height) return;
+    const slot = LIGHT_EMITTER_POOL[lightCount++];
+    slot.sx = sx;
+    slot.sy = sy;
+    slot.cutoutRadiusPx = cRadPx;
+    slot.cutoutAlpha = cutoutAlpha;
+    slot.bloomRadiusPx = bRadPx;
+    slot.bloomAlpha = bloomAlpha;
+    slot.kind = kind;
+  };
+
+  // 1. Player hand torch (warm amber-gold)
+  pushLight(
+    pTorchWorldX,
+    pTorchWorldY,
+    (rc.player.swimming ? 175 : 235) * flicker,
+    1,
+    132 * flicker,
+    0.54,
+    'ally_amber'
+  );
+
+  // 2. Player ship bow & stern torches (warm amber-gold)
+  const shipCutoutR = (rc.raft.level >= 7 ? 245 : rc.raft.level >= 3 ? 210 : 175) * flicker;
+  const shipBloomR = (rc.raft.level >= 7 ? 148 : 116) * flicker;
+  for (let i = 0; i < shipTorches.length; i++) {
+    const [lx, ly] = shipTorches[i];
+    const wx = rc.raft.x + lx * cosShip - ly * sinShip;
+    const wy = rc.raft.y + lx * sinShip + ly * cosShip;
+    pushLight(wx, wy, shipCutoutR, 0.92, shipBloomR, 0.44, 'ally_amber');
+  }
+
+  // 3. Lit island structures (friendly = warm amber, rival/hostile = dark red-orange)
+  const structures = rc.state.islandStructures;
+  for (let i = 0; i < structures.length && lightCount < maxEmitters; i++) {
+    const st = structures[i];
+    if (st.hp !== undefined && st.hp <= 0) continue;
+    if (
+      st.kind === 'watchtower' ||
+      st.kind === 'forge_gate' ||
+      st.kind === 'hq' ||
+      st.kind === 'shelter' ||
+      st.kind === 'nuclear_bunker' ||
+      st.kind === 'campfire' ||
+      st.kind === 'market' ||
+      st.kind === 'nuclear_reactor' ||
+      st.kind === 'settlement' ||
+      st.kind === 'blacksmith'
+    ) {
+      const friendly = isBotStructureFriendly(st, rc.state);
+      const rad =
+        st.kind === 'watchtower' || st.kind === 'forge_gate'
+          ? 310
+          : st.kind === 'hq' || st.kind === 'settlement'
+            ? 265
+            : 205;
+      pushLight(
+        st.x,
+        st.y,
+        rad,
+        0.9,
+        rad * 0.56,
+        friendly ? 0.42 : 0.4,
+        friendly ? 'ally_amber' : 'pirate_ember'
+      );
+    }
+  }
+
+  // 4. Visible island landmarks & faction posts
+  for (let i = 0; i < culledIslands.length && lightCount < maxEmitters; i++) {
+    const isl = culledIslands[i];
+    const isSpectralBiome =
+      isl.biome === 'niebla_maldita' || isl.biome === 'abisal' || isl.biome === 'zombie';
+    for (let j = 0; j < isl.nodes.length && lightCount < maxEmitters; j++) {
+      const n = isl.nodes[j];
+      if (n.depleted && n.kind !== 'mystery_monolith') continue;
+      if (n.kind === 'marine_hq' || n.kind === 'marine_checkpoint') {
+        const isHq = n.kind === 'marine_hq';
+        pushLight(
+          n.x,
+          n.y,
+          isHq ? 245 : 180,
+          0.85,
+          isHq ? 150 : 108,
+          0.44,
+          'marine_cold'
+        );
+      } else if (n.kind === 'pirate_camp') {
+        pushLight(n.x, n.y, 225, 0.85, 142, 0.44, 'pirate_ember');
+      } else if (n.kind === 'mystery_monolith' || n.kind === 'zombie_grave') {
+        if (!n.depleted) {
+          pushLight(n.x, n.y, 145, 0.68, 96, 0.34, 'spectral_teal');
+        }
+      } else if (
+        n.kind === 'village' ||
+        n.kind === 'fishing_post' ||
+        n.kind === 'campfire' ||
+        n.kind === 'abandoned_lighthouse'
+      ) {
+        const rad = n.kind === 'village' ? 230 : n.kind === 'abandoned_lighthouse' ? 245 : 170;
+        const lKind: TorchLightKind =
+          n.kind === 'abandoned_lighthouse' && isSpectralBiome ? 'spectral_teal' : 'ally_amber';
+        pushLight(n.x, n.y, rad, 0.78, rad * 0.54, lKind === 'spectral_teal' ? 0.34 : 0.4, lKind);
+      }
+    }
+  }
+
+  // 5. Remote multiplayer vessels & captains
+  const localClanId = rc.localClanId;
+  const localClanTag = rc.localClanTag;
+  for (const rp of rc.remotePlayers || []) {
+    if (lightCount >= maxEmitters) break;
+    const sameClan =
+      (Boolean(localClanId) && rp.clanId === localClanId) ||
+      (Boolean(localClanTag) && Boolean(rp.clanTag) && rp.clanTag === localClanTag);
+    const kind: TorchLightKind = sameClan ? 'ally_amber' : 'pirate_ember';
+    pushLight(rp.raftX, rp.raftY, 185, 0.78, 118, 0.42, kind);
+    if (!rp.onRaft) {
+      pushLight(rp.x, rp.y, 150, 0.82, 92, 0.42, kind);
+    }
+  }
+
+  // 6. World Bot Ships (Sabo / allies = warm amber; hostile pirates = dark red-orange brazier)
+  for (const bot of rc.worldBotShips || []) {
+    if (lightCount >= maxEmitters) break;
+    const isAllied = Boolean(bot.isSabo || bot.alliedWithPlayer || bot.clanTag || bot.isRevolutionary);
+    const kind: TorchLightKind = isAllied ? 'ally_amber' : 'pirate_ember';
+    pushLight(bot.x, bot.y, 195, 0.8, 126, 0.44, kind);
+    if ((bot.onLand || bot.garrisoned) && typeof bot.landAnchorX === 'number' && typeof bot.landAnchorY === 'number') {
+      pushLight(bot.landAnchorX, bot.landAnchorY, 150, 0.78, 92, 0.4, kind);
+    }
+  }
+
+  // 7. Nearby naval/ground captains, Marina patrols, bandits & spectral horrors
+  for (let i = 0; i < rc.enemies.length && lightCount < maxEmitters; i++) {
+    const e = rc.enemies[i];
+    const kind = getEnemyTorchLightKind(e);
+    if (!kind) continue;
+    const atSea = !e.onLand && !e.boardedRaft;
+    const cutoutR = e.isBoss ? 195 : atSea ? 175 : 140;
+    const bloomR = e.isBoss ? 124 : atSea ? 110 : 86;
+    const bloomAlpha = kind === 'spectral_teal' ? 0.34 : 0.42;
+    pushLight(e.x, e.y, cutoutR, e.isBoss ? 0.86 : 0.76, bloomR, bloomAlpha, kind);
+  }
+
+  if (darknessAlpha > 0.05 && typeof document !== 'undefined') {
+    const lmDiv = Math.max(6, rc.adaptivePerf?.lightmapDivider ?? 6);
+    const lmW = Math.max(40, Math.ceil(width / lmDiv));
+    const lmH = Math.max(30, Math.ceil(height / lmDiv));
+    if (!sharedLightmapCanvas) {
+      sharedLightmapCanvas = document.createElement('canvas');
+      sharedLightmapCtx = sharedLightmapCanvas.getContext('2d');
+    }
+    if (sharedLightmapCanvas && sharedLightmapCtx) {
+      if (sharedLightmapCanvas.width !== lmW || sharedLightmapCanvas.height !== lmH) {
+        sharedLightmapCanvas.width = lmW;
+        sharedLightmapCanvas.height = lmH;
+      }
+      const lctx = sharedLightmapCtx;
+      const sxScale = lmW / width;
+      const syScale = lmH / height;
+
+      lctx.globalCompositeOperation = 'source-over';
+      lctx.clearRect(0, 0, lmW, lmH);
+      lctx.fillStyle = inCursedFog
+        ? `rgba(10, 26, 30, ${darknessAlpha.toFixed(3)})`
+        : weather === 'niebla' && nightFactor < 0.35
+          ? `rgba(18, 30, 44, ${darknessAlpha.toFixed(3)})`
+          : `rgba(3, 8, 22, ${darknessAlpha.toFixed(3)})`;
+      lctx.fillRect(0, 0, lmW, lmH);
+
+      const cutout = getLightmapCutoutSprite();
+      if (cutout) {
+        lctx.globalCompositeOperation = 'destination-out';
+        for (let i = 0; i < lightCount; i++) {
+          const em = LIGHT_EMITTER_POOL[i];
+          const lx = em.sx * sxScale;
+          const ly = em.sy * syScale;
+          const rPx = em.cutoutRadiusPx * sxScale;
+          lctx.globalAlpha = em.cutoutAlpha;
+          lctx.drawImage(cutout, lx - rPx, ly - rPx, rPx * 2, rPx * 2);
+        }
+        lctx.globalAlpha = 1;
+        lctx.globalCompositeOperation = 'source-over';
+      }
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(sharedLightmapCanvas, 0, 0, width, height);
+      ctx.restore();
+    }
+  }
+
+  // Natural cached faction-colored bloom halos visible during night, dusk & mist
+  const bloomAllowed = rc.adaptivePerf ? rc.adaptivePerf.bloomEnabled : true;
+  if (bloomAllowed && bloomIntensity > 0.07) {
+    ctx.save();
+    ctx.globalCompositeOperation = quality === 'bajo' ? 'source-over' : 'lighter';
+    for (let i = 0; i < lightCount; i++) {
+      const em = LIGHT_EMITTER_POOL[i];
+      const sprite = getCachedTorchBloomSprite(em.kind);
+      if (!sprite) continue;
+      const r = em.bloomRadiusPx;
+      ctx.globalAlpha = bloomIntensity * em.bloomAlpha;
+      ctx.drawImage(sprite, em.sx - r, em.sy - r, r * 2, r * 2);
+    }
+    ctx.restore();
+  }
 }
 
 export function renderTopDownWorld(rc: TopDownRenderContext): void {
   const { ctx, width, height, camX, camY, time, shake, weather } = rc;
+  const adaptivePerf = rc.adaptivePerf;
+  const adaptiveLevel = adaptivePerf?.level ?? (rc.lowOverhead || rc.turboMode ? 2 : 0);
+  const lowOverhead = Boolean(rc.turboMode || rc.lowOverhead || adaptiveLevel >= 2);
+  const skipShadows = adaptivePerf ? !adaptivePerf.shadowEnabled : lowOverhead;
+  const animStep = adaptivePerf?.secondaryAnimStep ?? 1;
+  const secTime = animStep > 1 ? Math.floor(time * (18 / animStep)) / (18 / animStep) : time;
   const quality = rc.state.settings?.graphicsQuality || 'medio';
   const zoom = Math.max(0.35, Math.min(1.4, rc.camZoom || 1));
   const viewW = width / zoom;
   const viewH = height / zoom;
+  const chunkRadius = Math.max(
+    1,
+    Math.min(4, Math.round(rc.chunkRenderRadius ?? rc.state.settings?.chunkRenderRadius ?? DEFAULT_CHUNK_RENDER_RADIUS))
+  );
+  const pChunkX = Math.floor(rc.player.x / CHUNK_SIZE);
+  const pChunkY = Math.floor(rc.player.y / CHUNK_SIZE);
+  const chunkMinX = (pChunkX - chunkRadius) * CHUNK_SIZE;
+  const chunkMaxX = (pChunkX + chunkRadius + 1) * CHUNK_SIZE;
+  const chunkMinY = (pChunkY - chunkRadius) * CHUNK_SIZE;
+  const chunkMaxY = (pChunkY + chunkRadius + 1) * CHUNK_SIZE;
 
+  frameLowOverhead = lowOverhead || quality === 'bajo';
+  frameSkipShadows = skipShadows || quality === 'bajo';
+  frameAdaptiveLevel = adaptiveLevel;
+  try {
   ctx.save();
   if (shake > 0.05) {
     ctx.translate((Math.random() - 0.5) * shake * 10, (Math.random() - 0.5) * shake * 10);
   }
 
-  // 1. Ocean background (flat fast fill on bajo/medio for non-GPU PCs; radial gradient on alto)
-  const dayPhase = (rc.state.elapsedSeconds % 90) / 90;
-  const nightFactor = Math.max(0, Math.sin(dayPhase * Math.PI * 2 - Math.PI * 0.5) * 0.3);
+  // 1. Ocean background (longer 300s day/night cycle with prominent night darkness & golden dusk/dawn)
+  const daySourceSeconds = typeof rc.dayClock === 'number' ? rc.dayClock : rc.state.elapsedSeconds;
+  const dayPhase = (daySourceSeconds % DAY_CYCLE_SECONDS) / DAY_CYCLE_SECONDS;
+  const nightFactor =
+    dayPhase >= 0.43 && dayPhase <= 0.56
+      ? smoothstep01(0.43, 0.56, dayPhase)
+      : dayPhase > 0.56 && dayPhase < 0.86
+        ? 1
+        : dayPhase >= 0.86 && dayPhase <= 0.96
+          ? 1 - smoothstep01(0.86, 0.96, dayPhase)
+          : 0;
+  const duskFactor =
+    dayPhase >= 0.39 && dayPhase <= 0.55
+      ? Math.sin(((dayPhase - 0.39) / 0.16) * Math.PI)
+      : dayPhase >= 0.86 && dayPhase <= 0.99
+        ? Math.sin(((dayPhase - 0.86) / 0.13) * Math.PI) * 0.85
+        : 0;
 
   if (quality === 'alto') {
-    const oceanGrad = ctx.createRadialGradient(
+    const oceanVariant: 'swim' | 'danger' | 'storm' | 'night' | 'day' = rc.player.swimming
+      ? 'swim'
+      : rc.dangerousWater
+        ? 'danger'
+        : weather === 'tormenta'
+          ? 'storm'
+          : nightFactor > 0.25
+            ? 'night'
+            : 'day';
+    ctx.fillStyle = getCachedScreenRadialGradient(
+      ctx,
+      `ocean:${oceanVariant}`,
       width * 0.5,
       height * 0.5,
       80,
       width * 0.5,
       height * 0.5,
-      Math.max(width, height) * 0.78
+      Math.max(width, height) * 0.78,
+      OCEAN_SCREEN_STOPS[oceanVariant],
     );
-    if (rc.player.swimming) {
-      oceanGrad.addColorStop(0, '#0a4866');
-      oceanGrad.addColorStop(1, '#041a29');
-    } else if (rc.dangerousWater) {
-      oceanGrad.addColorStop(0, '#0f3642');
-      oceanGrad.addColorStop(1, '#05151e');
-    } else if (weather === 'tormenta') {
-      oceanGrad.addColorStop(0, '#09314a');
-      oceanGrad.addColorStop(1, '#041421');
-    } else {
-      oceanGrad.addColorStop(0, nightFactor > 0.15 ? '#0b3c58' : '#0f5478');
-      oceanGrad.addColorStop(1, '#061d2e');
-    }
-    ctx.fillStyle = oceanGrad;
   } else {
     ctx.fillStyle = rc.player.swimming
       ? '#07344b'
@@ -139,8 +901,8 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
         ? '#0a2630'
         : weather === 'tormenta'
           ? '#062336'
-          : nightFactor > 0.15
-            ? '#082c42'
+          : nightFactor > 0.35
+            ? '#061f33'
             : '#0b415e';
   }
   ctx.fillRect(0, 0, width, height);
@@ -150,33 +912,83 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
   ctx.scale(zoom, zoom);
   ctx.translate(-camX, -camY);
 
-  // 2. Ocean Currents & Fish Frenzy schools
-  drawOceanCurrents(ctx, camX, camY, viewW, viewH, time, weather, rc.dangerousWater, quality);
-  if (rc.randomEvent.active && rc.randomEvent.kind === 'fish_frenzy') {
-    drawFishFrenzySchools(ctx, rc.player.x, rc.player.y, time);
+  const cullHalfW = viewW * 0.65 + 200;
+  const cullHalfH = viewH * 0.65 + 200;
+  const viewCull = { camX, camY, halfW: cullHalfW, halfH: cullHalfH };
+
+  // 2. Cached Sea Surface Texture, Ocean Currents & Fish Frenzy schools
+  drawWorldSeaTextureLayer(ctx, camX, camY, viewW, viewH, weather, rc.dangerousWater, quality);
+  drawOceanCurrents(
+    ctx,
+    camX,
+    camY,
+    viewW,
+    viewH,
+    secTime,
+    weather,
+    rc.dangerousWater,
+    quality,
+    lowOverhead || adaptiveLevel >= 1
+  );
+  if (
+    !lowOverhead &&
+    rc.randomEvent.active &&
+    rc.randomEvent.kind === 'fish_frenzy' &&
+    Math.abs(rc.player.x - camX) <= cullHalfW + 300 &&
+    Math.abs(rc.player.y - camY) <= cullHalfH + 300
+  ) {
+    drawFishFrenzySchools(ctx, rc.player.x, rc.player.y, secTime);
   }
 
-  const offlineClaimsByIsland = new Map<string, ClaimedRoomIsland>();
-  const offlineShroudedIslands: IslandEntity[] = [];
-  for (const claim of rc.claimedIslands || []) {
-    if (!claim.online && claim.ownerId !== rc.state.playerProfile.id) {
-      offlineClaimsByIsland.set(claim.islandId, claim);
+  _frameOfflineClaimsByIsland.clear();
+  _frameOfflineShroudedIslands.length = 0;
+  let hasOfflineClaims = false;
+  if (rc.claimedIslands?.length) {
+    for (let i = 0; i < rc.claimedIslands.length; i++) {
+      const claim = rc.claimedIslands[i];
+      if (!claim.online && claim.ownerId !== rc.state.playerProfile.id) {
+        _frameOfflineClaimsByIsland.set(claim.islandId, claim);
+        hasOfflineClaims = true;
+      }
     }
   }
-  const isPointInShroudedIsland = (wx: number, wy: number): boolean =>
-    offlineShroudedIslands.some((si) => Math.hypot(wx - si.x, wy - si.y) <= si.radius + 36);
+  const offlineClaimsByIsland = hasOfflineClaims ? _frameOfflineClaimsByIsland : null;
+  const offlineShroudedIslands = _frameOfflineShroudedIslands;
+  const isPointInShroudedIsland = (wx: number, wy: number): boolean => {
+    for (let i = 0; i < offlineShroudedIslands.length; i++) {
+      const si = offlineShroudedIslands[i];
+      const dx = wx - si.x;
+      const dy = wy - si.y;
+      const rad = si.radius + 36;
+      if (dx * dx + dy * dy <= rad * rad) return true;
+    }
+    return false;
+  };
+  const chunkPad = 240;
+  const isInRenderChunks = (wx: number, wy: number, pad = chunkPad) =>
+    wx >= chunkMinX - pad && wx <= chunkMaxX + pad && wy >= chunkMinY - pad && wy <= chunkMaxY + pad;
+
+  // Build quick ID index for frame lookups (used by walls, corrals, starter forge)
+  _frameIslandsById.clear();
+  _frameCulledIslands.length = 0;
+  const islandsById = _frameIslandsById;
+  const culledIslands = _frameCulledIslands;
 
   // 3. Large Proportional Procedural Islands & Built Structures
-  for (const isl of rc.islands) {
-    const offlineClaim = offlineClaimsByIsland.get(isl.id);
+  for (let i = 0; i < rc.islands.length; i++) {
+    const isl = rc.islands[i];
+    islandsById.set(isl.id, isl);
+    const offlineClaim = offlineClaimsByIsland ? offlineClaimsByIsland.get(isl.id) : undefined;
     if (offlineClaim) offlineShroudedIslands.push(isl);
     if (
-      Math.abs(isl.x - camX) > viewW * 0.65 + isl.radius + 110 ||
-      Math.abs(isl.y - camY) > viewH * 0.65 + isl.radius + 110
+      Math.abs(isl.x - camX) > cullHalfW + isl.radius + 120 ||
+      Math.abs(isl.y - camY) > cullHalfH + isl.radius + 120 ||
+      !isInRenderChunks(isl.x, isl.y, isl.radius + 180)
     ) {
       continue;
     }
-    drawIsland(ctx, isl, rc.state, time, rc.player, rc.activeNpcChat, offlineClaim, quality);
+    culledIslands.push(isl);
+    drawIsland(ctx, isl, rc.state, time, rc.player, rc.activeNpcChat, offlineClaim, quality, viewCull);
   }
 
   const isDonorSkin = Boolean(rc.state.donorUnlocked && rc.state.donorSkinEnabled);
@@ -185,50 +997,76 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
   if (rc.compoundWalls) {
     for (const wall of rc.compoundWalls) {
       if (wall.destroyed) continue;
+      if (
+        Math.abs(wall.x - camX) > cullHalfW + 90 ||
+        Math.abs(wall.y - camY) > cullHalfH + 90 ||
+        !isInRenderChunks(wall.x, wall.y)
+      ) {
+        continue;
+      }
       if (isPointInShroudedIsland(wall.x, wall.y)) continue;
-      if (Math.abs(wall.x - camX) > viewW * 0.7 || Math.abs(wall.y - camY) > viewH * 0.7) continue;
-      drawCompoundWall(ctx, wall, rc.islands, rc.state, time);
+      ctx.save();
+      try {
+        drawCompoundWall(ctx, wall, islandsById, rc.state, time, quality);
+      } catch {
+        // Keep remaining walls rendering if one segment fails
+      } finally {
+        ctx.restore();
+      }
     }
   }
 
   for (const st of rc.state.islandStructures) {
+    if (
+      Math.abs(st.x - camX) > cullHalfW + 110 ||
+      Math.abs(st.y - camY) > cullHalfH + 110 ||
+      !isInRenderChunks(st.x, st.y)
+    ) {
+      continue;
+    }
     if (isPointInShroudedIsland(st.x, st.y)) continue;
-    if (Math.abs(st.x - camX) > viewW * 0.7 || Math.abs(st.y - camY) > viewH * 0.7) continue;
-    drawIslandStructure(
-      ctx,
-      st,
-      rc.enemies,
-      time,
-      isDonorSkin,
-      quality,
-      isBotStructureFriendly(st, rc.state),
-      rc.player
-    );
+    ctx.save();
+    try {
+      drawIslandStructure(
+        ctx,
+        st,
+        rc.enemies,
+        time,
+        isDonorSkin,
+        quality,
+        isBotStructureFriendly(st, rc.state),
+        rc.player
+      );
+    } catch {
+      // Isolate structure errors so remaining structures stay visible
+    } finally {
+      ctx.restore();
+    }
   }
 
   // Natural Portón Forja del Alba landmark on the starter island (always on land, never open ocean)
-  const starterIsl = rc.islands.find((i) => i.id === 'isl_1_0');
+  const starterIsl = islandsById.get('isl_1_0');
   if (starterIsl) {
     const gx = starterIsl.x - starterIsl.radius * 0.34;
     const gy = starterIsl.y + starterIsl.radius * 0.12;
-    if (Math.abs(gx - camX) <= viewW * 0.75 && Math.abs(gy - camY) <= viewH * 0.75) {
-      drawStarterForgeBarge(ctx, gx, gy, time);
+    if (Math.abs(gx - camX) <= cullHalfW + 120 && Math.abs(gy - camY) <= cullHalfH + 120) {
+      drawStarterForgeBarge(ctx, gx, gy, time, '⚒ PORTÓN FORJA DEL ALBA', quality);
     }
   }
 
   // Interactive World NPCs (Armeros, Forjadores, Mercaderes, Alquimistas, Cartógrafos, Chatarreros, Hackers)
   if (rc.worldNpcs) {
     for (const wNpc of rc.worldNpcs) {
+      if (Math.abs(wNpc.x - camX) > cullHalfW + 90 || Math.abs(wNpc.y - camY) > cullHalfH + 90) continue;
       if (isPointInShroudedIsland(wNpc.x, wNpc.y)) continue;
-      if (Math.abs(wNpc.x - camX) > viewW * 0.7 || Math.abs(wNpc.y - camY) > viewH * 0.7) continue;
       drawWorldNpc(ctx, wNpc, time, rc.nearbyWorldNpcId === wNpc.id);
     }
   }
 
   // AoE Island Units (villagers, guards, patrol ships)
   for (const unit of rc.state.islandUnits || []) {
+    if (Math.abs(unit.x - camX) > cullHalfW + 80 || Math.abs(unit.y - camY) > cullHalfH + 80) continue;
     if (isPointInShroudedIsland(unit.x, unit.y)) continue;
-    if (Math.abs(unit.x - camX) > viewW * 0.7 || Math.abs(unit.y - camY) > viewH * 0.7) continue;
     drawIslandUnit(ctx, unit, time);
   }
 
@@ -242,42 +1080,47 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
     : undefined;
   if (activeMission && typeof activeMission.markerX === 'number' && typeof activeMission.markerY === 'number') {
     const zRad = activeMission.targetRadius || 235;
-    const arrived = Boolean(activeMission.arrivedAtTarget);
-    ctx.save();
-    ctx.strokeStyle = arrived ? 'rgba(52, 211, 153, 0.72)' : 'rgba(34, 211, 238, 0.55)';
-    ctx.fillStyle = arrived ? 'rgba(16, 185, 129, 0.08)' : 'rgba(6, 182, 212, 0.07)';
-    ctx.lineWidth = 2.4;
-    ctx.setLineDash([12, 8]);
-    ctx.beginPath();
-    ctx.arc(activeMission.markerX, activeMission.markerY, zRad, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.font = '800 10px "Outfit", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = arrived ? '#6ee7b7' : '#67e8f9';
-    ctx.fillText(
-      arrived
-        ? `✓ EN ZONA: ${activeMission.targetZoneName || 'Objetivo de Misión'}`
-        : `⚓ ZONA DE MISIÓN (${activeMission.targetZoneName || 'Navega aquí'})`,
-      activeMission.markerX,
-      activeMission.markerY - zRad - 8
-    );
-    ctx.restore();
+    if (
+      Math.abs(activeMission.markerX - camX) <= cullHalfW + zRad + 40 &&
+      Math.abs(activeMission.markerY - camY) <= cullHalfH + zRad + 40
+    ) {
+      const arrived = Boolean(activeMission.arrivedAtTarget);
+      ctx.save();
+      ctx.strokeStyle = arrived ? 'rgba(52, 211, 153, 0.72)' : 'rgba(34, 211, 238, 0.55)';
+      ctx.fillStyle = arrived ? 'rgba(16, 185, 129, 0.08)' : 'rgba(6, 182, 212, 0.07)';
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([12, 8]);
+      ctx.beginPath();
+      ctx.arc(activeMission.markerX, activeMission.markerY, zRad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = '800 10px "Outfit", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = arrived ? '#6ee7b7' : '#67e8f9';
+      ctx.fillText(
+        arrived
+          ? `✓ EN ZONA: ${activeMission.targetZoneName || 'Objetivo de Misión'}`
+          : `⚓ ZONA DE MISIÓN (${activeMission.targetZoneName || 'Navega aquí'})`,
+        activeMission.markerX,
+        activeMission.markerY - zRad - 8
+      );
+      ctx.restore();
 
-    drawMissionEventScene(
-      ctx,
-      activeMission.markerX,
-      activeMission.markerY,
-      activeMission.eventKind || 'convoy_buoy',
-      time
-    );
+      drawMissionEventScene(
+        ctx,
+        activeMission.markerX,
+        activeMission.markerY,
+        activeMission.eventKind || 'convoy_buoy',
+        time
+      );
+    }
   }
 
   // Saved Checkpoint Beacon on Island/World
   if (rc.state.checkpoint && rc.state.checkpoint.islandId) {
     const cp = rc.state.checkpoint;
-    if (Math.abs(cp.x - camX) <= viewW * 0.65 && Math.abs(cp.y - camY) <= viewH * 0.65) {
+    if (Math.abs(cp.x - camX) <= cullHalfW && Math.abs(cp.y - camY) <= cullHalfH) {
       drawCheckpointBeacon(ctx, cp.x, cp.y, time);
     }
   }
@@ -285,7 +1128,7 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
   // Custom Player Waypoint Beacon (Magenta #e879f9)
   if (rc.state.customWaypoint) {
     const wp = rc.state.customWaypoint;
-    if (Math.abs(wp.x - camX) <= viewW * 0.72 && Math.abs(wp.y - camY) <= viewH * 0.72) {
+    if (Math.abs(wp.x - camX) <= cullHalfW && Math.abs(wp.y - camY) <= cullHalfH) {
       const pulse = 22 + Math.sin(time * 5.2) * 5;
       ctx.save();
       ctx.translate(wp.x, wp.y);
@@ -323,7 +1166,7 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
   // Island Farm Plots & Island Captive Pens
   for (const plot of rc.state.farmPlots) {
     if (plot.location !== 'island') continue;
-    if (Math.abs(plot.x - camX) > viewW * 0.65 || Math.abs(plot.y - camY) > viewH * 0.65) continue;
+    if (Math.abs(plot.x - camX) > cullHalfW || Math.abs(plot.y - camY) > cullHalfH) continue;
     drawFarmPlot(ctx, plot, plot.x, plot.y, time);
   }
 
@@ -334,7 +1177,7 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
     const progress = m.totalSec > 0 ? 1 - Math.max(0, m.remainingSec) / m.totalSec : 0.5;
     const ex = rc.raft.x + (m.targetX - rc.raft.x) * progress;
     const ey = rc.raft.y + (m.targetY - rc.raft.y) * progress;
-    if (Math.abs(ex - camX) <= viewW * 0.7 && Math.abs(ey - camY) <= viewH * 0.7) {
+    if (Math.abs(ex - camX) <= cullHalfW && Math.abs(ey - camY) <= cullHalfH) {
       ctx.save();
       ctx.translate(ex, ey);
       ctx.fillStyle = '#0f172a';
@@ -354,31 +1197,36 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
 
   // 4. Farm & Wild Island Animals
   for (const an of rc.animals) {
-    if (Math.abs(an.x - camX) > viewW * 0.65 || Math.abs(an.y - camY) > viewH * 0.65) continue;
+    if (Math.abs(an.x - camX) > cullHalfW + 90 || Math.abs(an.y - camY) > cullHalfH + 90) continue;
     drawAnimal(ctx, an, time);
   }
 
-  // 5. Water Splash Ripples (viewport culled)
-  for (const sp of rc.splashes) {
-    if (
-      Math.abs(sp.x - camX) > viewW * 0.65 + sp.maxRadius ||
-      Math.abs(sp.y - camY) > viewH * 0.65 + sp.maxRadius
-    ) {
-      continue;
+  // 5. Water Splash Ripples (viewport culled; capped/skipped under progressive relief or Turbo)
+  const maxSplashDraw = adaptivePerf?.maxSplashes ?? rc.splashes.length;
+  if (!lowOverhead && maxSplashDraw > 0) {
+    const splashStart = Math.max(0, rc.splashes.length - maxSplashDraw);
+    for (let si = splashStart; si < rc.splashes.length; si++) {
+      const sp = rc.splashes[si];
+      if (
+        Math.abs(sp.x - camX) > cullHalfW + sp.maxRadius + 40 ||
+        Math.abs(sp.y - camY) > cullHalfH + sp.maxRadius + 40
+      ) {
+        continue;
+      }
+      const t = 1 - sp.life / sp.maxLife;
+      ctx.save();
+      ctx.strokeStyle = `rgba(186, 230, 253, ${Math.max(0, 1 - t)})`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 8 + t * sp.maxRadius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
     }
-    const t = 1 - sp.life / sp.maxLife;
-    ctx.save();
-    ctx.strokeStyle = `rgba(186, 230, 253, ${Math.max(0, 1 - t)})`;
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(sp.x, sp.y, 8 + t * sp.maxRadius, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
   }
 
   // 6. Shaped Resource Drops & PvP Chests (viewport culled)
   for (const drop of rc.drops) {
-    if (Math.abs(drop.x - camX) > viewW * 0.65 || Math.abs(drop.y - camY) > viewH * 0.65) {
+    if (Math.abs(drop.x - camX) > cullHalfW + 80 || Math.abs(drop.y - camY) > cullHalfH + 80) {
       continue;
     }
     drawDrop(ctx, drop, time);
@@ -388,16 +1236,16 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
   for (const enemy of rc.enemies) {
     if (enemy.parkedBoat) {
       if (
-        Math.abs(enemy.parkedBoat.x - camX) > viewW * 0.7 ||
-        Math.abs(enemy.parkedBoat.y - camY) > viewH * 0.7
+        Math.abs(enemy.parkedBoat.x - camX) > cullHalfW + 90 ||
+        Math.abs(enemy.parkedBoat.y - camY) > cullHalfH + 90
       ) {
         continue;
       }
-      drawParkedPirateBoat(ctx, enemy.parkedBoat.x, enemy.parkedBoat.y, enemy.parkedBoat.angle, enemy.isBoss, time);
+      drawParkedPirateBoat(ctx, enemy.parkedBoat.x, enemy.parkedBoat.y, enemy.parkedBoat.angle, enemy.isBoss, time, quality);
     }
   }
   for (const boat of rc.rescueBoats || []) {
-    if (Math.abs(boat.x - camX) > viewW * 0.7 || Math.abs(boat.y - camY) > viewH * 0.7) {
+    if (Math.abs(boat.x - camX) > cullHalfW + 90 || Math.abs(boat.y - camY) > cullHalfH + 90) {
       continue;
     }
     drawRescueBoat(ctx, boat, time);
@@ -411,13 +1259,14 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
     const glowR = 54 + Math.sin(time * 5) * 6;
     ctx.save();
     ctx.translate(rc.raft.x, rc.raft.y);
-    const salvGrad = ctx.createRadialGradient(0, 0, 12, 0, 0, glowR);
-    salvGrad.addColorStop(0, 'rgba(251, 191, 36, 0.34)');
-    salvGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-    ctx.fillStyle = salvGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, glowR, 0, Math.PI * 2);
-    ctx.fill();
+    if (lowOverhead) {
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.16)';
+      ctx.beginPath();
+      ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      drawCachedRadialGlow(ctx, 0, 0, glowR, 0.22, INTRO_RAFT_GLOW_STOPS);
+    }
     ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
     ctx.lineWidth = 2;
     ctx.setLineDash([6, 4]);
@@ -431,8 +1280,8 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
     ctx.fillText('¡BALSA · TU SALVACIÓN!', 0, -glowR * 0.78);
     ctx.restore();
   }
-  drawTopDownRaft(ctx, rc.raft, rc.state, rc.enemies, time);
-  drawRaftFarmAndPens(ctx, rc.raft, rc.state, rc.islands, time);
+  drawTopDownRaft(ctx, rc.raft, rc.state, rc.enemies, time, quality);
+  drawRaftFarmAndPens(ctx, rc.raft, rc.state, islandsById, time, viewCull);
   drawCrewOnRaft(ctx, rc.raft, rc.state, time, rc.player, rc.activeNpcChat, rc.npcLiveStates);
 
   // 9. Territorial Boss Zones + Skinned & Shaped Enemies + 3s Steal Timer Ring
@@ -444,9 +1293,12 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
       !enemy.bountyId &&
       !enemy.storyMissionId
     ) {
-      const distPlayerToZone = Math.hypot(rc.player.x - enemy.homeX, rc.player.y - enemy.homeY);
-      if (distPlayerToZone <= enemy.territoryRadius + 460) {
-        const inside = distPlayerToZone <= enemy.territoryRadius;
+      const dxZ = rc.player.x - enemy.homeX;
+      const dyZ = rc.player.y - enemy.homeY;
+      const d2Z = dxZ * dxZ + dyZ * dyZ;
+      const maxRange = enemy.territoryRadius + 460;
+      if (d2Z <= maxRange * maxRange) {
+        const inside = d2Z <= enemy.territoryRadius * enemy.territoryRadius;
         ctx.save();
         ctx.strokeStyle = inside ? 'rgba(244, 63, 94, 0.45)' : 'rgba(251, 113, 133, 0.24)';
         ctx.fillStyle = inside ? 'rgba(244, 63, 94, 0.05)' : 'rgba(244, 63, 94, 0.02)';
@@ -460,22 +1312,37 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
         ctx.restore();
       }
     }
-  }
-  for (const enemy of rc.enemies) {
+
+    const enemyVisualPad = enemy.radius * 3 + 140;
     if (
-      Math.abs(enemy.x - camX) > viewW * 0.72 + enemy.radius + 320 ||
-      Math.abs(enemy.y - camY) > viewH * 0.72 + enemy.radius + 320
+      Math.abs(enemy.x - camX) > cullHalfW + enemyVisualPad + 320 ||
+      Math.abs(enemy.y - camY) > cullHalfH + enemyVisualPad + 320
     ) {
       continue;
     }
     const enemyFaction = getEnemyFaction(enemy);
+    const allowObsRings = adaptivePerf?.obsRingsEnabled ?? true;
     if (!enemy.isLeviathan && enemyFaction !== 'revolutionary' && enemy.hp > 0) {
       const obsR = getEnemyObservationRadius(enemy, {
         weather,
         stealthActive: rc.state.stealthTimer > 0,
         inShelter: rc.player.inShelter,
       });
-      if (quality !== 'bajo' || Math.hypot(rc.player.x - enemy.x, rc.player.y - enemy.y) <= obsR + 280) {
+      let showObs = false;
+      if (allowObsRings) {
+        showObs = quality !== 'bajo';
+        if (!showObs) {
+          const dxO = rc.player.x - enemy.x;
+          const dyO = rc.player.y - enemy.y;
+          const maxObs = obsR + 280;
+          showObs = dxO * dxO + dyO * dyO <= maxObs * maxObs;
+        }
+      } else if (enemy.alerted) {
+        const dxO = rc.player.x - enemy.x;
+        const dyO = rc.player.y - enemy.y;
+        showObs = dxO * dxO + dyO * dyO <= 360 * 360;
+      }
+      if (showObs) {
         ctx.save();
         ctx.strokeStyle = enemy.alerted
           ? 'rgba(251, 113, 133, 0.42)'
@@ -492,24 +1359,33 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
       }
     }
     if (
-      Math.abs(enemy.x - camX) <= viewW * 0.68 + enemy.radius &&
-      Math.abs(enemy.y - camY) <= viewH * 0.68 + enemy.radius
+      Math.abs(enemy.x - camX) <= cullHalfW + enemyVisualPad &&
+      Math.abs(enemy.y - camY) <= cullHalfH + enemyVisualPad
     ) {
-      drawEnemy(ctx, enemy, time, quality);
+      drawEnemy(ctx, enemy, secTime, quality, lowOverhead);
     }
   }
 
-  // 9.7. Physical World Pirate Bot Ships & Sabo (Alba Libre) (viewport culled)
+  // 9.7. Physical World Pirate Bot Ships & Sabo (Alba Libre)
   for (const botShip of rc.worldBotShips || []) {
-    if (Math.abs(botShip.x - camX) > viewW * 0.65 || Math.abs(botShip.y - camY) > viewH * 0.65) {
+    const shipInView =
+      Math.abs(botShip.x - camX) <= cullHalfW + 160 &&
+      Math.abs(botShip.y - camY) <= cullHalfH + 160;
+    const anchorInView =
+      typeof botShip.landAnchorX === 'number' &&
+      typeof botShip.landAnchorY === 'number' &&
+      Math.abs(botShip.landAnchorX - camX) <= cullHalfW + 160 &&
+      Math.abs(botShip.landAnchorY - camY) <= cullHalfH + 160;
+    if (!shipInView && !anchorInView) {
       continue;
     }
-    drawWorldBotShip(ctx, botShip, time, quality);
+    drawWorldBotShip(ctx, botShip, secTime, quality, lowOverhead);
   }
 
   // 9.8. Shared Multiplayer Events & Remote Captains (Room Mode)
   for (const ev of rc.sharedEvents || []) {
-    const pulseR = 26 + Math.sin(time * 4.2) * 5;
+    if (Math.abs(ev.x - camX) > cullHalfW + 120 || Math.abs(ev.y - camY) > cullHalfH + 120) continue;
+    const pulseR = 26 + Math.sin(secTime * 4.2) * 5;
     ctx.save();
     ctx.strokeStyle =
       ev.kind === 'boss'
@@ -531,10 +1407,17 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
   }
 
   for (const rp of rc.remotePlayers || []) {
+    const capInView =
+      Math.abs(rp.x - camX) <= cullHalfW + 180 &&
+      Math.abs(rp.y - camY) <= cullHalfH + 180;
+    const raftInViewRemote =
+      Math.abs(rp.raftX - camX) <= cullHalfW + 180 &&
+      Math.abs(rp.raftY - camY) <= cullHalfH + 180;
+    if (!capInView && !raftInViewRemote) continue;
     const sameClan =
       (Boolean(rc.localClanId) && rp.clanId === rc.localClanId) ||
       (Boolean(rc.localClanTag) && Boolean(rp.clanTag) && rp.clanTag === rc.localClanTag);
-    drawRemoteCaptainAndVessel(ctx, rp, time, sameClan, quality);
+    drawRemoteCaptainAndVessel(ctx, rp, secTime, sameClan, quality, lowOverhead);
   }
 
   // 10. Articulated Player
@@ -549,12 +1432,15 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
 
   // 11. Projectiles & FX (viewport culled)
   for (const proj of rc.projectiles) {
-    if (Math.abs(proj.x - camX) > viewW * 0.65 || Math.abs(proj.y - camY) > viewH * 0.65) continue;
+    if (Math.abs(proj.x - camX) > cullHalfW + 80 || Math.abs(proj.y - camY) > cullHalfH + 80) continue;
     drawProjectile(ctx, proj, time);
   }
 
-  for (const slash of rc.slashes) {
-    if (Math.abs(slash.x - camX) > viewW * 0.65 || Math.abs(slash.y - camY) > viewH * 0.65) continue;
+  const maxSlashDraw = adaptivePerf?.maxSlashes ?? rc.slashes.length;
+  const slashStart = Math.max(0, rc.slashes.length - maxSlashDraw);
+  for (let si = slashStart; si < rc.slashes.length; si++) {
+    const slash = rc.slashes[si];
+    if (Math.abs(slash.x - camX) > cullHalfW + slash.reach + 40 || Math.abs(slash.y - camY) > cullHalfH + slash.reach + 40) continue;
     const t = slash.life / slash.maxLife;
     ctx.save();
     ctx.translate(slash.x, slash.y);
@@ -569,10 +1455,13 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
     ctx.restore();
   }
 
-  for (const exp of rc.explosions) {
+  const maxExpDraw = adaptivePerf?.maxExplosions ?? rc.explosions.length;
+  const expStart = Math.max(0, rc.explosions.length - maxExpDraw);
+  for (let ei = expStart; ei < rc.explosions.length; ei++) {
+    const exp = rc.explosions[ei];
     if (
-      Math.abs(exp.x - camX) > viewW * 0.68 + exp.radius ||
-      Math.abs(exp.y - camY) > viewH * 0.68 + exp.radius
+      Math.abs(exp.x - camX) > cullHalfW + exp.radius + 40 ||
+      Math.abs(exp.y - camY) > cullHalfH + exp.radius + 40
     ) {
       continue;
     }
@@ -583,91 +1472,151 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
     ctx.beginPath();
     ctx.arc(exp.x, exp.y, exp.radius * (0.35 + t * 0.65), 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#fef08a';
-    ctx.lineWidth = 3;
-    ctx.stroke();
+    if (!lowOverhead) {
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
   ctx.font = '700 12px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
-  for (const p of rc.pops) {
-    if (Math.abs(p.x - camX) > viewW * 0.65 || Math.abs(p.y - camY) > viewH * 0.65) continue;
+  const maxPopDraw = adaptivePerf?.maxPops ?? rc.pops.length;
+  const popStart = Math.max(0, rc.pops.length - maxPopDraw);
+  const skipPopShadow = lowOverhead || adaptiveLevel >= 2;
+  for (let pi = popStart; pi < rc.pops.length; pi++) {
+    const p = rc.pops[pi];
+    if (Math.abs(p.x - camX) > cullHalfW + 120 || Math.abs(p.y - camY) > cullHalfH + 120) continue;
     ctx.globalAlpha = Math.max(0, Math.min(1, p.life * 1.2));
-    ctx.fillStyle = 'rgba(4, 15, 25, 0.85)';
-    ctx.fillText(p.text, p.x + 1, p.y + 1);
+    if (!skipPopShadow) {
+      ctx.fillStyle = 'rgba(4, 15, 25, 0.85)';
+      ctx.fillText(p.text, p.x + 1, p.y + 1);
+    }
     ctx.fillStyle = p.color;
     ctx.fillText(p.text, p.x, p.y);
   }
   ctx.globalAlpha = 1;
 
   for (const c of rc.comics) {
-    if (Math.abs(c.x - camX) > viewW * 0.65 || Math.abs(c.y - camY) > viewH * 0.65) continue;
+    if (Math.abs(c.x - camX) > cullHalfW + 160 || Math.abs(c.y - camY) > cullHalfH + 120) continue;
     drawComicBubble(ctx, c);
   }
+
+  // Minecraft-style Horizon Chunk Boundary Mist (World Space)
+  drawMinecraftChunkFogWorld(
+    ctx,
+    camX,
+    camY,
+    viewW,
+    viewH,
+    chunkMinX,
+    chunkMaxX,
+    chunkMinY,
+    chunkMaxY,
+    secTime,
+    nightFactor,
+    duskFactor,
+    weather,
+    quality
+  );
 
   ctx.restore(); // end world transform
 
   // 12. Weather Particles & Atmospheric Overlay (Screen Space)
-  drawWeatherOverlay(ctx, width, height, weather, rc.lightningAlpha, time, quality);
+  drawWeatherOverlay(
+    ctx,
+    width,
+    height,
+    weather,
+    rc.lightningAlpha,
+    secTime,
+    quality,
+    lowOverhead || adaptiveLevel >= 1,
+    adaptivePerf?.weatherDensityScale
+  );
+
+  if (duskFactor > 0.04) {
+    ctx.fillStyle = `rgba(217, 119, 6, ${(duskFactor * 0.14).toFixed(3)})`;
+    ctx.fillRect(0, 0, width, height);
+  }
 
   if (isCursedFogOceanAt(rc.player.x, rc.player.y)) {
     if (quality === 'alto') {
-      const fogGrad = ctx.createRadialGradient(
+      ctx.fillStyle = getCachedScreenRadialGradient(
+        ctx,
+        'cursed_fog',
         width * 0.5,
         height * 0.5,
         Math.min(width, height) * 0.22,
         width * 0.5,
         height * 0.5,
-        Math.max(width, height) * 0.72
+        Math.max(width, height) * 0.72,
+        CURSED_FOG_SCREEN_STOPS,
       );
-      fogGrad.addColorStop(0, 'rgba(30, 41, 59, 0.06)');
-      fogGrad.addColorStop(1, 'rgba(15, 23, 42, 0.44)');
-      ctx.fillStyle = fogGrad;
     } else {
       ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
     }
     ctx.fillRect(0, 0, width, height);
   }
 
-  // Diving / Night Vignette
-  if (rc.player.swimming || nightFactor > 0.08) {
+  // Diving Vignette + Prominent Night/Fog Lightmap & Warm Ship/Player Torch Illumination
+  if (rc.player.swimming) {
     if (quality === 'alto') {
-      const vig = ctx.createRadialGradient(
+      ctx.fillStyle = getCachedScreenRadialGradient(
+        ctx,
+        'vig:swim',
         width * 0.5,
         height * 0.5,
         Math.min(width, height) * 0.28,
         width * 0.5,
         height * 0.5,
-        Math.max(width, height) * 0.74
+        Math.max(width, height) * 0.74,
+        SWIM_VIGNETTE_STOPS,
       );
-      vig.addColorStop(0, 'rgba(0,0,0,0)');
-      vig.addColorStop(
-        1,
-        rc.player.swimming
-          ? 'rgba(3, 24, 38, 0.45)'
-          : `rgba(2, 10, 22, ${nightFactor * 0.52})`
-      );
-      ctx.fillStyle = vig;
     } else {
-      ctx.fillStyle = rc.player.swimming
-        ? 'rgba(3, 24, 38, 0.22)'
-        : `rgba(2, 10, 22, ${nightFactor * 0.28})`;
+      ctx.fillStyle = 'rgba(3, 24, 38, 0.24)';
     }
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  applyDynamicNightAndTorchLighting(
+    ctx,
+    rc,
+    width,
+    height,
+    camX,
+    camY,
+    zoom,
+    time,
+    nightFactor,
+    duskFactor,
+    weather,
+    quality,
+    culledIslands
+  );
+
+  // Subtle depth-of-horizon mist frame when rendering tight chunk radius or fog weather
+  if (weather === 'niebla' || chunkRadius <= 1) {
+    ctx.fillStyle =
+      nightFactor > 0.4
+        ? `rgba(15, 23, 42, ${weather === 'niebla' ? 0.14 : 0.08})`
+        : `rgba(203, 213, 225, ${weather === 'niebla' ? 0.16 : 0.08})`;
     ctx.fillRect(0, 0, width, height);
   }
 
   const clampCompassPoint = (rawX: number, rawY: number): [number, number] => {
     let cx = Math.max(84, Math.min(width - 84, rawX));
     let cy = Math.max(58, Math.min(height - 128, rawY));
-    // Clear top-right Minimap + Log Pose widget (width - 134 .. width, 0 .. 176)
-    if (cx > width - 146 && cy < 182) {
-      if (height > 320) cy = 186;
-      else cx = width - 150;
-    }
-    // Clear top-left consumables strip
-    if (cx < 210 && cy < 84) {
-      cy = 88;
+    if (width < height) {
+      if (cx > width - 146 && cy < 182) {
+        if (height > 320) cy = 186;
+        else cx = width - 150;
+      }
+      if (cx < 210 && cy < 84) cy = 88;
+    } else {
+      if (cx < 252 && cy < 156) cy = 160;
+      if (cx > width - 390 && cy < 58) cy = 62;
     }
     return [cx, cy];
   };
@@ -745,9 +1694,9 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
 
   // 13. Minimap Radar & Log Pose (hidden during intro cutscene for clean cinematic framing)
   if (!rc.introCutscene?.active) {
-    drawMinimap(ctx, width, rc);
+    drawMinimap(ctx, width, rc, height, adaptivePerf?.minimapStride ?? 1);
     if (rc.logPoseTarget) {
-      drawLogPoseWidget(ctx, width, rc.player, rc.logPoseTarget, time);
+      drawLogPoseWidget(ctx, width, rc.player, rc.logPoseTarget, secTime, height);
     }
   } else {
     const barH = Math.max(22, Math.min(44, Math.round(height * 0.065)));
@@ -763,6 +1712,11 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
   }
 
   ctx.restore();
+  } finally {
+    frameLowOverhead = false;
+    frameSkipShadows = false;
+    frameAdaptiveLevel = 0;
+  }
 }
 
 
@@ -774,23 +1728,15 @@ function drawIsland(
   player?: PlayerEntity,
   activeNpcChat?: ActiveNpcChatRenderInfo | null,
   offlineClaim?: ClaimedRoomIsland,
-  quality: 'bajo' | 'medio' | 'alto' = 'medio'
+  quality: 'bajo' | 'medio' | 'alto' = 'medio',
+  viewCull?: { camX: number; camY: number; halfW: number; halfH: number }
 ): void {
-  const palette = {
-    tropical: { shore: '#f3d999', wetSand: '#d9b978', inner: '#256c3e', innerHi: '#349456', ring: 'rgba(125, 211, 252, 0.25)' },
-    desierto: { shore: '#fde68a', wetSand: '#e2bd64', inner: '#d99b26', innerHi: '#f5be41', ring: 'rgba(250, 204, 21, 0.24)' },
-    volcanica: { shore: '#78716c', wetSand: '#57534e', inner: '#292524', innerHi: '#44403c', ring: 'rgba(249, 115, 22, 0.24)' },
-    minera: { shore: '#a8a29e', wetSand: '#78716c', inner: '#44403c', innerHi: '#57534e', ring: 'rgba(148, 163, 184, 0.24)' },
-    chatarra: { shore: '#c2b280', wetSand: '#96875b', inner: '#3f4d5e', innerHi: '#526378', ring: 'rgba(56, 189, 248, 0.24)' },
-    pirata: { shore: '#e7c687', wetSand: '#b8945a', inner: '#5c2626', innerHi: '#783232', ring: 'rgba(225, 29, 72, 0.26)' },
-    pradera: { shore: '#f3d999', wetSand: '#d4b472', inner: '#2e8b4e', innerHi: '#4ade80', ring: 'rgba(74, 222, 128, 0.24)' },
-    abisal: { shore: '#818cf8', wetSand: '#4f46e5', inner: '#1e1b4b', innerHi: '#312e81', ring: 'rgba(192, 132, 252, 0.30)' },
-    zombie: { shore: '#9ca3af', wetSand: '#6b7280', inner: '#1e3a2f', innerHi: '#3f6212', ring: 'rgba(132, 204, 22, 0.28)' },
-    glaciar: { shore: '#e0f2fe', wetSand: '#7dd3fc', inner: '#bae6fd', innerHi: '#f0f9ff', ring: 'rgba(186, 230, 253, 0.34)' },
-    jungla: { shore: '#ebd59b', wetSand: '#c8ab6c', inner: '#14532d', innerHi: '#15803d', ring: 'rgba(34, 197, 94, 0.26)' },
-    celestial: { shore: '#fef9c3', wetSand: '#fde68a', inner: '#e0f2fe', innerHi: '#fef08a', ring: 'rgba(253, 224, 71, 0.32)' },
-    niebla_maldita: { shore: '#94a3b8', wetSand: '#475569', inner: '#1e293b', innerHi: '#334155', ring: 'rgba(148, 163, 184, 0.30)' },
-  }[isl.biome];
+  const palette = ISLAND_BIOME_PALETTES[isl.biome];
+  const geom = getIslandGeom(isl);
+  const gCos = geom.cos;
+  const gSin = geom.sin;
+  const gR = geom.r;
+  const nPts = geom.pointCount;
 
   const isHQ = state.hqIslandId === isl.id;
   const isShrouded = Boolean(offlineClaim);
@@ -819,32 +1765,38 @@ function drawIsland(
     ctx.fillStyle = '#1e293b';
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 2;
-    ctx.beginPath();
-    isl.points.forEach((pt, idx) => {
-      const px = Math.cos(pt.angle) * (pt.r + 3);
-      const py = Math.sin(pt.angle) * (pt.r + 3) + 26;
-      if (idx === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    });
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    if (geom.shroudedCliffPath) {
+      ctx.fill(geom.shroudedCliffPath);
+      ctx.stroke(geom.shroudedCliffPath);
+    } else {
+      ctx.beginPath();
+      for (let idx = 0; idx < nPts; idx++) {
+        const px = gCos[idx] * (gR[idx] + 3);
+        const py = gSin[idx] * (gR[idx] + 3) + 26;
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
   }
 
-  // Outer shallow surf & animated foam ring
+  // Outer shallow surf & animated foam ring (quantized surf clock for smooth FPS)
+  const surfT = Math.round(time * 16) / 16;
   ctx.fillStyle = isl.isSafeZone
     ? 'rgba(16, 185, 129, 0.24)'
     : isHQ
       ? 'rgba(52, 211, 153, 0.28)'
       : palette.ring;
   ctx.beginPath();
-  isl.points.forEach((pt, idx) => {
-    const r = pt.r + 28 + Math.sin(time * 2.1 + idx) * 4;
-    const px = Math.cos(pt.angle) * r;
-    const py = Math.sin(pt.angle) * r;
+  for (let idx = 0; idx < nPts; idx++) {
+    const r = gR[idx] + 28 + Math.sin(surfT * 2.1 + idx) * 4;
+    const px = gCos[idx] * r;
+    const py = gSin[idx] * r;
     if (idx === 0) ctx.moveTo(px, py);
     else ctx.lineTo(px, py);
-  });
+  }
   ctx.closePath();
   ctx.fill();
 
@@ -852,7 +1804,6 @@ function drawIsland(
   const islControl = getIslandFactionControl(isl);
   if (!isShrouded && (islControl === 'pirate' || islControl === 'marina_gov' || isl.biome === 'pirata' || Boolean(isl.pirateRank))) {
     const watchRadius = isl.radius + 95;
-    ctx.save();
     ctx.strokeStyle =
       islControl === 'marina_gov'
         ? 'rgba(96, 165, 250, 0.42)'
@@ -863,7 +1814,6 @@ function drawIsland(
     ctx.arc(0, 0, watchRadius, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.restore();
   }
 
   ctx.strokeStyle = isl.isSafeZone
@@ -871,121 +1821,180 @@ function drawIsland(
     : 'rgba(224, 242, 254, 0.38)';
   ctx.lineWidth = isl.isSafeZone ? 3.2 : 2.5;
   ctx.beginPath();
-  isl.points.forEach((pt, idx) => {
-    const r = pt.r + 11 + Math.sin(time * 2.4 + idx * 0.7) * 2.5;
-    const px = Math.cos(pt.angle) * r;
-    const py = Math.sin(pt.angle) * r;
+  for (let idx = 0; idx < nPts; idx++) {
+    const r = gR[idx] + 11 + Math.sin(surfT * 2.4 + idx * 0.7) * 2.5;
+    const px = gCos[idx] * r;
+    const py = gSin[idx] * r;
     if (idx === 0) ctx.moveTo(px, py);
     else ctx.lineTo(px, py);
-  });
+  }
   ctx.closePath();
   ctx.stroke();
 
   if (isl.isSafeZone) {
-    ctx.save();
     ctx.strokeStyle = 'rgba(236, 253, 245, 0.6)';
     ctx.lineWidth = 2;
     ctx.setLineDash([12, 8]);
     ctx.beginPath();
     ctx.arc(0, 0, isl.radius + 36, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.restore();
+    ctx.setLineDash([]);
   } else if (isl.isMythical) {
-    ctx.save();
     ctx.strokeStyle = `rgba(253, 224, 71, ${0.42 + Math.sin(time * 2.5) * 0.2})`;
     ctx.lineWidth = 2.6;
     ctx.setLineDash([14, 6]);
     ctx.beginPath();
     ctx.arc(0, 0, isl.radius + 34, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.restore();
+    ctx.setLineDash([]);
   }
 
-  const hasActiveMarinaCheckpoint = isl.nodes.some(
-    (n) => (n.kind === 'marine_hq' || n.kind === 'marine_checkpoint') && !n.depleted
-  );
-  const hasActiveMarinaHq = isl.nodes.some(
-    (n) => n.kind === 'marine_hq' && !n.depleted
-  );
-  if (
-    (isl.factionControl === 'marina_gov' || hasActiveMarinaCheckpoint) &&
-    hasActiveMarinaCheckpoint
-  ) {
-    ctx.save();
+  let hasActiveMarinaCheckpoint = false;
+  let hasActiveMarinaHq = false;
+  for (let i = 0; i < isl.nodes.length; i++) {
+    const n = isl.nodes[i];
+    if (n.depleted) continue;
+    if (n.kind === 'marine_hq') {
+      hasActiveMarinaHq = true;
+      hasActiveMarinaCheckpoint = true;
+      break;
+    } else if (n.kind === 'marine_checkpoint') {
+      hasActiveMarinaCheckpoint = true;
+    }
+  }
+  if (hasActiveMarinaCheckpoint) {
     ctx.strokeStyle = hasActiveMarinaHq ? 'rgba(96, 165, 250, 0.85)' : 'rgba(59, 130, 246, 0.65)';
     ctx.lineWidth = hasActiveMarinaHq ? 3.2 : 2.5;
     ctx.setLineDash([10, 7]);
     ctx.beginPath();
     ctx.arc(0, 0, isl.radius * (hasActiveMarinaHq ? 0.78 : 0.66), 0, Math.PI * 2);
     ctx.stroke();
-    ctx.restore();
+    ctx.setLineDash([]);
   }
 
   // Wet shoreline rim
   ctx.fillStyle = palette.wetSand;
-  ctx.beginPath();
-  isl.points.forEach((pt, idx) => {
-    const px = Math.cos(pt.angle) * (pt.r + 4);
-    const py = Math.sin(pt.angle) * (pt.r + 4);
-    if (idx === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  });
-  ctx.closePath();
-  ctx.fill();
-
-  // Dry beach / rocky coast
-  ctx.fillStyle = palette.shore;
-  ctx.strokeStyle = isl.isSafeZone
-    ? '#34d399'
-    : isHQ
-      ? '#34d399'
-      : 'rgba(255,255,255,0.28)';
-  ctx.lineWidth = isl.isSafeZone || isHQ ? 3.5 : 2;
-  ctx.beginPath();
-  isl.points.forEach((pt, idx) => {
-    const px = Math.cos(pt.angle) * pt.r;
-    const py = Math.sin(pt.angle) * pt.r;
-    if (idx === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  });
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Subtle beach pebbles & shells (reduced on bajo quality for low-end CPUs)
-  const pebbleCount = quality === 'bajo' ? 4 : quality === 'medio' ? 8 : 14;
-  for (let s = 0; s < pebbleCount; s++) {
-    const sa = s * 0.45 + isl.x * 0.01;
-    const sr = isl.radius * (0.78 + (s % 3) * 0.05);
-    ctx.fillStyle = s % 2 === 0 ? 'rgba(120, 113, 108, 0.38)' : 'rgba(255, 255, 255, 0.45)';
+  if (geom.wetSandPath) {
+    ctx.fill(geom.wetSandPath);
+  } else {
     ctx.beginPath();
-    ctx.arc(Math.cos(sa) * sr, Math.sin(sa) * sr, 2.2 + (s % 2), 0, Math.PI * 2);
+    for (let idx = 0; idx < nPts; idx++) {
+      const px = gCos[idx] * (gR[idx] + 4);
+      const py = gSin[idx] * (gR[idx] + 4);
+      if (idx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
     ctx.fill();
   }
 
-  // Elevated inland biome terrain + contour highlight
-  ctx.fillStyle = palette.inner;
+  // Dry beach / rocky coast with single-pass cached terrain_sand texture
+  ctx.fillStyle = palette.shore;
+  if (geom.shorePath) {
+    ctx.fill(geom.shorePath);
+    if (quality !== 'bajo') {
+      applyCachedPattern(ctx, 'terrain_sand', quality, 1, geom.shorePath);
+    }
+    ctx.strokeStyle = isl.isSafeZone
+      ? '#34d399'
+      : isHQ
+        ? '#34d399'
+        : 'rgba(15, 23, 42, 0.34)';
+    ctx.lineWidth = isl.isSafeZone || isHQ ? 3.5 : 2.2;
+    ctx.stroke(geom.shorePath);
+  } else {
+    ctx.beginPath();
+    for (let idx = 0; idx < nPts; idx++) {
+      const px = gCos[idx] * gR[idx];
+      const py = gSin[idx] * gR[idx];
+      if (idx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    applyCachedPattern(ctx, 'terrain_sand', quality, 1);
+    ctx.strokeStyle = isl.isSafeZone
+      ? '#34d399'
+      : isHQ
+        ? '#34d399'
+        : 'rgba(15, 23, 42, 0.34)';
+    ctx.lineWidth = isl.isSafeZone || isHQ ? 3.5 : 2.2;
+    ctx.stroke();
+  }
+
+  // Subtle beach pebbles & shells batched into 2 paths (dark + light)
+  const pebbleCount = quality === 'bajo' ? 4 : quality === 'medio' ? 8 : 14;
+  ctx.fillStyle = 'rgba(120, 113, 108, 0.42)';
   ctx.beginPath();
-  isl.points.forEach((pt, idx) => {
-    const px = Math.cos(pt.angle) * pt.r * 0.77;
-    const py = Math.sin(pt.angle) * pt.r * 0.77;
-    if (idx === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  });
-  ctx.closePath();
+  for (let s = 0; s < pebbleCount; s += 2) {
+    const sa = s * 0.45 + isl.x * 0.01;
+    const sr = isl.radius * (0.78 + (s % 3) * 0.05);
+    const px = Math.cos(sa) * sr;
+    const py = Math.sin(sa) * sr;
+    const pr = 2.2 + (s % 2);
+    ctx.moveTo(px + pr, py);
+    ctx.arc(px, py, pr, 0, Math.PI * 2);
+  }
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
+  ctx.beginPath();
+  for (let s = 1; s < pebbleCount; s += 2) {
+    const sa = s * 0.45 + isl.x * 0.01;
+    const sr = isl.radius * (0.78 + (s % 3) * 0.05);
+    const px = Math.cos(sa) * sr;
+    const py = Math.sin(sa) * sr;
+    const pr = 2.2 + (s % 2);
+    ctx.moveTo(px + pr, py);
+    ctx.arc(px, py, pr, 0, Math.PI * 2);
+  }
   ctx.fill();
 
+  // Elevated inland biome terrain with relief rim & single-pass cached terrain_grass texture
+  if (geom.inlandPath) {
+    if (quality === 'alto') {
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+      ctx.lineWidth = 4.5;
+      ctx.stroke(geom.inlandPath);
+    }
+    ctx.fillStyle = palette.inner;
+    ctx.fill(geom.inlandPath);
+    if (quality !== 'bajo') {
+      applyCachedPattern(ctx, 'terrain_grass', quality, 1, geom.inlandPath);
+    }
+  } else {
+    ctx.beginPath();
+    for (let idx = 0; idx < nPts; idx++) {
+      const px = gCos[idx] * gR[idx] * 0.77;
+      const py = gSin[idx] * gR[idx] * 0.77;
+      if (idx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    if (quality === 'alto') {
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+      ctx.lineWidth = 4.5;
+      ctx.stroke();
+    }
+    ctx.fillStyle = palette.inner;
+    ctx.fill();
+    applyCachedPattern(ctx, 'terrain_grass', quality, 1);
+  }
+
   ctx.fillStyle = palette.innerHi;
-  ctx.globalAlpha = 0.28;
-  ctx.beginPath();
-  isl.points.forEach((pt, idx) => {
-    const px = Math.cos(pt.angle) * pt.r * 0.52;
-    const py = Math.sin(pt.angle) * pt.r * 0.52;
-    if (idx === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  });
-  ctx.closePath();
-  ctx.fill();
+  ctx.globalAlpha = 0.26;
+  if (geom.highlightPath) {
+    ctx.fill(geom.highlightPath);
+  } else {
+    ctx.beginPath();
+    for (let idx = 0; idx < nPts; idx++) {
+      const px = gCos[idx] * gR[idx] * 0.52;
+      const py = gSin[idx] * gR[idx] * 0.52;
+      if (idx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
   ctx.globalAlpha = 1;
 
   // Desert Oasis Pool or Volcanic Caldera Centerpiece
@@ -1012,13 +2021,13 @@ function drawIsland(
     // Magma cracks
     ctx.strokeStyle = '#ea580c';
     ctx.lineWidth = 2.5;
+    ctx.beginPath();
     for (let f = 0; f < 5; f++) {
       const fa = (f / 5) * Math.PI * 2 + 0.4;
-      ctx.beginPath();
       ctx.moveTo(Math.cos(fa) * 26, Math.sin(fa) * 26);
       ctx.lineTo(Math.cos(fa + 0.15) * 52, Math.sin(fa + 0.15) * 52);
-      ctx.stroke();
     }
+    ctx.stroke();
     const pulse = 0.72 + Math.sin(time * 4) * 0.28;
     ctx.fillStyle = `rgba(249, 115, 22, ${pulse})`;
     ctx.beginPath();
@@ -1038,18 +2047,13 @@ function drawIsland(
     ctx.translate(isl.x, isl.y - 22);
     const domeR = isl.radius * 1.03;
     if (quality === 'alto') {
-      const fogGrad = ctx.createRadialGradient(0, 0, domeR * 0.12, 0, 0, domeR);
-      fogGrad.addColorStop(0, 'rgba(226, 232, 240, 0.72)');
-      fogGrad.addColorStop(0.55, 'rgba(148, 163, 184, 0.66)');
-      fogGrad.addColorStop(0.88, 'rgba(71, 85, 105, 0.56)');
-      fogGrad.addColorStop(1, 'rgba(56, 189, 248, 0.32)');
-      ctx.fillStyle = fogGrad;
+      drawCachedRadialGlow(ctx, 0, 0, domeR, 0.12, SHROUDED_DOME_STOPS);
     } else {
       ctx.fillStyle = 'rgba(148, 163, 184, 0.62)';
+      ctx.beginPath();
+      ctx.arc(0, 0, domeR, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.beginPath();
-    ctx.arc(0, 0, domeR, 0, Math.PI * 2);
-    ctx.fill();
 
     // Swirling mist wisps (skip extra arcs on bajo quality)
     if (quality !== 'bajo') {
@@ -1085,7 +2089,15 @@ function drawIsland(
   if (!isShrouded) {
     for (const node of isl.nodes) {
     if (node.depleted && node.kind !== 'mystery_monolith') continue;
+    if (
+      viewCull &&
+      (Math.abs(node.x - viewCull.camX) > viewCull.halfW + 140 ||
+        Math.abs(node.y - viewCull.camY) > viewCull.halfH + 140)
+    ) {
+      continue;
+    }
     ctx.save();
+    try {
     ctx.translate(node.x, node.y);
 
     if (node.kind === 'village') {
@@ -1095,32 +2107,24 @@ function drawIsland(
       ctx.fill();
 
       // Cobblestone Plaza + stone tiles
-      ctx.fillStyle = '#78716c';
-      ctx.strokeStyle = '#57534e';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(-32, -24, 64, 48, 8);
-      ctx.fill();
-      ctx.stroke();
+      fillTexturedBox(ctx, -32, -24, 64, 48, '#78716c', 'struct_stone', quality, 8, '#57534e', 2, false);
       ctx.fillStyle = '#a8a29e';
       ctx.fillRect(-16, -10, 12, 8);
       ctx.fillRect(6, 4, 12, 8);
 
-      // House 1 (North-West) with pitched shingled roof & chimney
-      ctx.fillStyle = 'rgba(0,0,0,0.22)';
-      ctx.fillRect(-55, -51, 44, 34);
-      ctx.fillStyle = '#f5f5f4';
-      ctx.strokeStyle = '#78350f';
-      ctx.lineWidth = 2;
-      ctx.fillRect(-58, -54, 42, 32);
-      ctx.strokeRect(-58, -54, 42, 32);
-      ctx.fillStyle = '#c2410c';
+      // House 1 (North-West) with textured stucco walls, shingled pitched roof & chimney
+      fillTexturedBox(ctx, -58, -54, 42, 32, '#f5f5f4', 'struct_stone', quality, 2, '#78350f', 2);
       ctx.beginPath();
       ctx.moveTo(-62, -52);
       ctx.lineTo(-37, -72);
       ctx.lineTo(-12, -52);
       ctx.closePath();
+      ctx.fillStyle = '#c2410c';
       ctx.fill();
+      applyCachedPattern(ctx, 'struct_shingle_roof', quality, 1);
+      ctx.strokeStyle = '#7c2d12';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
       ctx.strokeStyle = '#fde68a';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
@@ -1131,42 +2135,35 @@ function drawIsland(
       ctx.fillRect(-26, -65, 6, 8);
 
       // House 2 (North-East)
-      ctx.fillStyle = 'rgba(0,0,0,0.22)';
-      ctx.fillRect(19, -49, 44, 34);
-      ctx.fillStyle = '#e7e5e4';
-      ctx.strokeStyle = '#78350f';
-      ctx.lineWidth = 2;
-      ctx.fillRect(16, -52, 42, 34);
-      ctx.strokeRect(16, -52, 42, 34);
-      ctx.fillStyle = '#0369a1';
+      fillTexturedBox(ctx, 16, -52, 42, 34, '#e7e5e4', 'struct_stone', quality, 2, '#78350f', 2);
       ctx.beginPath();
       ctx.moveTo(12, -50);
       ctx.lineTo(37, -70);
       ctx.lineTo(62, -50);
       ctx.closePath();
+      ctx.fillStyle = '#0369a1';
       ctx.fill();
+      applyCachedPattern(ctx, 'struct_shingle_roof', quality, 1);
+      ctx.strokeStyle = '#0c4a6e';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
 
-      // Tavern (South-West) with timber beams & barrels
-      ctx.fillStyle = '#fde68a';
-      ctx.strokeStyle = '#78350f';
-      ctx.fillRect(-54, 18, 44, 34);
-      ctx.strokeRect(-54, 18, 44, 34);
-      ctx.fillStyle = '#92400e';
-      ctx.fillRect(-54, 18, 44, 12);
+      // Tavern (South-West) with timber planks & barrels
+      fillTexturedBox(ctx, -54, 18, 44, 34, '#fde68a', 'struct_wood', quality, 2, '#78350f', 2);
+      fillTexturedBox(ctx, -54, 18, 44, 12, '#92400e', 'struct_shingle_roof', quality, 0, '#451a03', 1.2, false);
       ctx.fillStyle = '#b45309';
       ctx.beginPath();
       ctx.arc(-6, 44, 4.5, 0, Math.PI * 2);
       ctx.arc(-6, 33, 4.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Market Stall & Pier (East)
+      // Market Stall & Textured Wooden Pier (East)
       ctx.fillStyle = '#ef4444';
       ctx.fillRect(18, 20, 34, 18);
       ctx.fillStyle = '#fef08a';
       ctx.fillRect(24, 20, 8, 18);
       ctx.fillRect(40, 20, 8, 18);
-      ctx.fillStyle = '#92400e';
-      ctx.fillRect(54, -9, 32, 18);
+      fillTexturedBox(ctx, 54, -9, 32, 18, '#92400e', 'struct_wood', quality, 2, '#451a03', 1.5);
       ctx.fillStyle = '#78350f';
       ctx.fillRect(60, -11, 4, 22);
       ctx.fillRect(78, -11, 4, 22);
@@ -1178,10 +2175,12 @@ function drawIsland(
       const talkingToVillager = activeNpcChat?.npcId === 'aldeano';
       const merchantWorldX = node.x + 12;
       const merchantWorldY = node.y + 28;
+      const mdx = player ? player.x - merchantWorldX : 0;
+      const mdy = player ? player.y - merchantWorldY : 0;
       const merchantNearPlayer =
         talkingToVillager &&
         player &&
-        Math.hypot(player.x - merchantWorldX, player.y - merchantWorldY) < 420;
+        mdx * mdx + mdy * mdy < 176400;
       const merchantAngle =
         merchantNearPlayer && player
           ? Math.atan2(player.y - merchantWorldY, player.x - merchantWorldX)
@@ -1245,17 +2244,9 @@ function drawIsland(
       ctx.fillStyle = '#fef08a';
       ctx.fillText(node.villageName || 'Aldea', 0, -78);
     } else if (node.kind === 'fishing_post') {
-      ctx.fillStyle = 'rgba(0,0,0,0.24)';
-      ctx.fillRect(-24, -15, 34, 26);
-      ctx.fillStyle = '#92400e';
-      ctx.strokeStyle = '#fde68a';
-      ctx.lineWidth = 1.8;
-      ctx.fillRect(-26, -18, 34, 26);
-      ctx.strokeRect(-26, -18, 34, 26);
-      ctx.fillStyle = '#0369a1';
-      ctx.fillRect(-28, -22, 38, 12);
-      ctx.fillStyle = '#78350f';
-      ctx.fillRect(10, -7, 30, 14);
+      fillTexturedBox(ctx, -26, -18, 34, 26, '#92400e', 'struct_wood', quality, 2, '#fde68a', 1.8);
+      fillTexturedBox(ctx, -28, -22, 38, 12, '#0369a1', 'struct_shingle_roof', quality, 2, '#0c4a6e', 1.2, false);
+      fillTexturedBox(ctx, 10, -7, 30, 14, '#78350f', 'struct_wood', quality, 2, '#451a03', 1.3);
       ctx.fillStyle = '#facc15';
       ctx.fillRect(-20, 14, 22, 6);
       drawAnimatedNpc(ctx, {
@@ -1282,15 +2273,9 @@ function drawIsland(
       ctx.beginPath();
       ctx.arc(0, 0, 38, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#475569';
-      ctx.strokeStyle = '#94a3b8';
-      ctx.lineWidth = 2;
-      ctx.fillRect(-26, -24, 18, 14);
-      ctx.strokeRect(-26, -24, 18, 14);
-      ctx.fillRect(10, -22, 16, 22);
-      ctx.strokeRect(10, -22, 16, 22);
-      ctx.fillRect(-20, 10, 36, 12);
-      ctx.strokeRect(-20, 10, 36, 12);
+      fillTexturedBox(ctx, -26, -24, 18, 14, '#475569', 'struct_stone', quality, 2, '#94a3b8', 2);
+      fillTexturedBox(ctx, 10, -22, 16, 22, '#475569', 'struct_stone', quality, 2, '#94a3b8', 2);
+      fillTexturedBox(ctx, -20, 10, 36, 12, '#475569', 'struct_stone', quality, 2, '#94a3b8', 2);
       ctx.fillStyle = '#cbd5e1';
       ctx.beginPath();
       ctx.arc(-14, -4, 4.5, 0, Math.PI * 2);
@@ -1309,16 +2294,7 @@ function drawIsland(
       // Rotating subtle lighthouse beam
       ctx.save();
       ctx.rotate(time * 0.9);
-      const beam = ctx.createLinearGradient(0, 0, 75, 0);
-      beam.addColorStop(0, 'rgba(253, 224, 71, 0.32)');
-      beam.addColorStop(1, 'rgba(253, 224, 71, 0)');
-      ctx.fillStyle = beam;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(75, -20);
-      ctx.lineTo(75, 20);
-      ctx.closePath();
-      ctx.fill();
+      drawCachedBeamCone(ctx, 75, 20, 'rgba(253, 224, 71, 0.32)', 'rgba(253, 224, 71, 0)');
       ctx.restore();
 
       ctx.fillStyle = '#334155';
@@ -1327,11 +2303,13 @@ function drawIsland(
       ctx.beginPath();
       ctx.arc(0, 0, 22, 0, Math.PI * 2);
       ctx.fill();
+      applyCachedPattern(ctx, 'struct_stone', quality, 1);
       ctx.stroke();
       ctx.fillStyle = '#dc2626';
       ctx.beginPath();
       ctx.arc(0, 0, 15, 0, Math.PI * 2);
       ctx.fill();
+      applyCachedPattern(ctx, 'struct_stone', quality, 0.65);
       ctx.fillStyle = '#f8fafc';
       ctx.beginPath();
       ctx.arc(0, 0, 10, 0, Math.PI * 2);
@@ -1360,6 +2338,7 @@ function drawIsland(
       ctx.lineTo(-22, -12);
       ctx.quadraticCurveTo(0, -16, 32, 0);
       ctx.fill();
+      applyCachedPattern(ctx, 'wood_hull_dark', quality, 0.8);
       ctx.stroke();
       // Exposed broken ribs
       ctx.strokeStyle = '#78350f';
@@ -1382,18 +2361,8 @@ function drawIsland(
       ctx.fillStyle = '#fdba74';
       ctx.fillText('Barco Encallado', 0, -24);
     } else if (node.kind === 'abandoned_bunker') {
-      ctx.fillStyle = '#1e293b';
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.roundRect(-24, -18, 48, 36, 4);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#78350f';
-      ctx.fillRect(-10, -10, 20, 20);
-      ctx.strokeStyle = '#475569';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(-10, -10, 20, 20);
+      fillTexturedBox(ctx, -24, -18, 48, 36, '#1e293b', 'struct_tech', quality, 4, '#64748b', 2.5);
+      fillTexturedBox(ctx, -10, -10, 20, 20, '#78350f', 'struct_tech', quality, 2, '#475569', 1.5, false);
       ctx.fillStyle = '#22d3ee';
       ctx.beginPath();
       ctx.arc(14, -10, 3, 0, Math.PI * 2);
@@ -1405,25 +2374,28 @@ function drawIsland(
     } else if (node.kind === 'pirate_camp') {
       const rank = node.pirateRank || isl.pirateRank || 'F';
       const rankMeta = getPirateRankInfo(rank);
-      ctx.fillStyle = 'rgba(0,0,0,0.34)';
-      ctx.fillRect(-38, -28, 76, 58);
 
       // Fortified Pirate HQ walls & corner towers
-      ctx.fillStyle = '#450a0a';
-      ctx.strokeStyle = rankMeta.color;
-      ctx.lineWidth = rank === 'S' || rank === 'SS' || rank === 'SSS' ? 3.2 : 2.5;
-      ctx.beginPath();
-      ctx.roundRect(-36, -28, 72, 56, 6);
-      ctx.fill();
-      ctx.stroke();
+      fillTexturedBox(
+        ctx,
+        -36,
+        -28,
+        72,
+        56,
+        '#450a0a',
+        'struct_stone',
+        quality,
+        6,
+        rankMeta.color,
+        rank === 'S' || rank === 'SS' || rank === 'SSS' ? 3.2 : 2.5
+      );
 
-      ctx.fillStyle = '#1f2937';
-      ctx.fillRect(-38, -30, 12, 12);
-      ctx.fillRect(26, -30, 12, 12);
-      ctx.fillRect(-38, 18, 12, 12);
-      ctx.fillRect(26, 18, 12, 12);
+      fillTexturedBox(ctx, -38, -30, 12, 12, '#1f2937', 'struct_tech', quality, 2, rankMeta.color, 1.2, false);
+      fillTexturedBox(ctx, 26, -30, 12, 12, '#1f2937', 'struct_tech', quality, 2, rankMeta.color, 1.2, false);
+      fillTexturedBox(ctx, -38, 18, 12, 12, '#1f2937', 'struct_tech', quality, 2, rankMeta.color, 1.2, false);
+      fillTexturedBox(ctx, 26, 18, 12, 12, '#1f2937', 'struct_tech', quality, 2, rankMeta.color, 1.2, false);
 
-      // Skull Emblem
+      // Skull Emblem & Pirate Braziers
       ctx.fillStyle = '#f8fafc';
       ctx.beginPath();
       ctx.arc(0, -2, 8.5, 0, Math.PI * 2);
@@ -1431,6 +2403,8 @@ function drawIsland(
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(-4, -5, 2.5, 2.5);
       ctx.fillRect(1.5, -5, 2.5, 2.5);
+      drawVesselLanternSconce(ctx, -28, 21, time, quality, 'pirate_ember', 0.5);
+      drawVesselLanternSconce(ctx, 28, 21, time, quality, 'pirate_ember', 2.2);
 
       // Rank Banner & Label
       ctx.fillStyle = rankMeta.color;
@@ -1461,7 +2435,6 @@ function drawIsland(
         ctx.fill();
         ctx.stroke();
       } else {
-        // Soft ground shadow
         ctx.fillStyle = 'rgba(0,0,0,0.24)';
         ctx.beginPath();
         ctx.ellipse(4, 5, 20, 16, 0, 0, Math.PI * 2);
@@ -1470,7 +2443,6 @@ function drawIsland(
         ctx.beginPath();
         ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
         ctx.fill();
-        // Coconuts under tropical fronds
         if (isl.biome === 'tropical') {
           ctx.fillStyle = '#451a03';
           ctx.beginPath();
@@ -1478,8 +2450,9 @@ function drawIsland(
           ctx.arc(4, 3, 2.6, 0, Math.PI * 2);
           ctx.fill();
         }
+        const wind = quality !== 'bajo' ? Math.sin(time * 1.4 + node.x * 0.015) * 0.06 : 0;
         for (let i = 0; i < 6; i++) {
-          const a = (i / 6) * Math.PI * 2 + Math.sin(time * 1.5 + i) * 0.06;
+          const a = (i / 6) * Math.PI * 2 + wind;
           ctx.fillStyle =
             isl.biome === 'glaciar'
               ? i % 2 === 0
@@ -1563,6 +2536,19 @@ function drawIsland(
       ctx.fillStyle = '#fbbf24';
       ctx.fillRect(-6, -6, 6, 6);
       ctx.fillRect(2, 1, 6, 6);
+    } else if (node.kind === 'titanium') {
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(-13, 5);
+      ctx.lineTo(-7, -12);
+      ctx.lineTo(10, -10);
+      ctx.lineTo(13, 6);
+      ctx.lineTo(0, 13);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-5, -5, 5, 5);
+      ctx.fillRect(2, 1, 5, 5);
     } else if (node.kind === 'tech_wreck') {
       const glow = 0.65 + 0.35 * Math.sin(time * 5);
       ctx.fillStyle = `rgba(34, 211, 238, ${glow * 0.25})`;
@@ -1579,19 +2565,6 @@ function drawIsland(
       ctx.fillStyle = '#22d3ee';
       ctx.fillRect(-8, -4, 6, 6);
       ctx.fillRect(2, 0, 7, 4);
-    } else if (node.kind === 'titanium') {
-      ctx.fillStyle = '#334155';
-      ctx.beginPath();
-      ctx.moveTo(-13, 5);
-      ctx.lineTo(-7, -12);
-      ctx.lineTo(10, -10);
-      ctx.lineTo(13, 6);
-      ctx.lineTo(0, 13);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(-5, -5, 5, 5);
-      ctx.fillRect(2, 1, 5, 5);
     } else if (node.kind === 'crystal') {
       const glow = 0.7 + 0.3 * Math.sin(time * 4);
       ctx.fillStyle = `rgba(192, 132, 252, ${glow * 0.35})`;
@@ -1754,33 +2727,24 @@ function drawIsland(
       ctx.arc(0, 0, 56, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#0f2942';
-      ctx.strokeStyle = '#93c5fd';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.roundRect(-42, -30, 84, 60, 7);
-      ctx.fill();
-      ctx.stroke();
+      fillTexturedBox(ctx, -42, -30, 84, 60, '#0f2942', 'struct_stone', quality, 7, '#93c5fd', 3);
 
       // Marble fortress hall & blue justice bands
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(-32, -20, 64, 40);
+      fillTexturedBox(ctx, -32, -20, 64, 40, '#e2e8f0', 'struct_stone', quality, 2, undefined, 1, false);
       ctx.fillStyle = '#1d4ed8';
       ctx.fillRect(-32, -5, 64, 10);
 
       // Corner bastion towers
-      ctx.fillStyle = '#1e3a8a';
-      ctx.strokeStyle = '#bfdbfe';
-      ctx.lineWidth = 1.6;
       for (const [tx, ty] of [[-38, -26], [26, -26], [-38, 14], [26, 14]]) {
-        ctx.fillRect(tx, ty, 12, 12);
-        ctx.strokeRect(tx, ty, 12, 12);
+        fillTexturedBox(ctx, tx, ty, 12, 12, '#1e3a8a', 'struct_tech', quality, 2, '#bfdbfe', 1.6, false);
       }
 
-      // Twin cannons
+      // Twin cannons & Naval Lanterns
       ctx.fillStyle = '#334155';
       ctx.fillRect(-16, 20, 8, 12);
       ctx.fillRect(8, 20, 8, 12);
+      drawVesselLanternSconce(ctx, -34, 22, time, quality, 'marine_cold', 0.3);
+      drawVesselLanternSconce(ctx, 34, 22, time, quality, 'marine_cold', 1.9);
 
       // Tall Marina Flagpole & Flag
       ctx.strokeStyle = '#f8fafc';
@@ -1811,18 +2775,13 @@ function drawIsland(
       }
     } else if (node.kind === 'marine_checkpoint') {
       // Puesto de Control de La Marina
-      ctx.fillStyle = '#0f2942';
-      ctx.strokeStyle = '#60a5fa';
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.roundRect(-24, -18, 48, 36, 5);
-      ctx.fill();
-      ctx.stroke();
+      fillTexturedBox(ctx, -24, -18, 48, 36, '#0f2942', 'struct_stone', quality, 5, '#60a5fa', 2.4);
 
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillRect(-16, -10, 32, 20);
+      fillTexturedBox(ctx, -16, -10, 32, 20, '#f8fafc', 'struct_stone', quality, 2, undefined, 1, false);
       ctx.fillStyle = '#1d4ed8';
       ctx.fillRect(-16, -3, 32, 6);
+      drawVesselLanternSconce(ctx, -18, 13, time, quality, 'marine_cold', 1.1);
+      drawVesselLanternSconce(ctx, 18, 13, time, quality, 'marine_cold', 2.6);
 
       // Flagpole + Marina Flag
       ctx.strokeStyle = '#cbd5e1';
@@ -1846,7 +2805,11 @@ function drawIsland(
     } else if (node.kind === 'campfire') {
       drawCampfireVisual(ctx, time, quality, '🔥 Fogata');
     }
-    ctx.restore();
+    } catch {
+      // Keep remaining island nodes rendering cleanly if a single node throws
+    } finally {
+      ctx.restore();
+    }
   }
   }
 
@@ -1862,13 +2825,23 @@ function drawIsland(
     ctx.lineWidth = 1;
     ctx.strokeRect(isl.x - 142, boxY, 284, boxH);
   }
-  const hasActiveMarinaHqLabel = isl.nodes.some(
-    (n) => n.kind === 'marine_hq' && !n.depleted
-  );
+  let hasActiveMarinaHqLabel = false;
+  let hasActiveMarinaCheckpointLabel = false;
+  for (let i = 0; i < isl.nodes.length; i++) {
+    const n = isl.nodes[i];
+    if (n.depleted) continue;
+    if (n.kind === 'marine_hq') {
+      hasActiveMarinaHqLabel = true;
+      hasActiveMarinaCheckpointLabel = true;
+      break;
+    } else if (n.kind === 'marine_checkpoint') {
+      hasActiveMarinaCheckpointLabel = true;
+    }
+  }
   const hasActiveMarina =
     isl.factionControl === 'marina_gov' ||
     hasActiveMarinaHqLabel ||
-    isl.nodes.some((n) => n.kind === 'marine_checkpoint' && !n.depleted);
+    hasActiveMarinaCheckpointLabel;
   const isRev = isl.factionControl === 'revolutionary';
   const isCG = isl.factionControl === 'cross_guild';
   ctx.font = '700 13px "Outfit", sans-serif';
@@ -1946,44 +2919,370 @@ function drawIsland(
   ctx.restore();
 }
 
+function drawProyectoNPatternOverlay(
+  ctx: CanvasRenderingContext2D,
+  rx: number,
+  ry: number,
+  dna: ProyectoNDnaPhenotype
+): void {
+  if (dna.patternStyle === 'solid') return;
+  ctx.save();
+  ctx.globalAlpha = dna.patternStyle === 'abyssal_runes' ? 0.72 : 0.56;
+  ctx.fillStyle = dna.accentTint;
+  ctx.strokeStyle = dna.accentTint;
+
+  if (dna.patternStyle === 'spotted') {
+    const spotR = Math.max(1.2, Math.min(4.2, rx * 0.14));
+    ctx.beginPath();
+    ctx.arc(-rx * 0.35, -ry * 0.32, spotR, 0, Math.PI * 2);
+    ctx.arc(rx * 0.05, ry * 0.28, spotR * 0.9, 0, Math.PI * 2);
+    ctx.arc(-rx * 0.12, -ry * 0.1, spotR * 0.75, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (dna.patternStyle === 'striped') {
+    ctx.lineWidth = Math.max(1.1, rx * 0.11);
+    for (let s = -1; s <= 1; s++) {
+      const sx = s * rx * 0.34;
+      ctx.beginPath();
+      ctx.moveTo(sx - rx * 0.08, -ry * 0.68);
+      ctx.lineTo(sx + rx * 0.08, ry * 0.68);
+      ctx.stroke();
+    }
+  } else if (dna.patternStyle === 'brindle') {
+    ctx.lineWidth = Math.max(1, rx * 0.09);
+    for (let i = -2; i <= 2; i++) {
+      const bx = i * rx * 0.22;
+      const by = (i % 2 === 0 ? -1 : 1) * ry * 0.28;
+      ctx.beginPath();
+      ctx.moveTo(bx - rx * 0.1, by);
+      ctx.lineTo(bx + rx * 0.1, by + (i % 2 === 0 ? 1.5 : -1.5));
+      ctx.stroke();
+    }
+  } else if (dna.patternStyle === 'abyssal_runes') {
+    ctx.lineWidth = Math.max(1.1, rx * 0.09);
+    ctx.beginPath();
+    ctx.moveTo(-rx * 0.36, 0);
+    ctx.lineTo(0, -ry * 0.42);
+    ctx.lineTo(rx * 0.36, 0);
+    ctx.lineTo(0, ry * 0.42);
+    ctx.closePath();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawProyectoNCrestOverlay(
+  ctx: CanvasRenderingContext2D,
+  rx: number,
+  ry: number,
+  dna: ProyectoNDnaPhenotype
+): void {
+  if (dna.crestOrSpines === 'none') return;
+  ctx.save();
+  ctx.fillStyle = dna.accentTint;
+  ctx.strokeStyle = dna.accentTint;
+
+  if (dna.crestOrSpines === 'ridge') {
+    ctx.lineWidth = Math.max(1.4, ry * 0.22);
+    ctx.beginPath();
+    ctx.moveTo(-rx * 0.62, 0);
+    ctx.lineTo(rx * 0.35, 0);
+    ctx.stroke();
+  } else if (dna.crestOrSpines === 'horns') {
+    ctx.lineWidth = Math.max(1.5, rx * 0.14);
+    ctx.beginPath();
+    ctx.moveTo(rx * 0.45, -ry * 0.48);
+    ctx.quadraticCurveTo(rx * 0.92, -ry * 1.18, rx * 0.18, -ry * 1.15);
+    ctx.moveTo(rx * 0.45, ry * 0.48);
+    ctx.quadraticCurveTo(rx * 0.92, ry * 1.18, rx * 0.18, ry * 1.15);
+    ctx.stroke();
+  } else if (dna.crestOrSpines === 'fins') {
+    ctx.globalAlpha = 0.78;
+    ctx.beginPath();
+    ctx.moveTo(0, -ry * 0.72);
+    ctx.lineTo(-rx * 0.38, -ry * 1.32);
+    ctx.lineTo(-rx * 0.48, -ry * 0.55);
+    ctx.closePath();
+    ctx.moveTo(0, ry * 0.72);
+    ctx.lineTo(-rx * 0.38, ry * 1.32);
+    ctx.lineTo(-rx * 0.48, ry * 0.55);
+    ctx.closePath();
+    ctx.fill();
+  } else if (dna.crestOrSpines === 'spines') {
+    for (let i = -1; i <= 1; i++) {
+      const sx = i * rx * 0.36;
+      ctx.beginPath();
+      ctx.moveTo(sx - rx * 0.12, -ry * 0.76);
+      ctx.lineTo(sx - rx * 0.22, -ry * 1.24);
+      ctx.lineTo(sx + rx * 0.12, -ry * 0.76);
+      ctx.moveTo(sx - rx * 0.12, ry * 0.76);
+      ctx.lineTo(sx - rx * 0.22, ry * 1.24);
+      ctx.lineTo(sx + rx * 0.12, ry * 0.76);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function drawProyectoNScarAndBiolum(
+  ctx: CanvasRenderingContext2D,
+  rx: number,
+  ry: number,
+  dna: ProyectoNDnaPhenotype,
+  time: number,
+  entityId: number
+): void {
+  if (dna.bioluminescent && frameAdaptiveLevel < 2) {
+    const pulse = 0.44 + 0.24 * Math.sin(time * 3.8 + entityId);
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    ctx.fillStyle = dna.accentTint;
+    const dotR = Math.max(1.3, Math.min(3.6, rx * 0.14));
+    ctx.beginPath();
+    ctx.arc(-rx * 0.28, -ry * 0.48, dotR, 0, Math.PI * 2);
+    ctx.arc(-rx * 0.28, ry * 0.48, dotR, 0, Math.PI * 2);
+    ctx.arc(rx * 0.26, 0, dotR * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  if (dna.scarred) {
+    ctx.save();
+    ctx.strokeStyle = '#991b1b';
+    ctx.lineWidth = Math.max(1.2, rx * 0.11);
+    ctx.beginPath();
+    ctx.moveTo(rx * 0.05, -ry * 0.56);
+    ctx.lineTo(rx * 0.48, -ry * 0.08);
+    ctx.stroke();
+    ctx.strokeStyle = '#fecaca';
+    ctx.lineWidth = Math.max(0.7, rx * 0.05);
+    ctx.beginPath();
+    ctx.moveTo(rx * 0.08, -ry * 0.52);
+    ctx.lineTo(rx * 0.45, -ry * 0.12);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawProyectoNBackMorph(
+  ctx: CanvasRenderingContext2D,
+  rx: number,
+  ry: number,
+  dna: ProyectoNDnaPhenotype,
+  time: number,
+  entityId: number,
+  baseHex: string
+): void {
+  const sway = Math.sin(time * 5.2 + entityId) * Math.max(1.8, ry * 0.28);
+  const trimCol = shiftHexColor(baseHex, dna.secondaryHueShift);
+
+  if (dna.auraStyle && dna.auraStyle !== 'none') {
+    ctx.save();
+    if (dna.auraStyle === 'embers') {
+      ctx.fillStyle = '#fb923c';
+      for (let i = 0; i < 3; i++) {
+        const a = time * 2.8 + entityId + i * 2.09;
+        ctx.globalAlpha = 0.52;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * (rx * 1.25), Math.sin(a) * (ry * 1.25), Math.max(1.2, rx * 0.11), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (dna.auraStyle === 'frost_mist') {
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.45)';
+      ctx.lineWidth = Math.max(1.1, rx * 0.08);
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(rx, ry) * 1.22, time, time + Math.PI * 1.35);
+      ctx.stroke();
+    } else if (dna.auraStyle === 'bio_spores') {
+      ctx.fillStyle = dna.accentTint;
+      for (let i = 0; i < 3; i++) {
+        const a = time * 2.1 + entityId * 0.7 + i * 2.1;
+        ctx.globalAlpha = 0.48;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * (rx * 1.2), Math.sin(a) * (ry * 1.2), Math.max(1.3, rx * 0.1), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (dna.auraStyle === 'celestial_halo') {
+      ctx.strokeStyle = dna.accentTint;
+      ctx.globalAlpha = 0.48;
+      ctx.lineWidth = Math.max(1.2, rx * 0.09);
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(rx, ry) * 1.28, -time * 1.4, -time * 1.4 + Math.PI * 1.6);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Tail behind body (-x)
+  ctx.save();
+  ctx.fillStyle = trimCol;
+  ctx.strokeStyle = dna.accentTint;
+  if (dna.tailStyle === 'whip') {
+    ctx.lineWidth = Math.max(1.6, ry * 0.22);
+    ctx.beginPath();
+    ctx.moveTo(-rx * 0.78, 0);
+    ctx.quadraticCurveTo(-rx * 1.38, sway, -rx * 1.85, -sway * 0.6);
+    ctx.stroke();
+  } else if (dna.tailStyle === 'plume') {
+    ctx.beginPath();
+    ctx.ellipse(-rx * 1.22, sway * 0.35, rx * 0.45, ry * 0.34, sway * 0.05, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (dna.tailStyle === 'spiked') {
+    ctx.lineWidth = Math.max(1.8, ry * 0.24);
+    ctx.beginPath();
+    ctx.moveTo(-rx * 0.8, 0);
+    ctx.lineTo(-rx * 1.45, sway * 0.4);
+    ctx.stroke();
+    ctx.fillStyle = dna.accentTint;
+    ctx.beginPath();
+    ctx.arc(-rx * 1.52, sway * 0.4, Math.max(2, ry * 0.28), 0, Math.PI * 2);
+    ctx.fill();
+  } else if (dna.tailStyle === 'forked') {
+    ctx.lineWidth = Math.max(1.4, ry * 0.18);
+    ctx.beginPath();
+    ctx.moveTo(-rx * 0.8, 0);
+    ctx.lineTo(-rx * 1.5, -ry * 0.42 + sway * 0.3);
+    ctx.moveTo(-rx * 0.8, 0);
+    ctx.lineTo(-rx * 1.5, ry * 0.42 + sway * 0.3);
+    ctx.stroke();
+  }
+
+  // Ears / lateral fins / frills
+  if (dna.earOrFinStyle === 'tufted') {
+    ctx.fillStyle = trimCol;
+    ctx.beginPath();
+    ctx.moveTo(rx * 0.35, -ry * 0.72);
+    ctx.lineTo(rx * 0.12, -ry * 1.25);
+    ctx.lineTo(rx * 0.58, -ry * 0.82);
+    ctx.moveTo(rx * 0.35, ry * 0.72);
+    ctx.lineTo(rx * 0.12, ry * 1.25);
+    ctx.lineTo(rx * 0.58, ry * 0.82);
+    ctx.fill();
+  } else if (dna.earOrFinStyle === 'frilled') {
+    ctx.fillStyle = dna.accentTint;
+    ctx.globalAlpha = 0.72;
+    ctx.beginPath();
+    ctx.ellipse(rx * 0.25, -ry * 0.88, rx * 0.28, ry * 0.28, -0.3, 0, Math.PI * 2);
+    ctx.ellipse(rx * 0.25, ry * 0.88, rx * 0.28, ry * 0.28, 0.3, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (dna.earOrFinStyle === 'bladed') {
+    ctx.fillStyle = dna.accentTint;
+    ctx.beginPath();
+    ctx.moveTo(rx * 0.2, -ry * 0.7);
+    ctx.lineTo(-rx * 0.25, -ry * 1.38);
+    ctx.lineTo(-rx * 0.35, -ry * 0.62);
+    ctx.moveTo(rx * 0.2, ry * 0.7);
+    ctx.lineTo(-rx * 0.25, ry * 1.38);
+    ctx.lineTo(-rx * 0.35, ry * 0.62);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawProyectoNEyesOverlay(
+  ctx: CanvasRenderingContext2D,
+  frontX: number,
+  spreadY: number,
+  dna: ProyectoNDnaPhenotype
+): void {
+  if (dna.eyeStyle === 'round') return;
+  ctx.save();
+  if (dna.eyeStyle === 'glowing') {
+    ctx.fillStyle = dna.accentTint;
+    ctx.beginPath();
+    ctx.arc(frontX, -spreadY, Math.max(1.5, spreadY * 0.5), 0, Math.PI * 2);
+    ctx.arc(frontX, spreadY, Math.max(1.5, spreadY * 0.5), 0, Math.PI * 2);
+    ctx.fill();
+  } else if (dna.eyeStyle === 'slit') {
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(frontX - 1.2, -spreadY - 1.4, 2.8, 1.4);
+    ctx.fillRect(frontX - 1.2, spreadY, 2.8, 1.4);
+  } else if (dna.eyeStyle === 'multi') {
+    ctx.fillStyle = dna.accentTint;
+    const r = Math.max(1.2, spreadY * 0.36);
+    ctx.beginPath();
+    ctx.arc(frontX, -spreadY, r, 0, Math.PI * 2);
+    ctx.arc(frontX, spreadY, r, 0, Math.PI * 2);
+    ctx.arc(frontX - 2.6, -spreadY * 0.55, r * 0.8, 0, Math.PI * 2);
+    ctx.arc(frontX - 2.6, spreadY * 0.55, r * 0.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (dna.eyeStyle === 'visored') {
+    ctx.strokeStyle = dna.accentTint;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(frontX, -spreadY * 1.1);
+    ctx.lineTo(frontX + 1.5, 0);
+    ctx.lineTo(frontX, spreadY * 1.1);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function getDnaBodyAspect(dna?: ProyectoNDnaPhenotype): { sx: number; sy: number } {
+  if (!dna) return { sx: 1, sy: 1 };
+  switch (dna.bodyMorph) {
+    case 'muscular':
+      return { sx: 1.04, sy: 1.12 };
+    case 'lithe':
+      return { sx: 1.12, sy: 0.88 };
+    case 'armored':
+      return { sx: 1.0, sy: 1.14 };
+    case 'serpentine':
+      return { sx: 1.16, sy: 0.84 };
+    default:
+      return { sx: 0.96, sy: 1.0 };
+  }
+}
+
 function drawAnimal(ctx: CanvasRenderingContext2D, a: AnimalEntity, time: number): void {
   ctx.save();
   ctx.translate(a.x, a.y);
   const colHit = a.hitT > 0;
   const ang = Math.atan2(a.vy, a.vx);
   const hop = Math.abs(Math.sin(a.gaitPhase)) * 2.2;
+  const dna = a.dnaPhenotype;
+  const hue = dna ? dna.primaryHueShift : 0;
+  const hue2 = dna ? dna.secondaryHueShift : 0;
+  const dnaScale = dna ? Math.max(0.86, Math.min(1.22, dna.scaleMult)) : 1;
+  const morph = getDnaBodyAspect(dna);
 
-  ctx.fillStyle = 'rgba(0,0,0,0.28)';
-  ctx.beginPath();
-  ctx.ellipse(2, 3, a.radius + 1, a.radius * 0.72, 0, 0, Math.PI * 2);
-  ctx.fill();
+  if (!frameSkipShadows) {
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.beginPath();
+    ctx.ellipse(2, 3, (a.radius + 1) * dnaScale, a.radius * 0.72 * dnaScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   ctx.save();
   ctx.rotate(ang);
   ctx.translate(0, -hop);
+  if (dnaScale !== 1 || morph.sx !== 1 || morph.sy !== 1) {
+    ctx.scale(dnaScale * morph.sx, dnaScale * morph.sy);
+  }
 
   if (a.kind === 'chicken') {
-    // Layered plumage, tail feathers, wing tips, comb & beak
-    ctx.fillStyle = colHit ? '#fff' : '#e2e8f0';
+    const bodyCol = colHit ? '#fff' : shiftHexColor('#f8fafc', hue);
+    const wingCol = colHit ? '#fff' : shiftHexColor('#e2e8f0', hue2);
+    if (dna && !colHit) drawProyectoNBackMorph(ctx, 7.5, 5.5, dna, time, a.id, '#f8fafc');
+    ctx.fillStyle = wingCol;
     ctx.beginPath();
     ctx.moveTo(-8, -3);
     ctx.lineTo(-12, 0);
     ctx.lineTo(-8, 3);
     ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = colHit ? '#fff' : '#f8fafc';
-    ctx.strokeStyle = '#94a3b8';
+    ctx.fillStyle = bodyCol;
+    ctx.strokeStyle = shiftHexColor('#94a3b8', hue);
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.ellipse(0, 0, 7.5, 5.5, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = '#e2e8f0';
+    ctx.fillStyle = wingCol;
     ctx.beginPath();
     ctx.ellipse(-1, -4.5, 4, 2, -0.2, 0, Math.PI * 2);
     ctx.ellipse(-1, 4.5, 4, 2, 0.2, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#ef4444';
+    ctx.fillStyle = dna ? dna.accentTint : '#ef4444';
     ctx.fillRect(3, -2, 3.5, 4);
     ctx.fillStyle = '#f59e0b';
     ctx.beginPath();
@@ -1992,21 +3291,29 @@ function drawAnimal(ctx: CanvasRenderingContext2D, a: AnimalEntity, time: number
     ctx.lineTo(7, 2);
     ctx.closePath();
     ctx.fill();
+    if (dna && !colHit) {
+      drawProyectoNPatternOverlay(ctx, 7.5, 5.5, dna);
+      drawProyectoNCrestOverlay(ctx, 7.5, 5.5, dna);
+      drawProyectoNScarAndBiolum(ctx, 7.5, 5.5, dna, time, a.id);
+      drawProyectoNEyesOverlay(ctx, 5.5, 2.2, dna);
+    }
   } else if (a.kind === 'pig') {
-    // Curly tail, floppy ears, snout & back shading
-    ctx.strokeStyle = '#f472b6';
+    const pigBody = colHit ? '#fff' : shiftHexColor('#f9a8d4', hue);
+    const pigTrim = colHit ? '#fff' : shiftHexColor('#f472b6', hue2);
+    if (dna && !colHit) drawProyectoNBackMorph(ctx, 11, 7.8, dna, time, a.id, '#f9a8d4');
+    ctx.strokeStyle = pigTrim;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.arc(-12, 0, 2.5, 0, Math.PI * 1.5);
     ctx.stroke();
-    ctx.fillStyle = colHit ? '#fff' : '#f9a8d4';
-    ctx.strokeStyle = '#db2777';
+    ctx.fillStyle = pigBody;
+    ctx.strokeStyle = shiftHexColor('#db2777', hue);
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.ellipse(0, 0, 11, 7.8, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = '#f472b6';
+    ctx.fillStyle = pigTrim;
     ctx.beginPath();
     ctx.ellipse(5, -6, 3, 2, 0.5, 0, Math.PI * 2);
     ctx.ellipse(5, 6, 3, 2, -0.5, 0, Math.PI * 2);
@@ -2015,37 +3322,49 @@ function drawAnimal(ctx: CanvasRenderingContext2D, a: AnimalEntity, time: number
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(7, -3.5, 1.5, 1.5);
     ctx.fillRect(7, 2, 1.5, 1.5);
+    if (dna && !colHit) {
+      drawProyectoNPatternOverlay(ctx, 11, 7.8, dna);
+      drawProyectoNCrestOverlay(ctx, 11, 7.8, dna);
+      drawProyectoNScarAndBiolum(ctx, 11, 7.8, dna, time, a.id);
+      drawProyectoNEyesOverlay(ctx, 7.5, 2.8, dna);
+    }
   } else if (a.kind === 'goat') {
-    ctx.fillStyle = colHit ? '#fff' : '#e7e5e4';
-    ctx.strokeStyle = '#78716c';
+    if (dna && !colHit) drawProyectoNBackMorph(ctx, 11, 6.8, dna, time, a.id, '#e7e5e4');
+    ctx.fillStyle = colHit ? '#fff' : shiftHexColor('#e7e5e4', hue);
+    ctx.strokeStyle = shiftHexColor('#78716c', hue);
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.ellipse(0, 0, 11, 6.8, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    // Sweeping horns
-    ctx.strokeStyle = '#78350f';
-    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = dna ? dna.accentTint : '#78350f';
+    ctx.lineWidth = dna?.dnaMutantTier === 'alfa' || dna?.dnaMutantTier === 'primordial' ? 2.9 : 2.4;
     ctx.beginPath();
     ctx.moveTo(6, -3);
     ctx.quadraticCurveTo(2, -9, -4, -7);
     ctx.moveTo(6, 3);
     ctx.quadraticCurveTo(2, 9, -4, 7);
     ctx.stroke();
-    ctx.fillStyle = '#d6d3d1';
+    ctx.fillStyle = shiftHexColor('#d6d3d1', hue2);
     ctx.beginPath();
     ctx.arc(9, 0, 4.2, 0, Math.PI * 2);
     ctx.fill();
+    if (dna && !colHit) {
+      drawProyectoNPatternOverlay(ctx, 11, 6.8, dna);
+      drawProyectoNCrestOverlay(ctx, 11, 6.8, dna);
+      drawProyectoNScarAndBiolum(ctx, 11, 6.8, dna, time, a.id);
+      drawProyectoNEyesOverlay(ctx, 9.5, 2.2, dna);
+    }
   } else if (a.kind === 'boar') {
-    // Dark bristled ridge, ears & curved ivory tusks
-    ctx.fillStyle = colHit ? '#fff' : '#57534e';
-    ctx.strokeStyle = '#292524';
+    if (dna && !colHit) drawProyectoNBackMorph(ctx, 13, 8.8, dna, time, a.id, '#57534e');
+    ctx.fillStyle = colHit ? '#fff' : shiftHexColor('#57534e', hue);
+    ctx.strokeStyle = shiftHexColor('#292524', hue);
     ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.ellipse(0, 0, 13, 8.8, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = '#292524';
+    ctx.fillStyle = dna ? dna.accentTint : '#292524';
     ctx.fillRect(-9, -2, 16, 4);
     ctx.fillStyle = '#fef3c7';
     ctx.beginPath();
@@ -2056,9 +3375,17 @@ function drawAnimal(ctx: CanvasRenderingContext2D, a: AnimalEntity, time: number
     ctx.lineTo(16, 6);
     ctx.lineTo(12, 2);
     ctx.fill();
+    if (dna && !colHit) {
+      drawProyectoNPatternOverlay(ctx, 13, 8.8, dna);
+      drawProyectoNCrestOverlay(ctx, 13, 8.8, dna);
+      drawProyectoNScarAndBiolum(ctx, 13, 8.8, dna, time, a.id);
+      drawProyectoNEyesOverlay(ctx, 9.5, 3, dna);
+    }
   } else if (a.kind === 'scorpion') {
-    // Jointed legs, segmented chitin carapace, twin pincers & arching stinger tail
-    ctx.strokeStyle = '#78350f';
+    const scorpBody = colHit ? '#fff' : shiftHexColor('#92400e', hue);
+    const scorpLimb = colHit ? '#fff' : shiftHexColor('#78350f', hue2);
+    if (dna && !colHit) drawProyectoNBackMorph(ctx, 10, 6.2, dna, time, a.id, '#92400e');
+    ctx.strokeStyle = scorpLimb;
     ctx.lineWidth = 1.8;
     for (let l = -1; l <= 1; l++) {
       const lx = l * 3.5;
@@ -2069,26 +3396,24 @@ function drawAnimal(ctx: CanvasRenderingContext2D, a: AnimalEntity, time: number
       ctx.lineTo(lx - 2, 11);
       ctx.stroke();
     }
-    ctx.fillStyle = colHit ? '#fff' : '#92400e';
+    ctx.fillStyle = scorpBody;
     ctx.strokeStyle = '#451a03';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.ellipse(0, 0, 10, 6.2, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    // Segmented stinger tail
-    ctx.strokeStyle = '#d97706';
+    ctx.strokeStyle = shiftHexColor('#d97706', hue);
     ctx.lineWidth = 2.8;
     ctx.beginPath();
     ctx.moveTo(-7, 0);
     ctx.quadraticCurveTo(-17, Math.sin(time * 8) * 3, -12, -9);
     ctx.stroke();
-    ctx.fillStyle = '#ef4444';
+    ctx.fillStyle = dna ? dna.accentTint : '#ef4444';
     ctx.beginPath();
     ctx.arc(-12, -9, 2.5, 0, Math.PI * 2);
     ctx.fill();
-    // Twin pincers
-    ctx.strokeStyle = '#92400e';
+    ctx.strokeStyle = scorpBody;
     ctx.lineWidth = 2.4;
     ctx.beginPath();
     ctx.moveTo(7, -4);
@@ -2096,30 +3421,272 @@ function drawAnimal(ctx: CanvasRenderingContext2D, a: AnimalEntity, time: number
     ctx.moveTo(7, 4);
     ctx.lineTo(12, 7);
     ctx.stroke();
-    ctx.fillStyle = '#b45309';
+    ctx.fillStyle = shiftHexColor('#b45309', hue2);
     ctx.beginPath();
     ctx.arc(13, -7, 3.6, 0, Math.PI * 2);
     ctx.arc(13, 7, 3.6, 0, Math.PI * 2);
     ctx.fill();
+    if (dna && !colHit) {
+      drawProyectoNPatternOverlay(ctx, 10, 6.2, dna);
+      drawProyectoNCrestOverlay(ctx, 10, 6.2, dna);
+      drawProyectoNScarAndBiolum(ctx, 10, 6.2, dna, time, a.id);
+    }
+  } else if (a.kind === 'jaguar') {
+    // Sleek Jungle Jaguar: muscular shoulders, rosette spots, long sinuous tail, fierce gold/emerald eyes
+    const jagFur = colHit ? '#fff' : shiftHexColor('#d97706', hue);
+    const jagTrim = colHit ? '#fff' : shiftHexColor('#92400e', hue2);
+    if (dna && !colHit) drawProyectoNBackMorph(ctx, 13.5, 7, dna, time, a.id, '#d97706');
+    ctx.strokeStyle = jagTrim;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(-11, 0);
+    ctx.quadraticCurveTo(-18, Math.sin(time * 6 + a.id) * 5, -22, 0);
+    ctx.stroke();
+    ctx.fillStyle = jagFur;
+    ctx.strokeStyle = '#451a03';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 13.5, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Rosette spots
+    ctx.fillStyle = '#292524';
+    ctx.beginPath();
+    ctx.arc(-5, -3, 1.8, 0, Math.PI * 2);
+    ctx.arc(1, 3.2, 1.8, 0, Math.PI * 2);
+    ctx.arc(-2, 0.5, 1.5, 0, Math.PI * 2);
+    ctx.arc(4, -2.8, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    // Head + rounded ears
+    ctx.fillStyle = jagFur;
+    ctx.beginPath();
+    ctx.arc(10, 0, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = jagTrim;
+    ctx.beginPath();
+    ctx.arc(8, -5, 2.2, 0, Math.PI * 2);
+    ctx.arc(8, 5, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = dna?.bioluminescent ? dna.accentTint : '#fde047';
+    ctx.fillRect(11, -3, 2.2, 1.8);
+    ctx.fillRect(11, 1.2, 2.2, 1.8);
+    if (dna && !colHit) {
+      drawProyectoNPatternOverlay(ctx, 13.5, 7, dna);
+      drawProyectoNCrestOverlay(ctx, 13.5, 7, dna);
+      drawProyectoNScarAndBiolum(ctx, 13.5, 7, dna, time, a.id);
+      drawProyectoNEyesOverlay(ctx, 12, 2.2, dna);
+    }
+  } else if (a.kind === 'salamander') {
+    // Volcanic Magma Salamander: splayed legs, sinuous glowing tail, dorsal ember spine
+    const salBody = colHit ? '#fff' : shiftHexColor('#9a3412', hue);
+    const salGlow = colHit ? '#fff' : shiftHexColor('#fb923c', hue2);
+    if (dna && !colHit) drawProyectoNBackMorph(ctx, 12, 6.2, dna, time, a.id, '#9a3412');
+    ctx.strokeStyle = salBody;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(5, -4);
+    ctx.lineTo(8, -10);
+    ctx.moveTo(5, 4);
+    ctx.lineTo(8, 10);
+    ctx.moveTo(-5, -4);
+    ctx.lineTo(-7, -10);
+    ctx.moveTo(-5, 4);
+    ctx.lineTo(-7, 10);
+    ctx.stroke();
+    ctx.strokeStyle = salGlow;
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(-9, 0);
+    ctx.quadraticCurveTo(-16, Math.sin(time * 7 + a.id) * 4.5, -21, 0);
+    ctx.stroke();
+    ctx.fillStyle = salBody;
+    ctx.strokeStyle = '#431407';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 12, 6.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = dna ? dna.accentTint : salGlow;
+    ctx.fillRect(-7, -1.5, 14, 3);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(8, -3, 2.2, 1.8);
+    ctx.fillRect(8, 1.2, 2.2, 1.8);
+    if (dna && !colHit) {
+      drawProyectoNPatternOverlay(ctx, 12, 6.2, dna);
+      drawProyectoNCrestOverlay(ctx, 12, 6.2, dna);
+      drawProyectoNScarAndBiolum(ctx, 12, 6.2, dna, time, a.id);
+      drawProyectoNEyesOverlay(ctx, 9, 2.2, dna);
+    }
+  } else if (a.kind === 'frost_bear') {
+    // Hulking Glacier Polar/Frost Bear: broad muscular torso, icy shoulder plates, heavy snout
+    const bearCoat = colHit ? '#fff' : shiftHexColor('#e0f2fe', hue);
+    const bearIce = colHit ? '#fff' : shiftHexColor('#38bdf8', hue2);
+    if (dna && !colHit) drawProyectoNBackMorph(ctx, 15, 10.5, dna, time, a.id, '#e0f2fe');
+    ctx.fillStyle = bearCoat;
+    ctx.strokeStyle = bearIce;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 15, 10.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Broad paws
+    ctx.fillStyle = shiftHexColor('#bae6fd', hue);
+    ctx.beginPath();
+    ctx.arc(8, -9, 3.6, 0, Math.PI * 2);
+    ctx.arc(8, 9, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+    // Rounded bear ears & icy snout
+    ctx.fillStyle = bearCoat;
+    ctx.beginPath();
+    ctx.arc(10, -6.5, 2.8, 0, Math.PI * 2);
+    ctx.arc(10, 6.5, 2.8, 0, Math.PI * 2);
+    ctx.arc(13, 0, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#0284c7';
+    ctx.fillRect(15.5, -2.5, 3, 5);
+    ctx.fillStyle = dna?.bioluminescent ? dna.accentTint : '#0ea5e9';
+    ctx.fillRect(12, -3.5, 2.2, 2);
+    ctx.fillRect(12, 1.5, 2.2, 2);
+    if (dna && !colHit) {
+      drawProyectoNPatternOverlay(ctx, 15, 10.5, dna);
+      drawProyectoNCrestOverlay(ctx, 15, 10.5, dna);
+      drawProyectoNScarAndBiolum(ctx, 15, 10.5, dna, time, a.id);
+      drawProyectoNEyesOverlay(ctx, 13, 2.5, dna);
+    }
+  } else if (a.kind === 'sand_drake') {
+    // Winged Desert Sand Drake: swept amber scales, folded sail-wings, horned snout
+    const drakeBody = colHit ? '#fff' : shiftHexColor('#f59e0b', hue);
+    const drakeWing = colHit ? '#fff' : shiftHexColor('#b45309', hue2);
+    if (dna && !colHit) drawProyectoNBackMorph(ctx, 14, 7.5, dna, time, a.id, '#f59e0b');
+    // Swept drake wings
+    ctx.fillStyle = drakeWing;
+    ctx.beginPath();
+    ctx.moveTo(4, -5);
+    ctx.lineTo(-9, -15);
+    ctx.lineTo(-8, -4);
+    ctx.moveTo(4, 5);
+    ctx.lineTo(-9, 15);
+    ctx.lineTo(-8, 4);
+    ctx.fill();
+    ctx.fillStyle = drakeBody;
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 14, 6.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Swept horns
+    ctx.strokeStyle = '#fef3c7';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(9, -3);
+    ctx.lineTo(3, -8);
+    ctx.moveTo(9, 3);
+    ctx.lineTo(3, 8);
+    ctx.stroke();
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(10, -2.5, 2, 1.8);
+    ctx.fillRect(10, 0.7, 2, 1.8);
+    if (dna && !colHit) {
+      drawProyectoNPatternOverlay(ctx, 14, 6.8, dna);
+      drawProyectoNCrestOverlay(ctx, 14, 6.8, dna);
+      drawProyectoNScarAndBiolum(ctx, 14, 6.8, dna, time, a.id);
+      drawProyectoNEyesOverlay(ctx, 11, 2, dna);
+    }
+  } else if (a.kind === 'abyss_stalker') {
+    // Dark Teal Abyssal Prowler: bioluminescent gill slits, tendril whiskers, glowing triad eyes
+    const abBody = colHit ? '#fff' : shiftHexColor('#0f172a', hue);
+    const abTrim = colHit ? '#fff' : shiftHexColor('#14b8a6', hue2);
+    if (dna && !colHit) drawProyectoNBackMorph(ctx, 14, 7.2, dna, time, a.id, '#14b8a6');
+    ctx.fillStyle = abBody;
+    ctx.strokeStyle = dna ? dna.accentTint : abTrim;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 14, 7.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Whisker tendrils
+    ctx.strokeStyle = abTrim;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(11, -3);
+    ctx.quadraticCurveTo(17, -7, 19, -4);
+    ctx.moveTo(11, 3);
+    ctx.quadraticCurveTo(17, 7, 19, 4);
+    ctx.stroke();
+    ctx.fillStyle = '#2dd4bf';
+    ctx.beginPath();
+    ctx.arc(9, -2.8, 2, 0, Math.PI * 2);
+    ctx.arc(9, 2.8, 2, 0, Math.PI * 2);
+    ctx.arc(11.5, 0, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    if (dna && !colHit) {
+      drawProyectoNPatternOverlay(ctx, 14, 7.2, dna);
+      drawProyectoNCrestOverlay(ctx, 14, 7.2, dna);
+      drawProyectoNScarAndBiolum(ctx, 14, 7.2, dna, time, a.id);
+      drawProyectoNEyesOverlay(ctx, 10, 2.8, dna);
+    }
+  } else if (a.kind === 'celestial_stag') {
+    // Luminous Celestial Stag: pearl-ivory coat & branching golden/cyan crystalline antlers
+    const stagCoat = colHit ? '#fff' : shiftHexColor('#fef9c3', hue);
+    const antlerCol = colHit ? '#fff' : dna ? dna.accentTint : '#38bdf8';
+    if (dna && !colHit) drawProyectoNBackMorph(ctx, 13, 6.8, dna, time, a.id, '#fef9c3');
+    ctx.fillStyle = stagCoat;
+    ctx.strokeStyle = shiftHexColor('#ca8a04', hue2);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 13, 6.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Branching antlers
+    ctx.strokeStyle = antlerCol;
+    ctx.lineWidth = 2.1;
+    ctx.beginPath();
+    ctx.moveTo(8, -2.5);
+    ctx.lineTo(4, -10.5);
+    ctx.lineTo(8, -13);
+    ctx.moveTo(6, -7);
+    ctx.lineTo(1, -9);
+    ctx.moveTo(8, 2.5);
+    ctx.lineTo(4, 10.5);
+    ctx.lineTo(8, 13);
+    ctx.moveTo(6, 7);
+    ctx.lineTo(1, 9);
+    ctx.stroke();
+    ctx.fillStyle = stagCoat;
+    ctx.beginPath();
+    ctx.arc(10.5, 0, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#0ea5e9';
+    ctx.fillRect(10.5, -2.4, 2, 1.8);
+    ctx.fillRect(10.5, 0.6, 2, 1.8);
+    if (dna && !colHit) {
+      drawProyectoNPatternOverlay(ctx, 13, 6.8, dna);
+      drawProyectoNCrestOverlay(ctx, 13, 6.8, dna);
+      drawProyectoNScarAndBiolum(ctx, 13, 6.8, dna, time, a.id);
+      drawProyectoNEyesOverlay(ctx, 11.5, 2, dna);
+    }
   } else {
-    // Wild Wolf: bushy tail, fur mane, pointed ears, snout & fierce red predator eyes
-    ctx.fillStyle = '#475569';
+    // Wild Wolf: bushy tail, fur mane, pointed ears, snout & fierce predator eyes
+    const wolfFur = colHit ? '#fff' : shiftHexColor('#64748b', hue);
+    const wolfMane = colHit ? '#fff' : shiftHexColor('#94a3b8', hue2);
+    if (dna && !colHit) drawProyectoNBackMorph(ctx, 12.5, 6.5, dna, time, a.id, '#64748b');
+    ctx.fillStyle = shiftHexColor('#475569', hue);
     ctx.beginPath();
     ctx.ellipse(-13, Math.sin(time * 7) * 1.5, 5.5, 2.8, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = colHit ? '#fff' : '#64748b';
+    ctx.fillStyle = wolfFur;
     ctx.strokeStyle = '#1e293b';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.ellipse(0, 0, 12.5, 6.5, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    // Ruff & head
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = wolfMane;
     ctx.beginPath();
     ctx.ellipse(6, 0, 5.5, 6.8, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#475569';
+    ctx.fillStyle = shiftHexColor('#475569', hue);
     ctx.beginPath();
     ctx.moveTo(6, -6);
     ctx.lineTo(4, -10);
@@ -2130,9 +3697,15 @@ function drawAnimal(ctx: CanvasRenderingContext2D, a: AnimalEntity, time: number
     ctx.fill();
     ctx.fillStyle = '#334155';
     ctx.fillRect(10, -2.5, 5, 5);
-    ctx.fillStyle = '#ef4444';
+    ctx.fillStyle = dna && dna.bioluminescent ? dna.accentTint : '#ef4444';
     ctx.fillRect(9, -3.5, 2, 2);
     ctx.fillRect(9, 1.5, 2, 2);
+    if (dna && !colHit) {
+      drawProyectoNPatternOverlay(ctx, 12.5, 6.5, dna);
+      drawProyectoNCrestOverlay(ctx, 12.5, 6.5, dna);
+      drawProyectoNScarAndBiolum(ctx, 12.5, 6.5, dna, time, a.id);
+      drawProyectoNEyesOverlay(ctx, 10.5, 2.4, dna);
+    }
   }
 
   ctx.restore();
@@ -2159,17 +3732,13 @@ function drawIslandStructure(
   if (isStandingSanctuary) {
     const domePulse = 92 + Math.sin(time * 2.4) * 2;
     if (quality === 'alto') {
-      const domeGrad = ctx.createRadialGradient(0, 0, 26, 0, 0, domePulse);
-      domeGrad.addColorStop(0, 'rgba(16, 185, 129, 0.04)');
-      domeGrad.addColorStop(0.8, 'rgba(16, 185, 129, 0.09)');
-      domeGrad.addColorStop(1, 'rgba(16, 185, 129, 0)');
-      ctx.fillStyle = domeGrad;
+      drawCachedRadialGlow(ctx, 0, 0, domePulse, 0.28, SANCTUARY_DOME_STOPS);
     } else {
       ctx.fillStyle = 'rgba(16, 185, 129, 0.07)';
+      ctx.beginPath();
+      ctx.arc(0, 0, domePulse, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.beginPath();
-    ctx.arc(0, 0, domePulse, 0, Math.PI * 2);
-    ctx.fill();
 
     ctx.strokeStyle = isDonorSkin ? 'rgba(251, 191, 36, 0.32)' : 'rgba(52, 211, 153, 0.28)';
     ctx.lineWidth = 1.4;
@@ -2193,16 +3762,13 @@ function drawIslandStructure(
       // Exclusive Donor Sanctuary Refugio appearance
       const auraR = 62 + Math.sin(time * 3) * 2.5;
       if (quality === 'alto') {
-        const auraGrad = ctx.createRadialGradient(0, 0, 12, 0, 0, auraR);
-        auraGrad.addColorStop(0, 'rgba(251, 191, 36, 0.24)');
-        auraGrad.addColorStop(1, 'rgba(16, 185, 129, 0)');
-        ctx.fillStyle = auraGrad;
+        drawCachedRadialGlow(ctx, 0, 0, auraR, 0.2, DONOR_SHELTER_GLOW_STOPS);
       } else {
         ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
+        ctx.beginPath();
+        ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+        ctx.fill();
       }
-      ctx.beginPath();
-      ctx.arc(0, 0, auraR, 0, Math.PI * 2);
-      ctx.fill();
 
       ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
       ctx.lineWidth = 2.2;
@@ -2213,21 +3779,8 @@ function drawIslandStructure(
       ctx.setLineDash([]);
 
       // Ivory-marble sanctuary walls & gilded roof
-      ctx.fillStyle = '#0f293d';
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.roundRect(-25, -20, 50, 40, 8);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = '#047857';
-      ctx.strokeStyle = '#fde68a';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.roundRect(-19, -14, 38, 28, 5);
-      ctx.fill();
-      ctx.stroke();
+      fillTexturedBox(ctx, -25, -20, 50, 40, '#0f293d', 'struct_stone', quality, 8, '#fbbf24', 2.6);
+      fillTexturedBox(ctx, -19, -14, 38, 28, '#047857', 'struct_shingle_roof', quality, 5, '#fde68a', 1.6, false);
 
       // Golden central lantern crystal
       ctx.fillStyle = `rgba(253, 224, 71, ${0.72 + Math.sin(time * 6) * 0.2})`;
@@ -2260,13 +3813,7 @@ function drawIslandStructure(
       ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.fillStyle = '#78350f';
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(-22, -18, 44, 36, 5);
-      ctx.fill();
-      ctx.stroke();
+      fillTexturedBox(ctx, -22, -18, 44, 36, '#78350f', 'struct_wood', quality, 5, '#fbbf24', 2);
       // South Doorway (Puerta única de entrada)
       ctx.fillStyle = '#071522';
       ctx.fillRect(-10, 12, 20, 9);
@@ -2288,13 +3835,19 @@ function drawIslandStructure(
       ctx.fillText(isFriendly ? 'REFUGIO' : st.customName || '🏴‍☠️ FORTÍN RIVAL', 0, -24);
     }
   } else if (st.kind === 'hq') {
-    ctx.fillStyle = isDonorSkin ? '#0f2740' : '#1e293b';
-    ctx.strokeStyle = isDonorSkin ? '#fde047' : '#fbbf24';
-    ctx.lineWidth = isDonorSkin ? 3.2 : 2.5;
-    ctx.beginPath();
-    ctx.roundRect(-30, -24, 60, 48, 6);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(
+      ctx,
+      -30,
+      -24,
+      60,
+      48,
+      isDonorSkin ? '#0f2740' : '#1e293b',
+      'struct_stone',
+      quality,
+      6,
+      isDonorSkin ? '#fde047' : '#fbbf24',
+      isDonorSkin ? 3.2 : 2.5
+    );
     ctx.fillStyle = isDonorSkin ? '#d97706' : '#475569';
     ctx.fillRect(-30, -24, 11, 11);
     ctx.fillRect(19, -24, 11, 11);
@@ -2335,13 +3888,7 @@ function drawIslandStructure(
     ctx.fillStyle = '#fde047';
     ctx.fillText(isDonorSkin ? '★ CUARTEL MECENAS' : 'CUARTEL', 0, 38);
   } else if (st.kind === 'warehouse') {
-    ctx.fillStyle = '#451a03';
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(-22, -17, 44, 34, 4);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(ctx, -22, -17, 44, 34, '#451a03', 'struct_wood', quality, 4, '#38bdf8', 2);
     ctx.fillStyle = '#d97706';
     ctx.fillRect(-14, -10, 11, 11);
     ctx.fillRect(3, -10, 11, 11);
@@ -2352,13 +3899,7 @@ function drawIslandStructure(
     ctx.fillText('ALMACÉN', 0, -22);
   } else if (st.kind === 'nuclear_bunker') {
     // Reinforced Nuclear Warhead Bunker
-    ctx.fillStyle = '#1e293b';
-    ctx.strokeStyle = '#facc15';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.roundRect(-28, -22, 56, 44, 6);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(ctx, -28, -22, 56, 44, '#1e293b', 'struct_tech', quality, 6, '#facc15', 2.5);
 
     // Silo blast door & nuclear glow
     ctx.fillStyle = '#0f172a';
@@ -2397,13 +3938,7 @@ function drawIslandStructure(
     ctx.fillStyle = '#bef264';
     ctx.fillText('☢ BÚNKER NUCLEAR', 0, -28);
   } else if (st.kind === 'settlement') {
-    const bannerMap: Record<string, string> = {
-      dorado: '#fbbf24',
-      esmeralda: '#10b981',
-      carmesi: '#e11d48',
-      cian: '#22d3ee',
-    };
-    const bannerCol = bannerMap[st.styleBanner || 'dorado'] || '#fbbf24';
+    const bannerCol = SETTLEMENT_BANNER_COLORS[st.styleBanner || 'dorado'] || '#fbbf24';
     const tier = Math.max(1, Math.min(3, st.level || 1));
     const titlePrefix = tier === 1 ? 'Pueblo' : tier === 2 ? 'Reino' : 'Imperio';
     const labelText = `${titlePrefix}: ${st.customName || 'Nueva Costa'}`;
@@ -2425,13 +3960,7 @@ function drawIslandStructure(
         [12, 12],
       ];
       for (const [hx, hy] of huts) {
-        ctx.fillStyle = '#78350f';
-        ctx.strokeStyle = '#fde68a';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.roundRect(hx - 9, hy - 7, 18, 14, 3);
-        ctx.fill();
-        ctx.stroke();
+        fillTexturedBox(ctx, hx - 9, hy - 7, 18, 14, '#78350f', 'struct_wood', quality, 3, '#fde68a', 1.4);
       }
       ctx.fillStyle = '#f97316';
       ctx.beginPath();
@@ -2445,63 +3974,36 @@ function drawIslandStructure(
       ctx.arc(0, 0, 74, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.fillStyle = '#334155';
-      ctx.strokeStyle = bannerCol;
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.roundRect(-36, -30, 72, 60, 6);
-      ctx.fill();
-      ctx.stroke();
+      fillTexturedBox(ctx, -36, -30, 72, 60, '#334155', 'struct_stone', quality, 6, bannerCol, 2.4);
 
-      ctx.fillStyle = '#475569';
-      ctx.fillRect(-26, -20, 52, 40);
+      fillTexturedBox(ctx, -26, -20, 52, 40, '#475569', 'struct_stone', quality, 2, undefined, 1, false);
       // Corner watchtowers
-      ctx.fillStyle = '#1e293b';
       for (const [tx, ty] of [
         [-36, -30],
         [24, -30],
         [-36, 18],
         [24, 18],
       ]) {
-        ctx.fillRect(tx, ty, 12, 12);
-        ctx.strokeRect(tx, ty, 12, 12);
+        fillTexturedBox(ctx, tx, ty, 12, 12, '#1e293b', 'struct_tech', quality, 2, bannerCol, 1.4, false);
       }
       // Keep roof
-      ctx.fillStyle = bannerCol;
-      ctx.beginPath();
-      ctx.roundRect(-12, -10, 24, 20, 4);
-      ctx.fill();
+      fillTexturedBox(ctx, -12, -10, 24, 20, bannerCol, 'struct_shingle_roof', quality, 4, '#f8fafc', 1.2, false);
     } else {
       // Nv.3 IMPERIO: Monumental gilded citadel, spires, dual banners & aura
       const auraR = 92 + Math.sin(time * 2.5) * 3;
       if (quality === 'alto') {
-        const impGrad = ctx.createRadialGradient(0, 0, 18, 0, 0, auraR);
-        impGrad.addColorStop(0, `${bannerCol}33`);
-        impGrad.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = impGrad;
+        drawCachedRadialGlow(ctx, 0, 0, auraR, 0.2, getSimpleColorGlowStops(`${bannerCol}33`, 'rgba(0,0,0,0)'));
       } else {
         ctx.fillStyle = `${bannerCol}22`;
+        ctx.beginPath();
+        ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+        ctx.fill();
       }
-      ctx.beginPath();
-      ctx.arc(0, 0, auraR, 0, Math.PI * 2);
-      ctx.fill();
 
-      ctx.fillStyle = '#1e293b';
-      ctx.strokeStyle = '#fde047';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.roundRect(-48, -38, 96, 76, 10);
-      ctx.fill();
-      ctx.stroke();
+      fillTexturedBox(ctx, -48, -38, 96, 76, '#1e293b', 'struct_stone', quality, 10, '#fde047', 3);
 
       // Inner palace wings
-      ctx.fillStyle = '#0f172a';
-      ctx.strokeStyle = bannerCol;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(-32, -24, 64, 48, 6);
-      ctx.fill();
-      ctx.stroke();
+      fillTexturedBox(ctx, -32, -24, 64, 48, '#0f172a', 'struct_tech', quality, 6, bannerCol, 2, false);
 
       // Twin side domes + central imperial dome
       ctx.fillStyle = bannerCol;
@@ -2559,6 +4061,7 @@ function drawIslandStructure(
     ctx.beginPath();
     ctx.arc(0, 0, 14, 0, Math.PI * 2);
     ctx.fill();
+    applyCachedPattern(ctx, 'struct_tech', quality, 1);
     ctx.stroke();
     ctx.save();
     ctx.rotate(ang);
@@ -2572,13 +4075,7 @@ function drawIslandStructure(
       ctx.fillText(st.customName || '🏴‍☠️ TORRETA', 0, -20);
     }
   } else if (st.kind === 'wall') {
-    ctx.fillStyle = '#334155';
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.roundRect(-22, -13, 44, 26, 4);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(ctx, -22, -13, 44, 26, '#334155', 'struct_stone', quality, 4, '#94a3b8', 2.4);
     ctx.fillStyle = '#475569';
     ctx.fillRect(-18, -10, 10, 6);
     ctx.fillRect(-4, -10, 8, 6);
@@ -2588,13 +4085,7 @@ function drawIslandStructure(
     ctx.fillStyle = '#cbd5e1';
     ctx.fillText(`MURO Nv.${st.level}`, 0, -18);
   } else if (st.kind === 'house') {
-    ctx.fillStyle = '#78350f';
-    ctx.strokeStyle = '#fde68a';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.roundRect(-16, -13, 32, 26, 4);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(ctx, -16, -13, 32, 26, '#78350f', 'struct_wood', quality, 4, '#fde68a', 1.8);
     ctx.fillStyle = '#b45309';
     ctx.beginPath();
     ctx.moveTo(-19, -11);
@@ -2602,6 +4093,10 @@ function drawIslandStructure(
     ctx.lineTo(19, -11);
     ctx.closePath();
     ctx.fill();
+    applyCachedPattern(ctx, 'struct_shingle_roof', quality, 1);
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
     ctx.font = '700 8.5px "Outfit", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#fde68a';
@@ -2613,6 +4108,7 @@ function drawIslandStructure(
     ctx.beginPath();
     ctx.arc(0, 0, 15, 0, Math.PI * 2);
     ctx.fill();
+    applyCachedPattern(ctx, 'struct_stone', quality, 1);
     ctx.stroke();
     ctx.save();
     ctx.rotate(time * 2.1);
@@ -2630,13 +4126,7 @@ function drawIslandStructure(
     ctx.fillStyle = '#fde047';
     ctx.fillText('MOLINO', 0, -24);
   } else if (st.kind === 'barracks') {
-    ctx.fillStyle = '#450a0a';
-    ctx.strokeStyle = '#fb7185';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.roundRect(-22, -18, 44, 36, 5);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(ctx, -22, -18, 44, 36, '#450a0a', 'struct_stone', quality, 5, '#fb7185', 2.2);
     ctx.fillStyle = '#e11d48';
     ctx.fillRect(-14, -10, 28, 8);
     ctx.font = '700 8.5px "Outfit", sans-serif';
@@ -2644,13 +4134,7 @@ function drawIslandStructure(
     ctx.fillStyle = '#fda4af';
     ctx.fillText('CUARTEL MILITAR', 0, -23);
   } else if (st.kind === 'blacksmith') {
-    ctx.fillStyle = '#27272a';
-    ctx.strokeStyle = '#f97316';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.roundRect(-19, -15, 38, 30, 5);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(ctx, -19, -15, 38, 30, '#27272a', 'struct_tech', quality, 5, '#f97316', 2.2);
     ctx.fillStyle = `rgba(251, 146, 60, ${0.65 + Math.sin(time * 7) * 0.25})`;
     ctx.beginPath();
     ctx.arc(-6, 0, 6, 0, Math.PI * 2);
@@ -2666,18 +4150,21 @@ function drawIslandStructure(
     ctx.rotate(time * 1.1);
     if (quality === 'bajo') {
       ctx.fillStyle = isFriendly ? 'rgba(56, 189, 248, 0.14)' : 'rgba(244, 63, 94, 0.14)';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(55, -16);
+      ctx.lineTo(55, 16);
+      ctx.closePath();
+      ctx.fill();
     } else {
-      const beam = ctx.createLinearGradient(0, 0, 55, 0);
-      beam.addColorStop(0, isFriendly ? 'rgba(56, 189, 248, 0.28)' : 'rgba(244, 63, 94, 0.28)');
-      beam.addColorStop(1, isFriendly ? 'rgba(56, 189, 248, 0)' : 'rgba(244, 63, 94, 0)');
-      ctx.fillStyle = beam;
+      drawCachedBeamCone(
+        ctx,
+        55,
+        16,
+        isFriendly ? 'rgba(56, 189, 248, 0.28)' : 'rgba(244, 63, 94, 0.28)',
+        isFriendly ? 'rgba(56, 189, 248, 0)' : 'rgba(244, 63, 94, 0)',
+      );
     }
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(55, -16);
-    ctx.lineTo(55, 16);
-    ctx.closePath();
-    ctx.fill();
     ctx.restore();
     ctx.fillStyle = isFriendly ? '#1e293b' : '#3b0a18';
     ctx.strokeStyle = isFriendly ? '#38bdf8' : '#fb7185';
@@ -2685,19 +4172,14 @@ function drawIslandStructure(
     ctx.beginPath();
     ctx.arc(0, 0, 16, 0, Math.PI * 2);
     ctx.fill();
+    applyCachedPattern(ctx, 'struct_tech', quality, 1);
     ctx.stroke();
     ctx.font = '700 8.5px "Outfit", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = isFriendly ? '#7dd3fc' : '#fda4af';
     ctx.fillText(isFriendly ? 'ATALAYA' : st.customName || '🏴‍☠️ ATALAYA RIVAL', 0, -22);
   } else if (st.kind === 'market') {
-    ctx.fillStyle = '#92400e';
-    ctx.strokeStyle = '#fbbf24';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(-22, -16, 44, 32, 5);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(ctx, -22, -16, 44, 32, '#92400e', 'struct_wood', quality, 5, '#fbbf24', 2);
     ctx.fillStyle = '#ef4444';
     ctx.fillRect(-18, -12, 12, 10);
     ctx.fillStyle = '#fef08a';
@@ -2709,13 +4191,7 @@ function drawIslandStructure(
     ctx.fillStyle = '#fde047';
     ctx.fillText('MERCADO', 0, -21);
   } else if (st.kind === 'patrol_dock') {
-    ctx.fillStyle = '#78350f';
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(-24, -14, 48, 28, 4);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(ctx, -24, -14, 48, 28, '#78350f', 'struct_wood', quality, 4, '#38bdf8', 2);
     ctx.fillStyle = '#0ea5e9';
     ctx.fillRect(-14, -6, 28, 12);
     ctx.font = '700 8.5px "Outfit", sans-serif';
@@ -2729,6 +4205,7 @@ function drawIslandStructure(
     ctx.beginPath();
     ctx.arc(0, 0, 14, 0, Math.PI * 2);
     ctx.fill();
+    applyCachedPattern(ctx, 'struct_tech', quality, 1);
     ctx.stroke();
     const rPulse = 16 + ((time * 24) % 24);
     ctx.strokeStyle = `rgba(34, 211, 238, ${Math.max(0, 1 - rPulse / 40)})`;
@@ -2745,13 +4222,7 @@ function drawIslandStructure(
     ctx.fillStyle = '#67e8f9';
     ctx.fillText('ANTENA RADIO', 0, -20);
   } else if (st.kind === 'distillery') {
-    ctx.fillStyle = '#451a03';
-    ctx.strokeStyle = '#f59e0b';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(-18, -14, 36, 28, 5);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(ctx, -18, -14, 36, 28, '#451a03', 'struct_wood', quality, 5, '#f59e0b', 2);
     ctx.fillStyle = '#d97706';
     ctx.beginPath();
     ctx.arc(-6, 0, 6, 0, Math.PI * 2);
@@ -2762,13 +4233,7 @@ function drawIslandStructure(
     ctx.fillStyle = '#fcd34d';
     ctx.fillText('DESTILERÍA', 0, -20);
   } else if (st.kind === 'nuclear_lab') {
-    ctx.fillStyle = '#0f172a';
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.roundRect(-24, -19, 48, 38, 8);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(ctx, -24, -19, 48, 38, '#0f172a', 'struct_tech', quality, 8, '#38bdf8', 2.4);
     ctx.fillStyle = `rgba(34, 211, 238, ${0.5 + Math.sin(time * 5) * 0.25})`;
     ctx.beginPath();
     ctx.arc(0, 0, 9, 0, Math.PI * 2);
@@ -2784,6 +4249,7 @@ function drawIslandStructure(
     ctx.beginPath();
     ctx.arc(0, 0, 22, 0, Math.PI * 2);
     ctx.fill();
+    applyCachedPattern(ctx, 'struct_tech', quality, 0.9);
     ctx.stroke();
     ctx.fillStyle = `rgba(163, 230, 53, ${0.65 + Math.sin(time * 7) * 0.3})`;
     ctx.beginPath();
@@ -2794,17 +4260,11 @@ function drawIslandStructure(
     ctx.fillStyle = '#bef264';
     ctx.fillText('☢ REACTOR NUCLEAR', 0, -28);
   } else if (st.kind === 'forge_gate') {
-    drawStarterForgeBarge(ctx, 0, 0, time, st.customName || '⚒ PORTÓN FORJA DEL ALBA');
+    drawStarterForgeBarge(ctx, 0, 0, time, st.customName || '⚒ PORTÓN FORJA DEL ALBA', quality);
   } else if (st.kind === 'campfire') {
     drawCampfireVisual(ctx, time, quality, '🔥 FOGATA');
   } else {
-    ctx.fillStyle = '#0f172a';
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(-14, -14, 28, 28, 4);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(ctx, -14, -14, 28, 28, '#0f172a', 'struct_tech', quality, 4, '#38bdf8', 2);
     ctx.save();
     ctx.rotate(time * 2.4);
     ctx.strokeStyle = '#94a3b8';
@@ -2838,11 +4298,12 @@ function drawIslandStructure(
 function drawCompoundWall(
   ctx: CanvasRenderingContext2D,
   wall: CompoundWallSegment,
-  islands: IslandEntity[],
+  islandsById: Map<string, IslandEntity>,
   state: PersistentState,
-  time: number
+  time: number,
+  quality: GraphicsQualityMode = 'medio'
 ): void {
-  const isl = islands.find((i) => i.id === wall.islandId);
+  const isl = islandsById.get(wall.islandId);
   const k = wall.kind === 'village' && isl?.kingdomId
     ? state.kingdoms.find((kg) => kg.id === isl.kingdomId)
     : undefined;
@@ -2879,14 +4340,14 @@ function drawCompoundWall(
     // Solid heavily fortified wall or locked gate
     const isPirate = wall.kind === 'pirate_camp';
     const isMarinaWall = wall.kind === 'marine_hq';
-    ctx.fillStyle = wall.isGate
+    const wallFill = wall.isGate
       ? '#1f2937'
       : isPirate
         ? '#450a0a'
         : isMarinaWall
           ? '#0f2942'
           : '#475569';
-    ctx.strokeStyle = wall.isGate
+    const wallStroke = wall.isGate
       ? '#fbbf24'
       : isPirate
         ? '#f43f5e'
@@ -2895,11 +4356,20 @@ function drawCompoundWall(
           : isPermissiveVillage
             ? '#94a3b8'
             : '#fb7185';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.roundRect(-wall.width / 2, -wall.height / 2, wall.width, wall.height, 3);
-    ctx.fill();
-    ctx.stroke();
+    fillTexturedBox(
+      ctx,
+      -wall.width / 2,
+      -wall.height / 2,
+      wall.width,
+      wall.height,
+      wallFill,
+      wall.isGate ? 'struct_tech' : 'struct_stone',
+      quality,
+      3,
+      wallStroke,
+      2.2,
+      false
+    );
 
     // Battlement studs / spikes
     ctx.fillStyle = wall.isGate ? '#fbbf24' : '#cbd5e1';
@@ -2931,28 +4401,17 @@ function drawStarterForgeBarge(
   x: number,
   y: number,
   time: number,
-  label = '⚒ PORTÓN FORJA DEL ALBA'
+  label = '⚒ PORTÓN FORJA DEL ALBA',
+  quality: GraphicsQualityMode = 'medio'
 ): void {
   ctx.save();
   ctx.translate(x, y);
   // Stone foundation pillars & archway on island ground
-  ctx.fillStyle = '#1e293b';
-  ctx.strokeStyle = '#fb923c';
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.roundRect(-36, -24, 18, 42, 4);
-  ctx.roundRect(18, -24, 18, 42, 4);
-  ctx.fill();
-  ctx.stroke();
+  fillTexturedBox(ctx, -36, -24, 18, 42, '#1e293b', 'struct_stone', quality, 4, '#fb923c', 2.4);
+  fillTexturedBox(ctx, 18, -24, 18, 42, '#1e293b', 'struct_stone', quality, 4, '#fb923c', 2.4);
 
   // Top lintel arch
-  ctx.fillStyle = '#334155';
-  ctx.strokeStyle = '#f59e0b';
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.roundRect(-40, -32, 80, 14, 5);
-  ctx.fill();
-  ctx.stroke();
+  fillTexturedBox(ctx, -40, -32, 80, 14, '#334155', 'struct_tech', quality, 5, '#f59e0b', 2.2);
 
   // Glowing dawnforge rune threshold inside gate
   const glow = 0.55 + Math.sin(time * 5) * 0.25;
@@ -2982,15 +4441,6 @@ function drawWorldNpc(
   time: number,
   isNearby: boolean
 ): void {
-  const badgeMap: Record<WorldNpcEntity['role'], string> = {
-    armero: '⚒ Armero',
-    forjador: '✧ Forjador',
-    mercader: '⚖ Mercader',
-    alquimista: '⚗ Alquimista',
-    cartografo: '🧭 Cartógrafo',
-    chatarrero: '⚙ Chatarrero',
-    hacker: '💻 Hacker',
-  };
   ctx.save();
   if (isNearby) {
     const r = 24 + Math.sin(time * 6) * 3;
@@ -3014,7 +4464,7 @@ function drawWorldNpc(
     hatStyle: npc.role === 'forjador' ? 'hood' : npc.role === 'cartografo' ? 'tricorn' : 'cap',
     hatColor: npc.hatColor,
     prop: npc.role === 'armero' || npc.role === 'forjador' ? 'wrench' : 'crate',
-    label: `${npc.name} (${badgeMap[npc.role]})`,
+    label: `${npc.name} (${WORLD_NPC_BADGES[npc.role]})`,
     labelColor: isNearby ? '#fde047' : '#e0f2fe',
     phaseOffset: npc.x * 0.01,
   });
@@ -3055,7 +4505,7 @@ function drawIslandUnit(
       y: 0,
       angle: ang,
       time,
-      animState: Math.hypot(unit.vx, unit.vy) > 6 ? 'walking' : 'idle',
+      animState: unit.vx * unit.vx + unit.vy * unit.vy > 36 ? 'walking' : 'idle',
       scale: 0.66,
       coatColor: isGuard ? '#dc2626' : isFarmer ? '#10b981' : '#0284c7',
       trimColor: isGuard ? '#fde047' : isFarmer ? '#d1fae5' : '#bae6fd',
@@ -3136,34 +4586,10 @@ function drawParkedPirateBoat(
   y: number,
   angle: number,
   isBoss: boolean,
-  time: number
+  time: number,
+  quality: GraphicsQualityMode = 'medio'
 ): void {
-  ctx.save();
-  ctx.translate(x, y + Math.sin(time * 3) * 2);
-  ctx.rotate(angle);
-  ctx.fillStyle = 'rgba(0,0,0,0.32)';
-  ctx.beginPath();
-  ctx.ellipse(2, 4, 22, 13, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = isBoss ? '#450a0a' : '#451a03';
-  ctx.strokeStyle = isBoss ? '#fbbf24' : '#dc2626';
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.moveTo(24, 0);
-  ctx.quadraticCurveTo(0, 17, -21, 12);
-  ctx.lineTo(-21, -12);
-  ctx.quadraticCurveTo(0, -17, 24, 0);
-  ctx.fill();
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-  ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.moveTo(-14, -5);
-  ctx.lineTo(14, -3);
-  ctx.moveTo(-14, 5);
-  ctx.lineTo(14, 3);
-  ctx.stroke();
-  ctx.restore();
+  drawStyledParkedPirateBoat(ctx, x, y, angle, isBoss, time, quality);
 }
 
 function drawRescueBoat(
@@ -3273,754 +4699,10 @@ function drawTopDownRaft(
   raft: RaftEntity,
   state: PersistentState,
   enemies: EnemyEntity[],
-  time: number
+  time: number,
+  quality: GraphicsQualityMode = 'medio'
 ): void {
-  const lv = raft.level;
-  const halfSize = getRaftHalfSize(lv);
-  const isSloop = lv === 2;
-  const isShip = lv >= 3;
-  const isBrig = lv >= 4;
-  const isFrigate = lv >= 5;
-  const isLiner = lv >= 6;
-  const isWarship = lv >= 7;
-
-  ctx.save();
-  ctx.translate(raft.x, raft.y);
-
-  // Moving ocean wake behind vessel
-  if (Math.hypot(raft.vx, raft.vy) > 12) {
-    ctx.save();
-    ctx.rotate(raft.angle);
-    ctx.strokeStyle = 'rgba(224, 242, 254, 0.36)';
-    ctx.lineWidth = isWarship ? 4 : 2.8;
-    ctx.beginPath();
-    ctx.moveTo(-halfSize - 8, -halfSize * 0.52);
-    ctx.lineTo(-halfSize - 38 - Math.sin(time * 12) * 5, -halfSize * 0.88);
-    ctx.moveTo(-halfSize - 8, halfSize * 0.52);
-    ctx.lineTo(-halfSize - 38 - Math.sin(time * 12) * 5, halfSize * 0.88);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  ctx.save();
-  ctx.rotate(raft.angle);
-
-  if (isWarship) {
-    // LEVEL 7+ (Buque de Guerra Nuclear Moderno): Stealth titanium hull, reactor core, modern bridge & radar, VLS & hydro-jets!
-    const hullLenBonus = 54 + Math.min(24, (lv - 7) * 8);
-    const beam = halfSize + 10;
-
-    // Deep water angular stealth shadow
-    ctx.fillStyle = 'rgba(2, 10, 18, 0.56)';
-    ctx.beginPath();
-    ctx.moveTo(halfSize + hullLenBonus + 6, 7);
-    ctx.lineTo(halfSize * 0.45, beam + 6);
-    ctx.lineTo(-halfSize * 0.65, beam + 2);
-    ctx.lineTo(-halfSize - 18, halfSize * 0.72 + 6);
-    ctx.lineTo(-halfSize - 18, -halfSize * 0.72 + 6);
-    ctx.lineTo(-halfSize * 0.65, -beam + 2);
-    ctx.lineTo(halfSize * 0.45, -beam + 2);
-    ctx.closePath();
-    ctx.fill();
-
-    // Twin Hydro-Jet Stern Ion Plumes
-    const thrustPulse = 14 + Math.sin(time * 22) * 4 + (Math.hypot(raft.vx, raft.vy) > 15 ? 12 : 0);
-    for (const jy of [-halfSize * 0.34, halfSize * 0.34]) {
-      const grad = ctx.createLinearGradient(-halfSize - 14, jy, -halfSize - 14 - thrustPulse, jy);
-      grad.addColorStop(0, 'rgba(34, 211, 238, 0.85)');
-      grad.addColorStop(1, 'rgba(34, 211, 238, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.moveTo(-halfSize - 14, jy - 6);
-      ctx.lineTo(-halfSize - 14 - thrustPulse, jy);
-      ctx.lineTo(-halfSize - 14, jy + 6);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.fillStyle = '#0f172a';
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 1.4;
-      ctx.fillRect(-halfSize - 20, jy - 6, 8, 12);
-      ctx.strokeRect(-halfSize - 20, jy - 6, 8, 12);
-    }
-
-    // Main Faceted Stealth Titanium Hull
-    ctx.fillStyle = '#1e293b';
-    ctx.strokeStyle = state.raft.damagedMode
-      ? '#ef4444'
-      : state.warshipNuclearShield
-        ? '#a3e635'
-        : '#38bdf8';
-    ctx.lineWidth = 3.2;
-    ctx.beginPath();
-    ctx.moveTo(halfSize + hullLenBonus, 0);
-    ctx.lineTo(halfSize * 0.45, beam);
-    ctx.lineTo(-halfSize * 0.65, beam - 4);
-    ctx.lineTo(-halfSize - 15, halfSize * 0.7);
-    ctx.lineTo(-halfSize - 15, -halfSize * 0.7);
-    ctx.lineTo(-halfSize * 0.65, -beam + 4);
-    ctx.lineTo(halfSize * 0.45, -beam);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Inner Recessed Steel Combat Deck
-    ctx.fillStyle = '#0f172a';
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(halfSize + hullLenBonus - 16, 0);
-    ctx.lineTo(halfSize * 0.38, beam - 11);
-    ctx.lineTo(-halfSize * 0.6, beam - 14);
-    ctx.lineTo(-halfSize - 6, halfSize * 0.56);
-    ctx.lineTo(-halfSize - 6, -halfSize * 0.56);
-    ctx.lineTo(-halfSize * 0.6, -beam + 14);
-    ctx.lineTo(halfSize * 0.38, -beam + 11);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Tactical Flight-Deck Seam Lines & Bow Runway Stripes
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
-    ctx.lineWidth = 1.2;
-    for (let dx = -halfSize + 10; dx <= halfSize + 18; dx += 22) {
-      ctx.beginPath();
-      ctx.moveTo(dx, -beam + 16);
-      ctx.lineTo(dx, beam - 16);
-      ctx.stroke();
-    }
-    ctx.strokeStyle = '#facc15';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([8, 6]);
-    ctx.beginPath();
-    ctx.moveTo(halfSize * 0.25, 0);
-    ctx.lineTo(halfSize + hullLenBonus - 28, 0);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Forward VLS (Vertical Launch System) Missile Cells Array on Bow
-    const vlsX = halfSize * 0.48;
-    const missileLv = state.raft.missileLevel || 0;
-    ctx.fillStyle = '#1e293b';
-    ctx.strokeStyle = missileLv > 0 ? '#fb923c' : '#475569';
-    ctx.lineWidth = 1.6;
-    ctx.fillRect(vlsX, -18, 28, 36);
-    ctx.strokeRect(vlsX, -18, 28, 36);
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 4; c++) {
-        ctx.fillStyle = missileLv > 0 && (r + c) % 2 === 0 ? '#f97316' : '#334155';
-        ctx.fillRect(vlsX + 3 + r * 8, -14 + c * 8, 5, 5);
-      }
-    }
-
-    // Bow Dual-Railgun Stabilizer Nose Tip
-    ctx.fillStyle = '#64748b';
-    ctx.fillRect(halfSize + hullLenBonus - 18, -4, 18, 3);
-    ctx.fillRect(halfSize + hullLenBonus - 18, 1, 18, 3);
-    ctx.fillStyle = '#22d3ee';
-    ctx.beginPath();
-    ctx.arc(halfSize + hullLenBonus - 4, 0, 3.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Glowing Cherenkov Nuclear Reactor Core (Aft-Center)
-    const coreX = -halfSize * 0.56;
-    const corePulse = 0.72 + Math.sin(time * 5.2) * 0.28;
-    const coreGrad = ctx.createRadialGradient(coreX, 0, 2, coreX, 0, 24);
-    coreGrad.addColorStop(0, `rgba(163, 230, 53, ${0.85 * corePulse})`);
-    coreGrad.addColorStop(0.55, `rgba(34, 211, 238, ${0.42 * corePulse})`);
-    coreGrad.addColorStop(1, 'rgba(34, 211, 238, 0)');
-    ctx.fillStyle = coreGrad;
-    ctx.beginPath();
-    ctx.arc(coreX, 0, 24, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#0f172a';
-    ctx.strokeStyle = '#a3e635';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(coreX, 0, 12, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#bef264';
-    ctx.beginPath();
-    ctx.arc(coreX, 0, 5.5 * corePulse + 1.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Modern Stealth Superstructure & Armored Glass Bridge + Rotating Radar (Stern)
-    const bridgeX = -halfSize - 6;
-    const bridgeH = halfSize * 0.82;
-    ctx.fillStyle = '#334155';
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.roundRect(bridgeX, -bridgeH / 2, 30, bridgeH, 5);
-    ctx.fill();
-    ctx.stroke();
-
-    // Tinted Armored Glass Bridge Windows
-    ctx.fillStyle = '#0ea5e9';
-    ctx.fillRect(bridgeX + 19, -bridgeH * 0.34, 7, bridgeH * 0.68);
-    ctx.fillStyle = '#e0f2fe';
-    ctx.fillRect(bridgeX + 21, -bridgeH * 0.28, 3, bridgeH * 0.56);
-
-    // Spinning Tactical Phased-Array Radar Antenna on Bridge Roof
-    ctx.save();
-    ctx.translate(bridgeX + 10, 0);
-    ctx.rotate(time * 2.4);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillRect(-10, -2.2, 20, 4.4);
-    ctx.fillStyle = '#22d3ee';
-    ctx.beginPath();
-    ctx.arc(0, 0, 3, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  } else if (isSloop) {
-    // LEVEL 2 (Balandra Armada): Clear transition from square raft into a real pointed wooden boat!
-    ctx.fillStyle = 'rgba(2, 10, 18, 0.45)';
-    ctx.beginPath();
-    ctx.moveTo(halfSize + 24, 5);
-    ctx.quadraticCurveTo(halfSize * 0.35, halfSize + 6, -halfSize - 4, halfSize * 0.86 + 5);
-    ctx.lineTo(-halfSize - 4, -halfSize * 0.86 + 5);
-    ctx.quadraticCurveTo(halfSize * 0.35, -halfSize - 1, halfSize + 24, 5);
-    ctx.fill();
-
-    ctx.fillStyle = '#7c451e';
-    ctx.strokeStyle = state.raft.damagedMode ? '#ef4444' : '#e2e8f0';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(halfSize + 22, 0);
-    ctx.quadraticCurveTo(halfSize * 0.3, halfSize + 2, -halfSize - 6, halfSize * 0.84);
-    ctx.lineTo(-halfSize - 6, -halfSize * 0.84);
-    ctx.quadraticCurveTo(halfSize * 0.3, -halfSize - 2, halfSize + 22, 0);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#9c5e2f';
-    ctx.beginPath();
-    ctx.moveTo(halfSize + 10, 0);
-    ctx.quadraticCurveTo(halfSize * 0.25, halfSize * 0.82, -halfSize + 2, halfSize * 0.7);
-    ctx.lineTo(-halfSize + 2, -halfSize * 0.7);
-    ctx.quadraticCurveTo(halfSize * 0.25, -halfSize * 0.82, halfSize + 10, 0);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(69, 26, 3, 0.5)';
-    ctx.lineWidth = 1.4;
-    for (let py = -halfSize * 0.58; py <= halfSize * 0.58; py += 12) {
-      ctx.beginPath();
-      ctx.moveTo(-halfSize + 6, py);
-      ctx.lineTo(halfSize - 6, py);
-      ctx.stroke();
-    }
-
-    const donorRaftRoof = Boolean(state.donorUnlocked && state.donorSkinEnabled);
-    ctx.fillStyle = donorRaftRoof ? '#065f46' : '#5c3317';
-    ctx.strokeStyle = donorRaftRoof ? '#fde047' : '#fbbf24';
-    ctx.lineWidth = donorRaftRoof ? 2 : 1.6;
-    ctx.beginPath();
-    ctx.roundRect(-halfSize * 0.55, -halfSize * 0.36, 30, halfSize * 0.72, 4);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = donorRaftRoof ? '#fbbf24' : '#d97706';
-    ctx.fillRect(-halfSize * 0.55 + 4, -halfSize * 0.36 + 4, 22, halfSize * 0.72 - 8);
-
-    ctx.strokeStyle = '#78350f';
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.moveTo(halfSize + 14, 0);
-    ctx.lineTo(halfSize + 36, 0);
-    ctx.stroke();
-
-    ctx.fillStyle = '#f8fafc';
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(14, -halfSize * 0.56);
-    ctx.quadraticCurveTo(32, 0, 14, halfSize * 0.56);
-    ctx.lineTo(8, halfSize * 0.56);
-    ctx.quadraticCurveTo(22, 0, 8, -halfSize * 0.56);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  } else if (isShip) {
-    // LEVELS 3 -> 6 (Goleta -> Bergantín -> Fragata -> Navío Blindado)
-    const hullLenBonus = isLiner ? 38 : isFrigate ? 34 : isBrig ? 30 : 26;
-
-    ctx.fillStyle = 'rgba(2, 10, 18, 0.5)';
-    ctx.beginPath();
-    ctx.moveTo(halfSize + hullLenBonus + 4, 6);
-    ctx.quadraticCurveTo(halfSize * 0.25, halfSize + 10, -halfSize - 12, halfSize * 0.86 + 6);
-    ctx.lineTo(-halfSize - 12, -halfSize * 0.86 + 6);
-    ctx.quadraticCurveTo(halfSize * 0.25, -halfSize - 4, halfSize + hullLenBonus + 4, 6);
-    ctx.fill();
-
-    ctx.fillStyle = isLiner
-      ? '#475569'
-      : isFrigate
-        ? '#6b3719'
-        : isBrig
-          ? '#7c451e'
-          : '#8d5027';
-    ctx.strokeStyle = state.raft.damagedMode
-      ? '#ef4444'
-      : isLiner
-        ? '#e2e8f0'
-        : isFrigate
-          ? '#94a3b8'
-          : isBrig
-            ? '#f59e0b'
-            : '#cbd5e1';
-    ctx.lineWidth = isLiner ? 4 : isFrigate ? 3.5 : 3;
-    ctx.beginPath();
-    ctx.moveTo(halfSize + hullLenBonus, 0);
-    ctx.quadraticCurveTo(halfSize * 0.22, halfSize + 6, -halfSize - 12, halfSize * 0.84);
-    ctx.lineTo(-halfSize - 12, -halfSize * 0.84);
-    ctx.quadraticCurveTo(halfSize * 0.22, -halfSize - 6, halfSize + hullLenBonus, 0);
-    ctx.fill();
-    ctx.stroke();
-
-    if (isFrigate) {
-      ctx.strokeStyle = isLiner ? '#cbd5e1' : '#64748b';
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.moveTo(-halfSize + 10, -halfSize * 0.72);
-      ctx.quadraticCurveTo(halfSize * 0.2, -halfSize * 0.85, halfSize + hullLenBonus - 16, -6);
-      ctx.moveTo(-halfSize + 10, halfSize * 0.72);
-      ctx.quadraticCurveTo(halfSize * 0.2, halfSize * 0.85, halfSize + hullLenBonus - 16, 6);
-      ctx.stroke();
-    }
-
-    ctx.fillStyle = isLiner ? '#334155' : '#9c5e2f';
-    ctx.beginPath();
-    ctx.moveTo(halfSize + hullLenBonus - 14, 0);
-    ctx.quadraticCurveTo(halfSize * 0.2, halfSize * 0.78, -halfSize - 2, halfSize * 0.72);
-    ctx.lineTo(-halfSize - 2, -halfSize * 0.72);
-    ctx.quadraticCurveTo(halfSize * 0.2, -halfSize * 0.78, halfSize + hullLenBonus - 14, 0);
-    ctx.fill();
-
-    ctx.strokeStyle = isLiner ? 'rgba(148, 163, 184, 0.35)' : 'rgba(40, 18, 5, 0.45)';
-    ctx.lineWidth = 1.4;
-    for (let py = -halfSize * 0.64; py <= halfSize * 0.64; py += 12) {
-      ctx.beginPath();
-      ctx.moveTo(-halfSize + 4, py);
-      ctx.lineTo(halfSize + 2, py);
-      ctx.stroke();
-    }
-
-    if (isBrig && !isLiner) {
-      ctx.strokeStyle = '#78350f';
-      ctx.lineWidth = 4.2;
-      ctx.beginPath();
-      ctx.moveTo(halfSize + hullLenBonus - 8, 0);
-      ctx.lineTo(halfSize + hullLenBonus + 24, 0);
-      ctx.stroke();
-    }
-
-    if (isLiner) {
-      ctx.fillStyle = '#38bdf8';
-      ctx.beginPath();
-      ctx.arc(halfSize + hullLenBonus + 2, 0, 5.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    if (isFrigate) {
-      const cannonXs = isLiner
-        ? [-halfSize * 0.3, 0, halfSize * 0.3]
-        : [-halfSize * 0.15, halfSize * 0.25];
-      for (const cx of cannonXs) {
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(cx - 4, -halfSize * 0.84 - 5, 8, 9);
-        ctx.fillRect(cx - 4, halfSize * 0.84 - 4, 8, 9);
-        ctx.fillStyle = '#94a3b8';
-        ctx.fillRect(cx - 2.5, -halfSize * 0.84 - 6, 5, 2);
-        ctx.fillRect(cx - 2.5, halfSize * 0.84 + 4, 5, 2);
-      }
-    }
-
-    const roofW = isFrigate ? 28 : 24;
-    const roofH = halfSize * 0.78;
-    ctx.fillStyle = isLiner ? '#1e293b' : '#451a03';
-    ctx.strokeStyle = isLiner ? '#38bdf8' : '#d97706';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(-halfSize - 6, -roofH / 2, roofW, roofH, 4);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = isLiner ? '#475569' : '#78350f';
-    ctx.fillRect(-halfSize, -roofH / 2 + 5, roofW - 12, roofH - 10);
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillRect(-halfSize + 10, -7, 10, 14);
-
-    if (!isLiner) {
-      const sailXs = isBrig ? [-halfSize * 0.1, halfSize * 0.32] : [halfSize * 0.14];
-      sailXs.forEach((sx) => {
-        const span = halfSize * 0.66;
-        ctx.strokeStyle = '#78350f';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(sx, -span - 4);
-        ctx.lineTo(sx, span + 4);
-        ctx.stroke();
-
-        ctx.fillStyle = '#f8fafc';
-        ctx.strokeStyle = isFrigate ? '#fbbf24' : '#cbd5e1';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.moveTo(sx + 4, -span);
-        ctx.quadraticCurveTo(sx + 18, 0, sx + 4, span);
-        ctx.lineTo(sx - 3, span);
-        ctx.quadraticCurveTo(sx + 10, 0, sx - 3, -span);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      });
-    }
-  } else {
-    // LEVEL 1 (Balsa de Náufrago): Detailed lashed timber raft WITH pre-upgrade canopy/roof!
-    ctx.fillStyle = 'rgba(2, 10, 18, 0.45)';
-    ctx.beginPath();
-    ctx.roundRect(-halfSize + 4, -halfSize + 4, halfSize * 2, halfSize * 2, 10);
-    ctx.fill();
-
-    const logCount = 7;
-    const logW = (halfSize * 2 - 8) / logCount;
-    for (let i = 0; i < logCount; i++) {
-      const ly = -halfSize + 4 + i * logW;
-      ctx.fillStyle = i % 2 === 0 ? '#8b4f24' : '#7c451e';
-      ctx.strokeStyle = state.raft.damagedMode ? '#ef4444' : '#451a03';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.roundRect(-halfSize, ly, halfSize * 2, logW - 1, 5);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = 'rgba(69, 26, 3, 0.45)';
-      ctx.beginPath();
-      ctx.ellipse((i % 3 - 1) * 18, ly + logW * 0.5, 5, 2, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.fillStyle = '#a1622e';
-    ctx.strokeStyle = '#5c3317';
-    ctx.lineWidth = 1.5;
-    ctx.fillRect(-halfSize + 10, -halfSize + 10, halfSize * 2 - 20, halfSize * 2 - 20);
-    ctx.strokeRect(-halfSize + 10, -halfSize + 10, halfSize * 2 - 20, halfSize * 2 - 20);
-    ctx.strokeStyle = 'rgba(69, 26, 3, 0.4)';
-    for (let px = -halfSize + 24; px < halfSize - 12; px += 16) {
-      ctx.beginPath();
-      ctx.moveTo(px, -halfSize + 10);
-      ctx.lineTo(px, halfSize - 10);
-      ctx.stroke();
-    }
-
-    ctx.strokeStyle = '#eab308';
-    ctx.lineWidth = 2.2;
-    for (const cx of [-halfSize + 10, halfSize - 14]) {
-      for (const cy of [-halfSize + 10, halfSize - 14]) {
-        ctx.strokeRect(cx, cy, 5, 5);
-      }
-    }
-
-    const roofX = -halfSize + 10;
-    const roofY = -halfSize + 10;
-    const roofW = 28;
-    const roofH = 22;
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.34)';
-    ctx.fillRect(roofX + 3, roofY + 4, roofW, roofH);
-    ctx.fillStyle = '#451a03';
-    ctx.fillRect(roofX, roofY, 4, 4);
-    ctx.fillRect(roofX + roofW - 4, roofY, 4, 4);
-    ctx.fillRect(roofX, roofY + roofH - 4, 4, 4);
-    ctx.fillRect(roofX + roofW - 4, roofY + roofH - 4, 4, 4);
-    const donorCanopy = Boolean(state.donorUnlocked && state.donorSkinEnabled);
-    ctx.fillStyle = donorCanopy ? '#047857' : '#d97706';
-    ctx.strokeStyle = donorCanopy ? '#fde047' : '#fef3c7';
-    ctx.lineWidth = donorCanopy ? 1.8 : 1.4;
-    ctx.beginPath();
-    ctx.roundRect(roofX, roofY, roofW, roofH, 3);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = donorCanopy ? '#f59e0b' : '#b45309';
-    ctx.fillRect(roofX + 5, roofY + 2, 5, roofH - 4);
-    ctx.fillRect(roofX + 16, roofY + 2, 5, roofH - 4);
-    ctx.strokeStyle = donorCanopy ? '#fef08a' : '#fde68a';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(roofX, roofY + roofH / 2);
-    ctx.lineTo(roofX + roofW, roofY + roofH / 2);
-    ctx.stroke();
-
-    ctx.fillStyle = '#fef08a';
-    ctx.beginPath();
-    ctx.arc(roofX + roofW + 2, roofY + roofH - 2, 2.8, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Storage Crate (center-aft)
-  ctx.fillStyle = isWarship ? '#334155' : '#b45309';
-  ctx.strokeStyle = isWarship ? '#38bdf8' : '#fbbf24';
-  ctx.lineWidth = 1.5;
-  ctx.fillRect(-halfSize * 0.25, -14, 15, 15);
-  ctx.strokeRect(-halfSize * 0.25, -14, 15, 15);
-
-  // Helm Wheel / Modern Bridge Console (Bow)
-  ctx.fillStyle = '#0f172a';
-  ctx.strokeStyle = isWarship ? '#22d3ee' : '#e2e8f0';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(halfSize - 18, 0, 9, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.strokeStyle = isWarship ? '#22d3ee' : '#94a3b8';
-  ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.moveTo(halfSize - 27, 0);
-  ctx.lineTo(halfSize - 9, 0);
-  ctx.moveTo(halfSize - 18, -9);
-  ctx.lineTo(halfSize - 18, 9);
-  ctx.stroke();
-
-  // Distiller, Solar & Engine Modules
-  if (state.raft.distillerLevel >= 1) {
-    ctx.fillStyle = '#0284c7';
-    ctx.strokeStyle = '#bae6fd';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.arc(-halfSize * 0.52, 10, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
-  if (state.raft.solarLevel >= 1) {
-    ctx.fillStyle = '#1d4ed8';
-    ctx.strokeStyle = '#93c5fd';
-    ctx.lineWidth = 1.2;
-    ctx.fillRect(-10, -halfSize * 0.68, 22, 10);
-    ctx.strokeRect(-10, -halfSize * 0.68, 22, 10);
-  }
-  if (state.raft.engineLevel >= 1 && !isWarship) {
-    ctx.fillStyle = '#334155';
-    ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = 1.2;
-    ctx.fillRect(-halfSize - 10, -9, 10, 18);
-    ctx.strokeRect(-halfSize - 10, -9, 10, 18);
-  }
-  if (state.shipRadioBuilt) {
-    ctx.strokeStyle = '#22d3ee';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-halfSize * 0.45, -halfSize * 0.65);
-    ctx.lineTo(-halfSize * 0.45, -halfSize * 0.65 - 14);
-    ctx.stroke();
-    ctx.fillStyle = Math.sin(time * 8) > 0 ? '#22d3ee' : '#fde047';
-    ctx.beginPath();
-    ctx.arc(-halfSize * 0.45, -halfSize * 0.65 - 15, 2.8, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  if ((state.raft.shieldLevel || 0) > 0) {
-    ctx.strokeStyle = `rgba(56, 189, 248, ${0.42 + Math.sin(time * 5) * 0.18})`;
-    ctx.lineWidth = 2.2;
-    ctx.setLineDash([10, 5]);
-    ctx.beginPath();
-    ctx.ellipse(0, 0, halfSize + (isWarship ? 34 : 18), halfSize + 10, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  if (state.warshipNuclearShield) {
-    ctx.strokeStyle = `rgba(163, 230, 53, ${0.45 + Math.sin(time * 4) * 0.2})`;
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, halfSize + (isWarship ? 42 : 24), halfSize + 16, 0, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  // 6 Modular Ship Upgrades & Ancient Weapon ("Aegis Solis") visuals
-  const shipMods = state.shipModules;
-  if (shipMods) {
-    const modTotals = getShipModuleBonusTotals(state);
-    const timonColor = shipMods.timon ? getRarityColor(shipMods.timon) : null;
-    const banderaColor = shipMods.bandera ? getRarityColor(shipMods.bandera) : null;
-    const proaColor = shipMods.proa ? getRarityColor(shipMods.proa) : null;
-    const quillaColor = shipMods.quilla ? getRarityColor(shipMods.quilla) : null;
-    const mastilColor = shipMods.mastil ? getRarityColor(shipMods.mastil) : null;
-    const cascoColor = shipMods.casco ? getRarityColor(shipMods.casco) : null;
-
-    if (quillaColor && modTotals.quillaLv > 0) {
-      // Árbol de Adán warm golden-amber side rail trim
-      ctx.strokeStyle = quillaColor;
-      ctx.lineWidth = 1.6 + modTotals.quillaLv * 0.3;
-      ctx.beginPath();
-      ctx.moveTo(-halfSize * 0.72, -halfSize * 0.86);
-      ctx.lineTo(halfSize * 0.68, -halfSize * 0.72);
-      ctx.moveTo(-halfSize * 0.72, halfSize * 0.86);
-      ctx.lineTo(halfSize * 0.68, halfSize * 0.72);
-      ctx.stroke();
-    }
-    if (cascoColor && modTotals.cascoLv > 0) {
-      // Reinforced side armor plates
-      ctx.fillStyle = cascoColor;
-      ctx.fillRect(-halfSize * 0.35, -halfSize * 0.94, halfSize * 0.65, 3.2);
-      ctx.fillRect(-halfSize * 0.35, halfSize * 0.94 - 3.2, halfSize * 0.65, 3.2);
-    }
-    if (timonColor && modTotals.timonLv > 0) {
-      // Reinforced stern rudder + steering glow
-      ctx.fillStyle = timonColor;
-      ctx.fillRect(-halfSize - 10, -3.5, 9, 7);
-    }
-    if (proaColor && modTotals.proaLv > 0) {
-      // Bow ram spearhead
-      const bowX = halfSize + (isWarship ? 54 + Math.min(24, (lv - 7) * 8) : lv >= 6 ? 26 : 12);
-      ctx.fillStyle = proaColor;
-      ctx.strokeStyle = '#fef08a';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(bowX + 12 + modTotals.proaLv * 2.5, 0);
-      ctx.lineTo(bowX - 6, -7 - modTotals.proaLv);
-      ctx.lineTo(bowX - 6, 7 + modTotals.proaLv);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-    }
-    if (mastilColor && modTotals.mastilLv > 0) {
-      // Crow's nest / stellar mast ring
-      ctx.strokeStyle = mastilColor;
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.arc(4, 0, 7 + modTotals.mastilLv * 0.8, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    if (banderaColor && modTotals.banderaLv > 0) {
-      // Waving crew pennant at stern mast
-      const waveY = Math.sin(time * 7) * 3;
-      ctx.fillStyle = banderaColor;
-      ctx.beginPath();
-      ctx.moveTo(-halfSize * 0.52, -halfSize * 0.55);
-      ctx.lineTo(-halfSize * 0.52 - 18, -halfSize * 0.55 - 5 + waveY);
-      ctx.lineTo(-halfSize * 0.52 - 14, -halfSize * 0.55 + 4 + waveY);
-      ctx.closePath();
-      ctx.fill();
-    }
-  }
-
-  if (state.ancientWeaponAwakened) {
-    // Aegis Solis · Navío Ancestral: golden solar wings + bow super-cannon core
-    const pulse = 0.65 + Math.sin(time * 5.5) * 0.25;
-    ctx.strokeStyle = `rgba(253, 224, 71, ${pulse})`;
-    ctx.fillStyle = `rgba(251, 191, 36, ${0.18 + Math.sin(time * 4) * 0.06})`;
-    ctx.lineWidth = 2.4;
-    // Port & Starboard Solar Wings
-    ctx.beginPath();
-    ctx.moveTo(halfSize * 0.35, -halfSize * 0.88);
-    ctx.lineTo(-halfSize * 0.38, -halfSize - 32);
-    ctx.lineTo(-halfSize * 0.72, -halfSize * 0.92);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(halfSize * 0.35, halfSize * 0.88);
-    ctx.lineTo(-halfSize * 0.38, halfSize + 32);
-    ctx.lineTo(-halfSize * 0.72, halfSize * 0.92);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Solar Bow Cannon Core
-    const cannonX = halfSize + (isWarship ? 52 : 18);
-    ctx.fillStyle = '#fef08a';
-    ctx.beginPath();
-    ctx.arc(cannonX, 0, 5.5 + Math.sin(time * 8) * 1.1, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-
-  // Hull HP Bar when damaged or below max
-  if (state.raft.hp < state.raft.maxHp || state.raft.damagedMode) {
-    const bw = 82;
-    ctx.fillStyle = 'rgba(4, 14, 23, 0.85)';
-    ctx.fillRect(-bw / 2 - 1, halfSize + 12, bw + 2, 7);
-    ctx.fillStyle = state.raft.damagedMode ? '#ef4444' : '#38bdf8';
-    ctx.fillRect(-bw / 2, halfSize + 13, bw * Math.max(0, state.raft.hp / state.raft.maxHp), 5);
-    if (state.raft.damagedMode) {
-      ctx.font = '700 10px "Outfit", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#fda4af';
-      ctx.fillText('¡CASCO AVERIADO! REPARA', 0, halfSize + 32);
-    }
-  }
-
-  ctx.restore();
-
-  // Up to 8 Naval Turrets (Dual-Barrel Railguns on Modern Warship Lv.7+, Naval Cannons on Lv.1-6)
-  if (state.raft.turretLevel > 0) {
-    const nearest = enemies.find((e) => !e.isLeviathan) || enemies[0];
-    const aimAngle = nearest ? Math.atan2(nearest.y - raft.y, nearest.x - raft.x) : raft.angle;
-    const turCount = Math.min(8, state.raft.turretLevel);
-    const cosR = Math.cos(raft.angle);
-    const sinR = Math.sin(raft.angle);
-    const hardpoints: Array<[number, number]> = [
-      [halfSize * 0.42, -halfSize * 0.44],
-      [halfSize * 0.42, halfSize * 0.44],
-      [-halfSize * 0.15, -halfSize * 0.56],
-      [-halfSize * 0.15, halfSize * 0.56],
-      [halfSize * 0.72, 0],
-      [-halfSize * 0.55, -halfSize * 0.5],
-      [-halfSize * 0.55, halfSize * 0.5],
-      [-halfSize * 0.75, 0],
-    ];
-    for (let i = 0; i < turCount; i++) {
-      const [lx, ly] = hardpoints[i];
-      const tx = raft.x + lx * cosR - ly * sinR;
-      const ty = raft.y + lx * sinR + ly * cosR;
-      ctx.save();
-      ctx.translate(tx, ty);
-      ctx.rotate(aimAngle);
-      ctx.fillStyle = isWarship ? '#1e293b' : '#334155';
-      ctx.strokeStyle = isWarship ? '#22d3ee' : '#94a3b8';
-      ctx.lineWidth = 1.3;
-      ctx.beginPath();
-      ctx.arc(0, 0, isWarship ? 8 : 7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      if (isWarship) {
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(1, -3.4, 15, 2.2);
-        ctx.fillRect(1, 1.2, 15, 2.2);
-      } else {
-        ctx.fillStyle = '#fbbf24';
-        ctx.fillRect(0, -2.5, 14, 5);
-      }
-      ctx.restore();
-    }
-  }
-
-  // Orbiting Defense Drones
-  const droneCount = Math.min(3, state.raft.droneLevel || 0);
-  if (droneCount > 0) {
-    const orbitR = halfSize + (isWarship ? 48 : 30);
-    for (let d = 0; d < droneCount; d++) {
-      const da = time * 2.1 + (d * Math.PI * 2) / droneCount;
-      const dx = raft.x + Math.cos(da) * orbitR;
-      const dy = raft.y + Math.sin(da) * orbitR;
-      ctx.save();
-      ctx.translate(dx, dy);
-      ctx.rotate(time * 4);
-      ctx.fillStyle = '#0f172a';
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(0, -6);
-      ctx.lineTo(6, 0);
-      ctx.lineTo(0, 6);
-      ctx.lineTo(-6, 0);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#22d3ee';
-      ctx.beginPath();
-      ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-  }
+  drawRedesignedPlayerVessel(ctx, raft, state, enemies, time, quality, frameLowOverhead);
 }
 
 function drawFarmPlot(
@@ -4050,7 +4732,7 @@ function drawFarmPlot(
   ctx.stroke();
 
   if (plot.crop) {
-    const def = CROPS_CATALOG.find((c) => c.id === plot.crop);
+    const def = CROP_BY_ID.get(plot.crop);
     const col = def?.color || '#22c55e';
     const pct = Math.max(0.25, Math.min(1, plot.growth / 100));
     const sway = Math.sin(time * 3 + wx) * 1.4;
@@ -4179,8 +4861,9 @@ function drawRaftFarmAndPens(
   ctx: CanvasRenderingContext2D,
   raft: RaftEntity,
   state: PersistentState,
-  islands: IslandEntity[],
-  time: number
+  islandsById: Map<string, IslandEntity>,
+  time: number,
+  viewCull?: { camX: number; camY: number; halfW: number; halfH: number }
 ): void {
   const halfSize = getRaftHalfSize(raft.level);
   const cos = Math.cos(raft.angle);
@@ -4188,14 +4871,17 @@ function drawRaftFarmAndPens(
   const raftLimit = getRaftCorralLimit(raft.level);
 
   // Portside Garden Deck (clean grid in port open deck)
-  const raftPlots = state.farmPlots.filter((p) => p.location === 'raft');
-  raftPlots.forEach((plot, idx) => {
-    const lx = 4 + (idx % 2) * 28;
-    const ly = -halfSize + 24 + Math.floor(idx / 2) * 22;
+  let raftPlotIdx = 0;
+  for (let i = 0; i < state.farmPlots.length; i++) {
+    const plot = state.farmPlots[i];
+    if (plot.location !== 'raft') continue;
+    const lx = 4 + (raftPlotIdx % 2) * 28;
+    const ly = -halfSize + 24 + Math.floor(raftPlotIdx / 2) * 22;
     const wx = raft.x + lx * cos - ly * sin;
     const wy = raft.y + lx * sin + ly * cos;
     drawFarmPlot(ctx, plot, wx, wy, time);
-  });
+    raftPlotIdx++;
+  }
 
   // Open-air Starboard Corral on the Raft (completely uncovered, no roof, clear view of animals!)
   const penW = 52 + Math.min(24, (raft.level - 1) * 5);
@@ -4205,50 +4891,80 @@ function drawRaftFarmAndPens(
   const penX = raft.x + penLx * cos - penLy * sin;
   const penY = raft.y + penLx * sin + penLy * cos;
 
-  const raftAnimals = state.captiveAnimals.filter((a) => a.location === 'raft');
+  let raftAnimalCount = 0;
+  let byIsland: Map<string, CaptiveAnimal[]> | null = null;
+  for (let i = 0; i < state.captiveAnimals.length; i++) {
+    const a = state.captiveAnimals[i];
+    if (a.location === 'raft') {
+      raftAnimalCount++;
+    } else if (a.location === 'island' && a.islandId) {
+      if (!byIsland) byIsland = new Map<string, CaptiveAnimal[]>();
+      let list = byIsland.get(a.islandId);
+      if (!list) {
+        list = [];
+        byIsland.set(a.islandId, list);
+      }
+      list.push(a);
+    }
+  }
+
   drawWoodenCorralFence(
     ctx,
     penX,
     penY,
     penW,
     penH,
-    `Corral ${raftAnimals.length}/${raftLimit}`
+    `Corral ${raftAnimalCount}/${raftLimit}`
   );
 
   // Captive animals roam visibly inside the open-air raft corral!
-  raftAnimals.slice(0, raftLimit).forEach((cap, idx) => {
-    const roamX = Math.sin(time * 1.15 + idx * 2.1) * (penW * 0.28);
-    const roamY = Math.cos(time * 0.95 + idx * 2.4) * (penH * 0.24);
-    drawCaptiveSprite(ctx, cap, penX + roamX, penY + roamY, time);
-  });
-
-  // Island Corrals ALWAYS anchored to their actual Island (NEVER on or beside the raft!)
-  const islandAnimals = state.captiveAnimals.filter((a) => a.location === 'island');
-  const byIsland = new Map<string, CaptiveAnimal[]>();
-  for (const cap of islandAnimals) {
-    if (!cap.islandId) continue;
-    if (!byIsland.has(cap.islandId)) byIsland.set(cap.islandId, []);
-    byIsland.get(cap.islandId)!.push(cap);
+  if (raftAnimalCount > 0) {
+    let drawn = 0;
+    for (let i = 0; i < state.captiveAnimals.length && drawn < raftLimit; i++) {
+      const cap = state.captiveAnimals[i];
+      if (cap.location !== 'raft') continue;
+      const roamX = Math.sin(time * 1.15 + drawn * 2.1) * (penW * 0.28);
+      const roamY = Math.cos(time * 0.95 + drawn * 2.4) * (penH * 0.24);
+      drawCaptiveSprite(ctx, cap, penX + roamX, penY + roamY, time);
+      drawn++;
+    }
   }
-  // Also show an empty corral next to any island HQ/Shelter so the player can see their island corral!
-  for (const st of state.islandStructures) {
+
+  // Island Corrals ALWAYS anchored to their actual Island (viewport culled)
+  const structureAnchorByIsland = new Map<string, IslandStructure>();
+  for (let i = 0; i < state.islandStructures.length; i++) {
+    const st = state.islandStructures[i];
+    if (!structureAnchorByIsland.has(st.islandId)) {
+      structureAnchorByIsland.set(st.islandId, st);
+    }
     if (st.kind === 'hq' || st.kind === 'shelter') {
+      if (!byIsland) byIsland = new Map<string, CaptiveAnimal[]>();
       if (!byIsland.has(st.islandId)) byIsland.set(st.islandId, []);
     }
   }
-  for (const [islId, list] of byIsland.entries()) {
-    const isl = islands.find((x) => x.id === islId);
-    const st = state.islandStructures.find((x) => x.islandId === islId);
-    if (!isl && !st) continue;
-    const baseX = st ? st.x + 56 : isl!.x + 54;
-    const baseY = st ? st.y + 34 : isl!.y + 42;
-    const capLimit = getIslandCorralLimit(state, islId);
-    drawWoodenCorralFence(ctx, baseX, baseY, 76, 56, `Corral Isla ${list.length}/${capLimit}`);
-    list.slice(0, capLimit).forEach((cap, idx) => {
-      const roamX = Math.sin(time * 1.0 + idx * 1.7) * 24;
-      const roamY = Math.cos(time * 0.85 + idx * 2.1) * 16;
-      drawCaptiveSprite(ctx, cap, baseX + roamX, baseY + roamY, time);
-    });
+  if (byIsland) {
+    for (const [islId, list] of byIsland.entries()) {
+      const isl = islandsById.get(islId);
+      const st = structureAnchorByIsland.get(islId);
+      if (!isl && !st) continue;
+      const baseX = st ? st.x + 56 : isl!.x + 54;
+      const baseY = st ? st.y + 34 : isl!.y + 42;
+      if (
+        viewCull &&
+        (Math.abs(baseX - viewCull.camX) > viewCull.halfW + 90 ||
+          Math.abs(baseY - viewCull.camY) > viewCull.halfH + 90)
+      ) {
+        continue;
+      }
+      const capLimit = getIslandCorralLimit(state, islId);
+      drawWoodenCorralFence(ctx, baseX, baseY, 76, 56, `Corral Isla ${list.length}/${capLimit}`);
+      const drawCount = Math.min(capLimit, list.length);
+      for (let idx = 0; idx < drawCount; idx++) {
+        const roamX = Math.sin(time * 1.0 + idx * 1.7) * 24;
+        const roamY = Math.cos(time * 0.85 + idx * 2.1) * 16;
+        drawCaptiveSprite(ctx, list[idx], baseX + roamX, baseY + roamY, time);
+      }
+    }
   }
 }
 
@@ -4431,15 +5147,9 @@ export function renderNpcAnimationState(ctx: CanvasRenderingContext2D, opts: Ani
   ctx.scale(scale, scale);
 
   // Subtle Emotional Personality Aura & AI Dialogue Halo
-  if (moodProfile.auraColor) {
+  if (moodProfile.auraColor && !frameLowOverhead) {
     const auraR = 14 + Math.sin(time * 3.5 + phaseOffset) * 1.8;
-    const auraGrad = ctx.createRadialGradient(0, 0, 3, 0, 0, auraR);
-    auraGrad.addColorStop(0, moodProfile.auraColor);
-    auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = auraGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, auraR, 0, Math.PI * 2);
-    ctx.fill();
+    drawCachedRadialGlow(ctx, 0, 0, auraR, 0.2, getSimpleColorGlowStops(moodProfile.auraColor));
   }
 
   if (aiSpeaking || aiThinking) {
@@ -4911,13 +5621,16 @@ function drawCrewOnRaft(
   activeNpcChat?: ActiveNpcChatRenderInfo | null,
   npcLiveStates?: Record<string, NpcLiveVisualState>
 ): void {
-  const activeCrew = state.survivors.filter((s) => s.unlocked);
   const halfSize = getRaftHalfSize(raft.level);
   const deckSpan = Math.min(halfSize * 0.45, 22 + (raft.level - 1) * 5);
 
-  activeCrew.forEach((member, idx) => {
-    const def = SURVIVORS_CATALOG.find((c) => c.id === member.id);
-    if (!def) return;
+  let idx = -1;
+  for (let sIdx = 0; sIdx < state.survivors.length; sIdx++) {
+    const member = state.survivors[sIdx];
+    if (!member.unlocked) continue;
+    idx++;
+    const def = SURVIVOR_BY_ID.get(member.id);
+    if (!def) continue;
 
     const live = npcLiveStates?.[member.id];
     const npcMood: NpcAttitudeMood =
@@ -5053,11 +5766,11 @@ function drawCrewOnRaft(
       phaseOffset: idx * 1.7,
       isSkeleton: Boolean(def.isSkeleton),
     });
-  });
+  }
 
   // Visible Spouse sprite on deck or HQ
   if (state.family.partnerId) {
-    const partnerDef = ROMANCE_CANDIDATES.find((c) => c.id === state.family.partnerId);
+    const partnerDef = ROMANCE_BY_ID.get(state.family.partnerId);
     if (partnerDef) {
       const spAngle = time * 0.45 + 1.1;
       const sx = raft.x + Math.cos(spAngle) * (deckSpan * 0.75);
@@ -5116,7 +5829,7 @@ function drawTopDownPlayer(
 ): void {
   const weapon = WEAPON_MAP[state.hotbar[state.equippedSlot]] || WEAPON_MAP.lanza_madera;
   const isBlinking = pl.invT > 0 && Math.floor(pl.invT * 20) % 2 === 0;
-  const moving = Math.hypot(pl.vx, pl.vy) > 12;
+  const moving = pl.vx * pl.vx + pl.vy * pl.vy > 144;
   const stride = moving ? Math.sin(pl.gaitPhase) : Math.sin(time * 2.5) * 0.12;
   const relicStats = getRelicTotals(state);
   const titleName = TITLE_MAP[state.activeTitleId]?.name;
@@ -5131,16 +5844,13 @@ function drawTopDownPlayer(
   if (isDonorSkin) {
     const donorAura = 24 + Math.sin(time * 4) * 2.5;
     if (quality === 'alto') {
-      const dGrad = ctx.createRadialGradient(0, 0, 5, 0, 0, donorAura);
-      dGrad.addColorStop(0, 'rgba(251, 191, 36, 0.34)');
-      dGrad.addColorStop(1, 'rgba(16, 185, 129, 0)');
-      ctx.fillStyle = dGrad;
+      drawCachedRadialGlow(ctx, 0, 0, donorAura, 0.2, DONOR_PLAYER_GLOW_STOPS);
     } else {
       ctx.fillStyle = 'rgba(251, 191, 36, 0.18)';
+      ctx.beginPath();
+      ctx.arc(0, 0, donorAura, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.beginPath();
-    ctx.arc(0, 0, donorAura, 0, Math.PI * 2);
-    ctx.fill();
     ctx.strokeStyle = 'rgba(253, 224, 71, 0.55)';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
@@ -5151,16 +5861,13 @@ function drawTopDownPlayer(
   if (relicStats.hasSZS) {
     const aura = 25 + Math.sin(time * 5) * 3;
     if (quality === 'alto') {
-      const grad = ctx.createRadialGradient(0, 0, 6, 0, 0, aura);
-      grad.addColorStop(0, 'rgba(253, 224, 71, 0.4)');
-      grad.addColorStop(1, 'rgba(253, 224, 71, 0)');
-      ctx.fillStyle = grad;
+      drawCachedRadialGlow(ctx, 0, 0, aura, 0.25, SZS_GLOW_STOPS);
     } else {
       ctx.fillStyle = 'rgba(253, 224, 71, 0.16)';
+      ctx.beginPath();
+      ctx.arc(0, 0, aura, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.beginPath();
-    ctx.arc(0, 0, aura, 0, Math.PI * 2);
-    ctx.fill();
   }
 
   const sitState = state.vitals?.situationalState || 'normal';
@@ -5168,16 +5875,13 @@ function drawTopDownPlayer(
   if (sitState !== 'normal') {
     const pulseR = (sitState === 'berserker' ? 27 : 23) + Math.sin(time * (sitState === 'berserker' ? 9 : 6)) * 3.5;
     if (quality === 'alto') {
-      const sGrad = ctx.createRadialGradient(0, 0, 6, 0, 0, pulseR);
-      sGrad.addColorStop(0, `${sitMeta.color}55`);
-      sGrad.addColorStop(1, `${sitMeta.color}00`);
-      ctx.fillStyle = sGrad;
+      drawCachedRadialGlow(ctx, 0, 0, pulseR, 0.25, getSimpleColorGlowStops(`${sitMeta.color}55`, `${sitMeta.color}00`));
     } else {
       ctx.fillStyle = `${sitMeta.color}28`;
+      ctx.beginPath();
+      ctx.arc(0, 0, pulseR, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.beginPath();
-    ctx.arc(0, 0, pulseR, 0, Math.PI * 2);
-    ctx.fill();
 
     ctx.strokeStyle = `${sitMeta.color}aa`;
     ctx.lineWidth = sitState === 'berserker' ? 2.2 : 1.5;
@@ -5288,12 +5992,16 @@ function drawTopDownPlayer(
 
   const thrust = pl.atkT > 0 ? 11 : 0;
   const armSwing = pl.swimming ? Math.sin(pl.gaitPhase * 1.4) * 8 : stride * 5;
+  const torchHandX = 4 - armSwing;
 
   ctx.fillStyle = '#fde68a';
   ctx.beginPath();
-  ctx.arc(4 - armSwing, -11, 3.4, 0, Math.PI * 2);
+  ctx.arc(torchHandX, -11, 3.4, 0, Math.PI * 2);
   ctx.arc(5 + armSwing * 0.6 + thrust * 0.5, 10, 3.4, 0, Math.PI * 2);
   ctx.fill();
+
+  // Left-hand Captain Torch (lights the captain's path through night darkness & chunk mist)
+  drawHandTorchOrLantern(ctx, torchHandX, -11, time, quality, 'ally_amber', pl.swimming, 0);
 
   if (weapon.category === 'lanza') {
     ctx.strokeStyle = '#cbd5e1';
@@ -5444,12 +6152,18 @@ function drawEnemy(
   ctx: CanvasRenderingContext2D,
   e: EnemyEntity,
   time: number,
-  quality: 'bajo' | 'medio' | 'alto' = 'medio'
+  quality: 'bajo' | 'medio' | 'alto' = 'medio',
+  lowOverhead = false
 ): void {
+  const effQuality: 'bajo' | 'medio' | 'alto' = lowOverhead ? 'bajo' : quality;
+  const skipAvatarShadow = frameSkipShadows || lowOverhead;
   ctx.save();
   ctx.translate(e.x, e.y);
 
-  const col = e.hitT > 0 ? '#ffffff' : e.color;
+  const dna = e.dnaPhenotype;
+  const baseCol = dna && dna.primaryHueShift !== 0 ? shiftHexColor(e.color, dna.primaryHueShift) : e.color;
+  const col = e.hitT > 0 ? '#ffffff' : baseCol;
+  const dnaScale = dna ? Math.max(0.88, Math.min(1.18, dna.scaleMult)) : 1;
   const moveSwing = Math.sin(e.gaitPhase) * 4.5;
   const ang = Math.atan2(e.vy, e.vx);
 
@@ -5469,7 +6183,7 @@ function drawEnemy(
       ctx.fill();
       ctx.stroke();
 
-      // Revolutionary Dawn Sail
+      // Revolutionary Dawn Sail & Bow Torch
       ctx.fillStyle = '#10b981';
       ctx.beginPath();
       ctx.moveTo(0, -e.radius * 0.8);
@@ -5477,26 +6191,38 @@ function drawEnemy(
       ctx.lineTo(0, e.radius * 0.8);
       ctx.closePath();
       ctx.fill();
+      drawVesselLanternSconce(ctx, e.radius + 6, -3.5, time, effQuality, 'ally_amber', e.id, lowOverhead);
       ctx.restore();
     }
-    ctx.save();
-    ctx.rotate(ang);
-    ctx.fillStyle = e.hitT > 0 ? '#ffffff' : '#047857';
-    ctx.strokeStyle = isCmd ? '#fde047' : '#6ee7b7';
-    ctx.lineWidth = 1.9;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, e.radius * 0.6, e.radius * 0.82, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
 
-    // Cloak hood & rifle/blade
-    ctx.fillStyle = isCmd ? '#fde047' : '#34d399';
-    ctx.fillRect(5, 5, 13, 3);
-    ctx.fillStyle = '#065f46';
-    ctx.beginPath();
-    ctx.arc(1.5, 0, e.radius * 0.38, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    drawArticulatedTopDownAvatar(ctx, {
+      x: 0,
+      y: 0,
+      angle: ang,
+      time,
+      scale: Math.max(0.68, Math.min(1.05, e.radius / 18)),
+      gaitPhase: e.gaitPhase,
+      moving: e.onLand || e.boardedRaft ? e.vx * e.vx + e.vy * e.vy > 16 : false,
+      swimming: false,
+      attacking: e.cd > 0.7,
+      quality: effQuality,
+      coatColor: isCmd ? '#065f46' : '#047857',
+      lapelColor: '#064e3b',
+      strokeColor: isCmd ? '#fde047' : '#6ee7b7',
+      beltColor: '#fde047',
+      epauletColor: isCmd ? '#fde047' : undefined,
+      hatStyle: isCmd ? 'tricorn' : 'hood',
+      hatColor: '#064e3b',
+      hatTrimColor: isCmd ? '#fde047' : '#34d399',
+      weapon: isCmd ? 'sword' : 'rifle',
+      weaponColor: isCmd ? '#fde047' : '#6ee7b7',
+      torchKind: 'ally_amber',
+      showTorch: !lowOverhead,
+      skipShadow: skipAvatarShadow,
+      lowFx: lowOverhead,
+      hitFlash: e.hitT > 0,
+      phaseOffset: e.id,
+    });
 
     if (isCmd) {
       ctx.save();
@@ -5546,38 +6272,40 @@ function drawEnemy(
 
       ctx.fillStyle = isGov ? '#1e293b' : rankAccent;
       ctx.fillRect(-4, -e.radius * 0.65, 8, e.radius * 1.3);
+      drawVesselLanternSconce(ctx, e.radius + 7, -3.5, time, effQuality, 'marine_cold', e.id, lowOverhead);
       ctx.restore();
     }
-    ctx.save();
-    ctx.rotate(ang);
-    ctx.fillStyle = e.hitT > 0 ? '#ffffff' : isGov ? '#111827' : '#f8fafc';
-    ctx.strokeStyle = isGov || isFleetAdmiral ? '#fbbf24' : isAdmiral ? '#fb7185' : '#1d4ed8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, e.radius * 0.62, e.radius * 0.84, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    if (isOfficer || isGov) {
-      ctx.fillStyle = isGov || isFleetAdmiral ? '#fbbf24' : isAdmiral ? '#fb7185' : '#facc15';
-      ctx.fillRect(-3, -e.radius * 0.85, 6, 4);
-      ctx.fillRect(-3, e.radius * 0.85 - 4, 6, 4);
-      if (isAdmiral || isFleetAdmiral || isViceAdmiral) {
-        // Justice coat collar cape
-        ctx.strokeStyle = '#f8fafc';
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        ctx.moveTo(-4, -e.radius * 0.75);
-        ctx.lineTo(-e.radius * 0.9, -e.radius * 0.45);
-        ctx.moveTo(-4, e.radius * 0.75);
-        ctx.lineTo(-e.radius * 0.9, e.radius * 0.45);
-        ctx.stroke();
-      }
-    }
-    ctx.fillStyle = isGov ? '#f8fafc' : '#1e3a8a';
-    ctx.beginPath();
-    ctx.arc(3, 0, e.radius * 0.36, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+
+    drawArticulatedTopDownAvatar(ctx, {
+      x: 0,
+      y: 0,
+      angle: ang,
+      time,
+      scale: Math.max(0.7, Math.min(1.12, e.radius / 18)),
+      gaitPhase: e.gaitPhase,
+      moving: e.onLand || e.boardedRaft ? e.vx * e.vx + e.vy * e.vy > 16 : false,
+      swimming: false,
+      attacking: e.cd > 0.7,
+      quality: effQuality,
+      coatColor: isGov ? '#111827' : '#f8fafc',
+      lapelColor: isGov ? '#1e293b' : isAdmiral ? '#e11d48' : isFleetAdmiral ? '#ca8a04' : '#1d4ed8',
+      strokeColor: isGov || isFleetAdmiral ? '#fbbf24' : isAdmiral ? '#fb7185' : '#1d4ed8',
+      beltColor: isGov || isFleetAdmiral ? '#fbbf24' : '#38bdf8',
+      epauletColor: isOfficer || isGov ? rankAccent : undefined,
+      capeColor: isAdmiral || isFleetAdmiral || isViceAdmiral ? '#f8fafc' : undefined,
+      hatStyle: isGov || isFleetAdmiral || isAdmiral ? 'tricorn' : 'marine_cap',
+      hatColor: isGov ? '#0f172a' : isFleetAdmiral ? '#1e293b' : '#f8fafc',
+      hatTrimColor: rankAccent,
+      plumeColor: isAdmiral ? '#fb7185' : isFleetAdmiral ? '#facc15' : undefined,
+      weapon: isGov ? 'pistol' : e.kind === 'marine_patrol' ? 'rifle' : 'sword',
+      weaponColor: isOfficer || isGov ? '#fbbf24' : '#cbd5e1',
+      torchKind: 'marine_cold',
+      showTorch: !lowOverhead,
+      skipShadow: skipAvatarShadow,
+      lowFx: lowOverhead,
+      hitFlash: e.hitT > 0,
+      phaseOffset: e.id,
+    });
 
     if (isViceAdmiral || isAdmiral || isFleetAdmiral || isGov) {
       ctx.save();
@@ -5620,76 +6348,163 @@ function drawEnemy(
       ctx.lineTo(0, e.radius * 0.85);
       ctx.closePath();
       ctx.fill();
-      ctx.restore();
-    } else {
-      ctx.save();
-      ctx.rotate(ang);
-      ctx.fillStyle = '#0f172a';
-      ctx.beginPath();
-      ctx.ellipse(-2 + moveSwing, -5, 5, 2.5, 0, 0, Math.PI * 2);
-      ctx.ellipse(-2 - moveSwing, 5, 5, 2.5, 0, 0, Math.PI * 2);
-      ctx.fill();
+      drawVesselLanternSconce(ctx, e.radius + 5, -3.5, time, effQuality, 'pirate_ember', e.id, lowOverhead);
       ctx.restore();
     }
 
-    ctx.save();
-    ctx.rotate(ang);
-    // Shoulders & Pirate Coat
-    ctx.fillStyle = col;
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, e.radius * 0.58, e.radius * 0.78, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#fde68a';
-    ctx.beginPath();
-    ctx.arc(2, 0, e.radius * 0.34, 0, Math.PI * 2);
-    ctx.fill();
-
-    if (e.kind === 'bandit_gunner') {
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(4, 4, 16, 3.8);
-      ctx.fillStyle = '#1e293b';
-      ctx.beginPath();
-      ctx.moveTo(-6, -9);
-      ctx.lineTo(9, 0);
-      ctx.lineTo(-6, 9);
-      ctx.closePath();
-      ctx.fill();
-    } else if (e.isThief) {
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillRect(5, 5, 10, 2.5);
-      ctx.fillStyle = '#1e293b';
-      ctx.beginPath();
-      ctx.arc(0, 0, e.radius * 0.45, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillRect(2, -4, 3, 8);
-    } else if (e.isBoss) {
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillRect(6, 8, 18, 4.5);
-      ctx.fillStyle = '#1e293b';
-      ctx.strokeStyle = '#fbbf24';
-      ctx.beginPath();
-      ctx.moveTo(-8, -12);
-      ctx.lineTo(12, 0);
-      ctx.lineTo(-8, 12);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      // Feather plume on Boss tricorn
-      ctx.fillStyle = '#ef4444';
-      ctx.fillRect(-10, -4, 6, 3);
-    } else {
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillRect(5, 6, 13, 3);
-      ctx.fillStyle = '#e11d48';
-      ctx.beginPath();
-      ctx.arc(0, 0, e.radius * 0.44, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
+    const isCG = e.kind === 'cross_guild_enforcer';
+    const isHunter = e.kind === 'bounty_hunter';
+    const banditOpts: ArticulatedAvatarOptions = isCG
+      ? {
+          x: 0,
+          y: 0,
+          angle: ang,
+          time,
+          scale: Math.max(0.75, Math.min(1.12, e.radius / 18)),
+          gaitPhase: e.gaitPhase,
+          moving: e.onLand || e.boardedRaft ? e.vx * e.vx + e.vy * e.vy > 16 : false,
+          quality,
+          coatColor: '#1e293b',
+          lapelColor: '#92400e',
+          strokeColor: '#f59e0b',
+          beltColor: '#fbbf24',
+          epauletColor: '#fbbf24',
+          capeColor: '#451a03',
+          hatStyle: 'tricorn',
+          hatColor: '#0f172a',
+          hatTrimColor: '#f59e0b',
+          plumeColor: '#ef4444',
+          weapon: 'sword',
+          weaponColor: '#fde047',
+          torchKind: 'pirate_ember',
+          hitFlash: e.hitT > 0,
+          phaseOffset: e.id,
+        }
+      : isHunter
+        ? {
+            x: 0,
+            y: 0,
+            angle: ang,
+            time,
+            scale: Math.max(0.7, Math.min(1.02, e.radius / 18)),
+            gaitPhase: e.gaitPhase,
+            moving: e.onLand || e.boardedRaft ? e.vx * e.vx + e.vy * e.vy > 16 : false,
+            quality,
+            coatColor: '#9a3412',
+            lapelColor: '#7c2d12',
+            strokeColor: '#fb923c',
+            beltColor: '#fbbf24',
+            hatStyle: 'helmet',
+            hatColor: '#334155',
+            hatTrimColor: '#fb923c',
+            weapon: 'rifle',
+            weaponColor: '#cbd5e1',
+            torchKind: 'pirate_ember',
+            hitFlash: e.hitT > 0,
+            phaseOffset: e.id,
+          }
+        : e.isBoss
+          ? {
+              x: 0,
+              y: 0,
+              angle: ang,
+              time,
+              scale: Math.max(0.8, Math.min(1.15, e.radius / 18)),
+              gaitPhase: e.gaitPhase,
+              moving: e.onLand || e.boardedRaft ? e.vx * e.vx + e.vy * e.vy > 16 : false,
+              quality,
+              coatColor: '#450a0a',
+              lapelColor: '#991b1b',
+              strokeColor: '#fbbf24',
+              beltColor: '#fde047',
+              epauletColor: '#fbbf24',
+              capeColor: '#7f1d1d',
+              hatStyle: 'tricorn',
+              hatColor: '#1e293b',
+              hatTrimColor: '#fbbf24',
+              plumeColor: '#ef4444',
+              weapon: 'sword',
+              weaponColor: '#fde047',
+              torchKind: 'pirate_ember',
+              hitFlash: e.hitT > 0,
+              phaseOffset: e.id,
+            }
+          : e.kind === 'bandit_gunner'
+            ? {
+                x: 0,
+                y: 0,
+                angle: ang,
+                time,
+                scale: Math.max(0.68, Math.min(0.95, e.radius / 18)),
+                gaitPhase: e.gaitPhase,
+                moving: e.onLand || e.boardedRaft ? e.vx * e.vx + e.vy * e.vy > 16 : false,
+                quality,
+                coatColor: col,
+                lapelColor: '#7f1d1d',
+                strokeColor: '#0f172a',
+                beltColor: '#fbbf24',
+                hatStyle: 'tricorn',
+                hatColor: '#1e293b',
+                hatTrimColor: '#fb923c',
+                weapon: 'rifle',
+                weaponColor: '#cbd5e1',
+                torchKind: 'pirate_ember',
+                hitFlash: e.hitT > 0,
+                phaseOffset: e.id,
+              }
+            : e.isThief
+              ? {
+                  x: 0,
+                  y: 0,
+                  angle: ang,
+                  time,
+                  scale: Math.max(0.66, Math.min(0.92, e.radius / 18)),
+                  gaitPhase: e.gaitPhase,
+                  moving: e.onLand || e.boardedRaft ? e.vx * e.vx + e.vy * e.vy > 16 : false,
+                  quality,
+                  coatColor: '#334155',
+                  lapelColor: '#1e293b',
+                  strokeColor: '#0f172a',
+                  beltColor: '#cbd5e1',
+                  hatStyle: 'hood',
+                  hatColor: '#1e293b',
+                  hatTrimColor: '#f8fafc',
+                  weapon: 'dagger',
+                  weaponColor: '#e2e8f0',
+                  torchKind: 'pirate_ember',
+                  hitFlash: e.hitT > 0,
+                  phaseOffset: e.id,
+                }
+              : {
+                  x: 0,
+                  y: 0,
+                  angle: ang,
+                  time,
+                  scale: Math.max(0.66, Math.min(0.95, e.radius / 18)),
+                  gaitPhase: e.gaitPhase,
+                  moving: e.onLand || e.boardedRaft ? e.vx * e.vx + e.vy * e.vy > 16 : false,
+                  quality,
+                  coatColor: col,
+                  lapelColor: '#7f1d1d',
+                  strokeColor: '#0f172a',
+                  beltColor: '#fbbf24',
+                  hatStyle: 'bandana',
+                  hatColor: '#dc2626',
+                  hatTrimColor: '#fb923c',
+                  weapon: 'sword',
+                  weaponColor: '#cbd5e1',
+                  torchKind: 'pirate_ember',
+                  hitFlash: e.hitT > 0,
+                  phaseOffset: e.id,
+                };
+    drawArticulatedTopDownAvatar(ctx, {
+      ...banditOpts,
+      quality: effQuality,
+      attacking: e.cd > 0.7,
+      showTorch: !lowOverhead,
+      skipShadow: skipAvatarShadow,
+      lowFx: lowOverhead,
+    });
 
     if (e.stolenBag) {
       ctx.fillStyle = '#fbbf24';
@@ -5726,31 +6541,46 @@ function drawEnemy(
     const stage = e.leviathanStage || (e.radius >= 600 ? 'elder' : e.radius >= 280 ? 'adult' : 'baby');
     ctx.save();
     ctx.rotate(ang);
+    if (dnaScale !== 1) {
+      ctx.scale(dnaScale, dnaScale);
+    }
 
     const wakeR = e.radius * 1.18 + Math.sin(time * 2.2) * (stage === 'elder' ? 18 : 8);
-    if (quality === 'alto') {
-      const wakeGrad = ctx.createRadialGradient(0, 0, e.radius * 0.35, 0, 0, wakeR);
-      wakeGrad.addColorStop(
+    if (effQuality === 'alto') {
+      drawCachedRadialGlow(
+        ctx,
         0,
+        0,
+        wakeR,
+        0.3,
         stage === 'elder'
-          ? 'rgba(153, 27, 27, 0.32)'
+          ? LEVIATHAN_GLOW_STOPS.elder
           : stage === 'baby'
-            ? 'rgba(56, 189, 248, 0.22)'
-            : 'rgba(8, 145, 178, 0.26)'
+            ? LEVIATHAN_GLOW_STOPS.baby
+            : LEVIATHAN_GLOW_STOPS.adult
       );
-      wakeGrad.addColorStop(1, 'rgba(6, 78, 59, 0)');
-      ctx.fillStyle = wakeGrad;
-    } else {
+    } else if (!lowOverhead) {
       ctx.fillStyle =
         stage === 'elder'
           ? 'rgba(153, 27, 27, 0.16)'
           : stage === 'baby'
             ? 'rgba(56, 189, 248, 0.14)'
             : 'rgba(8, 145, 178, 0.15)';
+      ctx.beginPath();
+      ctx.arc(0, 0, wakeR, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.beginPath();
-    ctx.arc(0, 0, wakeR, 0, Math.PI * 2);
-    ctx.fill();
+
+    const leviHue = dna ? dna.primaryHueShift : 0;
+    const headBaseColor =
+      stage === 'elder'
+        ? shiftHexColor('#31102f', leviHue)
+        : stage === 'baby'
+          ? shiftHexColor('#0284c7', leviHue)
+          : shiftHexColor('#0c4a6e', leviHue);
+    const spinePlateColor = e.provoked || stage === 'elder'
+      ? shiftHexColor('#9f1239', leviHue)
+      : shiftHexColor('#155e75', leviHue);
 
     const segCount = stage === 'elder' ? 9 : stage === 'adult' ? 7 : 5;
     for (let seg = segCount - 1; seg >= 0; seg--) {
@@ -5761,28 +6591,26 @@ function drawEnemy(
         e.hitT > 0
           ? '#ffffff'
           : seg === 0
-            ? stage === 'elder'
-              ? '#31102f'
-              : stage === 'baby'
-                ? '#0284c7'
-                : '#0c4a6e'
+            ? headBaseColor
             : col;
       ctx.strokeStyle = e.provoked
         ? '#f43f5e'
-        : stage === 'elder'
-          ? '#fb7185'
-          : stage === 'baby'
-            ? '#7dd3fc'
-            : '#22d3ee';
+        : dna
+          ? dna.accentTint
+          : stage === 'elder'
+            ? '#fb7185'
+            : stage === 'baby'
+              ? '#7dd3fc'
+              : '#22d3ee';
       ctx.lineWidth = stage === 'elder' ? 7 : stage === 'baby' ? 2.5 : 4;
       ctx.beginPath();
       ctx.arc(sx, sy, sr, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      // Elder primordial spines or adult dorsal plates
-      if (stage !== 'baby') {
-        ctx.fillStyle = e.provoked || stage === 'elder' ? '#9f1239' : '#155e75';
+      // Elder primordial spines or adult dorsal plates + Proyecto N crest/pattern
+      if (stage !== 'baby' || (dna && dna.crestOrSpines !== 'none')) {
+        ctx.fillStyle = spinePlateColor;
         ctx.beginPath();
         ctx.moveTo(sx + sr * 0.22, sy - sr * 0.36);
         ctx.lineTo(sx - sr * 0.45, sy);
@@ -5790,6 +6618,75 @@ function drawEnemy(
         ctx.closePath();
         ctx.fill();
       }
+
+      if (dna && e.hitT <= 0 && !lowOverhead) {
+        if (dna.patternStyle !== 'solid' && seg % 2 === 0) {
+          ctx.save();
+          ctx.translate(sx, sy);
+          drawProyectoNPatternOverlay(ctx, sr * 0.72, sr * 0.72, dna);
+          ctx.restore();
+        }
+        if (dna.crestOrSpines === 'fins' && (seg === 0 || seg === 2)) {
+          ctx.fillStyle = dna.accentTint;
+          ctx.globalAlpha = 0.72;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - sr * 0.85);
+          ctx.lineTo(sx - sr * 0.55, sy - sr * 1.48);
+          ctx.lineTo(sx - sr * 0.72, sy - sr * 0.52);
+          ctx.moveTo(sx, sy + sr * 0.85);
+          ctx.lineTo(sx - sr * 0.55, sy + sr * 1.48);
+          ctx.lineTo(sx - sr * 0.72, sy + sr * 0.52);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        } else if (dna.crestOrSpines === 'spines' && seg % 2 === 0) {
+          ctx.fillStyle = dna.accentTint;
+          ctx.beginPath();
+          ctx.moveTo(sx + sr * 0.14, sy - sr * 0.82);
+          ctx.lineTo(sx - sr * 0.22, sy - sr * 1.28);
+          ctx.lineTo(sx - sr * 0.26, sy - sr * 0.74);
+          ctx.moveTo(sx + sr * 0.14, sy + sr * 0.82);
+          ctx.lineTo(sx - sr * 0.22, sy + sr * 1.28);
+          ctx.lineTo(sx - sr * 0.26, sy + sr * 0.74);
+          ctx.fill();
+        } else if (dna.crestOrSpines === 'horns' && seg === 0) {
+          ctx.strokeStyle = dna.accentTint;
+          ctx.lineWidth = stage === 'elder' ? 14 : 6;
+          ctx.beginPath();
+          ctx.moveTo(sr * 0.42, -sr * 0.45);
+          ctx.quadraticCurveTo(sr * 0.95, -sr * 1.15, sr * 0.22, -sr * 1.2);
+          ctx.moveTo(sr * 0.42, sr * 0.45);
+          ctx.quadraticCurveTo(sr * 0.95, sr * 1.15, sr * 0.22, sr * 1.2);
+          ctx.stroke();
+        }
+        if (dna.bioluminescent) {
+          const glowAlpha = 0.42 + 0.26 * Math.sin(time * 3.4 + seg + e.id);
+          ctx.fillStyle = dna.accentTint;
+          ctx.globalAlpha = glowAlpha;
+          const nodeR = Math.max(3, sr * 0.12);
+          ctx.beginPath();
+          ctx.arc(sx, sy - sr * 0.62, nodeR, 0, Math.PI * 2);
+          ctx.arc(sx, sy + sr * 0.62, nodeR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
+
+    if (dna?.scarred && e.hitT <= 0) {
+      ctx.save();
+      ctx.strokeStyle = '#991b1b';
+      ctx.lineWidth = stage === 'elder' ? 9 : 4;
+      ctx.beginPath();
+      ctx.moveTo(-e.radius * 0.1, -e.radius * 0.48);
+      ctx.lineTo(e.radius * 0.46, -e.radius * 0.08);
+      ctx.stroke();
+      ctx.strokeStyle = '#fecaca';
+      ctx.lineWidth = stage === 'elder' ? 3.5 : 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-e.radius * 0.06, -e.radius * 0.44);
+      ctx.lineTo(e.radius * 0.42, -e.radius * 0.11);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Abyssal Eyes (Gentle round eyes for baby vs fierce glowing slit eyes for adult/elder)
@@ -5806,32 +6703,38 @@ function drawEnemy(
     ctx.fill();
     ctx.restore();
   } else if (e.isZombie) {
-    // Mutated Plague Zombies (walker, brute, spitter)
+    // Mutated Plague Zombies (walker, brute, spitter) + Proyecto N traits
     ctx.save();
     ctx.rotate(ang);
+    if (dnaScale !== 1) ctx.scale(dnaScale, dnaScale);
     ctx.fillStyle = 'rgba(132, 204, 22, 0.22)';
     ctx.beginPath();
     ctx.arc(0, 0, e.radius + 6, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = col;
-    ctx.strokeStyle = '#3f6212';
+    ctx.strokeStyle = dna ? dna.accentTint : '#3f6212';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.ellipse(0, 0, e.radius * 0.72, e.radius * 0.92, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     // Outstretched arms
-    ctx.fillStyle = '#65a30d';
+    ctx.fillStyle = shiftHexColor('#65a30d', dna?.primaryHueShift || 0);
     ctx.fillRect(4, -e.radius * 0.78, 12, 4);
     ctx.fillRect(4, e.radius * 0.78 - 4, 12, 4);
-    ctx.fillStyle = '#bef264';
+    ctx.fillStyle = dna?.bioluminescent ? dna.accentTint : '#bef264';
     ctx.beginPath();
     ctx.arc(e.radius * 0.35, -3.5, 2.4, 0, Math.PI * 2);
     ctx.arc(e.radius * 0.35, 3.5, 2.4, 0, Math.PI * 2);
     ctx.fill();
+    if (dna && e.hitT <= 0) {
+      drawProyectoNPatternOverlay(ctx, e.radius * 0.72, e.radius * 0.92, dna);
+      drawProyectoNCrestOverlay(ctx, e.radius * 0.72, e.radius * 0.92, dna);
+      drawProyectoNScarAndBiolum(ctx, e.radius * 0.72, e.radius * 0.92, dna, time, e.id);
+    }
     ctx.restore();
   } else if (e.isHacker) {
-    // Cyber Corsairs & Jammers with glowing antenna dish & circuit boat
+    // Cyber Corsairs & Jammers with glowing antenna dish, circuit boat & articulated cyber-corsair captain
     ctx.save();
     ctx.rotate(ang);
     ctx.fillStyle = '#0f172a';
@@ -5844,21 +6747,45 @@ function drawEnemy(
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = col;
-    ctx.beginPath();
-    ctx.arc(0, 0, e.radius * 0.55, 0, Math.PI * 2);
-    ctx.fill();
     ctx.strokeStyle = Math.sin(time * 16) > 0 ? '#a78bfa' : '#22d3ee';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.arc(-4, 0, e.radius + 6, -0.7, 0.7);
     ctx.stroke();
+    drawVesselLanternSconce(ctx, e.radius + 5, -3, time, effQuality, 'pirate_ember', e.id, lowOverhead);
     ctx.restore();
+
+    drawArticulatedTopDownAvatar(ctx, {
+      x: 0,
+      y: 0,
+      angle: ang,
+      time,
+      scale: Math.max(0.68, Math.min(0.95, e.radius / 18)),
+      gaitPhase: e.gaitPhase,
+      moving: e.onLand || e.boardedRaft ? e.vx * e.vx + e.vy * e.vy > 16 : false,
+      quality: effQuality,
+      coatColor: '#0f172a',
+      lapelColor: col,
+      strokeColor: '#22d3ee',
+      beltColor: '#22d3ee',
+      hatStyle: 'helmet',
+      hatColor: '#1e293b',
+      hatTrimColor: '#22d3ee',
+      weapon: 'pistol',
+      weaponColor: '#22d3ee',
+      torchKind: 'pirate_ember',
+      showTorch: !lowOverhead,
+      skipShadow: skipAvatarShadow,
+      lowFx: lowOverhead,
+      hitFlash: e.hitT > 0,
+      phaseOffset: e.id,
+    });
   } else if (e.kind === 'shark') {
-    // Realistic Top-Down Shark with Pectoral Fins, Gills & Tail Fin
+    // Realistic Top-Down Shark with Pectoral Fins, Gills, Tail Fin & Proyecto N Phenotype
     const tailWag = Math.sin(time * 10 + e.id) * 6;
     ctx.save();
     ctx.rotate(ang);
+    if (dnaScale !== 1) ctx.scale(dnaScale, dnaScale);
     ctx.fillStyle = col;
     // Pectoral fins
     ctx.beginPath();
@@ -5869,7 +6796,7 @@ function drawEnemy(
     ctx.lineTo(-4, 17);
     ctx.lineTo(-6, 5);
     ctx.fill();
-    ctx.strokeStyle = '#0c4a6e';
+    ctx.strokeStyle = dna ? dna.accentTint : '#0c4a6e';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.moveTo(e.radius + 11, 0);
@@ -5886,7 +6813,7 @@ function drawEnemy(
     ctx.moveTo(6, 6);
     ctx.lineTo(4, 8);
     ctx.stroke();
-    ctx.fillStyle = '#0284c7';
+    ctx.fillStyle = dna ? dna.accentTint : '#0284c7';
     ctx.beginPath();
     ctx.moveTo(2, 0);
     ctx.lineTo(-6, -11);
@@ -5900,16 +6827,23 @@ function drawEnemy(
     ctx.lineTo(-e.radius - 14, 8 + tailWag);
     ctx.closePath();
     ctx.fill();
+    if (dna && e.hitT <= 0) {
+      drawProyectoNPatternOverlay(ctx, e.radius, e.radius * 0.58, dna);
+      drawProyectoNCrestOverlay(ctx, e.radius, e.radius * 0.58, dna);
+      drawProyectoNScarAndBiolum(ctx, e.radius, e.radius * 0.58, dna, time, e.id);
+    }
     ctx.restore();
   } else if (e.kind === 'kraken') {
+    ctx.save();
+    if (dnaScale !== 1) ctx.scale(dnaScale, dnaScale);
     ctx.fillStyle = col;
-    ctx.strokeStyle = '#7c2d12';
+    ctx.strokeStyle = dna ? dna.accentTint : '#7c2d12';
     ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.strokeStyle = '#fb923c';
+    ctx.strokeStyle = dna ? dna.accentTint : '#fb923c';
     ctx.lineWidth = 4.2;
     for (let t = 0; t < 8; t++) {
       const a = (t / 8) * Math.PI * 2 + time * 1.5;
@@ -5929,7 +6863,15 @@ function drawEnemy(
     ctx.arc(-6, -4, 3.4, 0, Math.PI * 2);
     ctx.arc(6, -4, 3.4, 0, Math.PI * 2);
     ctx.fill();
+    if (dna && e.hitT <= 0) {
+      drawProyectoNPatternOverlay(ctx, e.radius * 0.85, e.radius * 0.85, dna);
+      drawProyectoNCrestOverlay(ctx, e.radius * 0.85, e.radius * 0.85, dna);
+      drawProyectoNScarAndBiolum(ctx, e.radius * 0.85, e.radius * 0.85, dna, time, e.id);
+    }
+    ctx.restore();
   } else if (e.kind === 'crab') {
+    ctx.save();
+    if (dnaScale !== 1) ctx.scale(dnaScale, dnaScale);
     ctx.strokeStyle = col;
     ctx.lineWidth = 3;
     for (let l = -1; l <= 1; l += 2) {
@@ -5940,7 +6882,7 @@ function drawEnemy(
         ctx.stroke();
       }
     }
-    ctx.fillStyle = '#b91c1c';
+    ctx.fillStyle = dna ? dna.accentTint : '#b91c1c';
     ctx.beginPath();
     ctx.arc(-12, -11 + Math.sin(time * 8) * 2, 5.2, 0, Math.PI * 2);
     ctx.arc(12, -11 - Math.sin(time * 8) * 2, 5.2, 0, Math.PI * 2);
@@ -5957,33 +6899,37 @@ function drawEnemy(
     ctx.arc(-4, -4, 2.2, 0, Math.PI * 2);
     ctx.arc(4, -4, 2.2, 0, Math.PI * 2);
     ctx.fill();
+    if (dna && e.hitT <= 0) {
+      drawProyectoNPatternOverlay(ctx, e.radius, e.radius * 0.85, dna);
+      drawProyectoNCrestOverlay(ctx, e.radius, e.radius * 0.85, dna);
+      drawProyectoNScarAndBiolum(ctx, e.radius, e.radius * 0.85, dna, time, e.id);
+    }
+    ctx.restore();
   } else if (e.kind.startsWith('abysmal_')) {
-    // 11 Abyssal Semi-Bosses & Abyssal Bosses
+    // 11 Abyssal Semi-Bosses & Abyssal Bosses + Proyecto N Phenotype
     const abyssPulse = 1 + Math.sin(time * 5 + e.id) * 0.08;
     const isBoss = e.isBoss;
     const auraR = e.radius * (isBoss ? 1.55 : 1.32);
-    if (quality === 'alto') {
-      const aGrad = ctx.createRadialGradient(0, 0, e.radius * 0.25, 0, 0, auraR);
-      aGrad.addColorStop(0, isBoss ? 'rgba(192, 38, 211, 0.34)' : 'rgba(6, 182, 212, 0.28)');
-      aGrad.addColorStop(1, 'rgba(2, 6, 23, 0)');
-      ctx.fillStyle = aGrad;
-    } else {
+    if (effQuality === 'alto') {
+      drawCachedRadialGlow(ctx, 0, 0, auraR, 0.2, isBoss ? ABYSMAL_BOSS_STOPS : ABYSMAL_MINI_STOPS);
+    } else if (!lowOverhead) {
       ctx.fillStyle = isBoss ? 'rgba(192, 38, 211, 0.18)' : 'rgba(6, 182, 212, 0.16)';
+      ctx.beginPath();
+      ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.beginPath();
-    ctx.arc(0, 0, auraR, 0, Math.PI * 2);
-    ctx.fill();
 
     ctx.save();
     ctx.rotate(ang);
+    if (dnaScale !== 1) ctx.scale(dnaScale, dnaScale);
     if (e.kind === 'abysmal_eel') {
       // Serpentina eléctrica con arcos voltaicos
       for (let s = 4; s >= 0; s--) {
         const sx = -s * 12;
         const sy = Math.sin(time * 8 + s * 0.8 + e.id) * 9;
         const sr = e.radius * (1 - s * 0.14);
-        ctx.fillStyle = e.hitT > 0 ? '#ffffff' : s === 0 ? '#0e7490' : '#083344';
-        ctx.strokeStyle = '#22d3ee';
+        ctx.fillStyle = e.hitT > 0 ? '#ffffff' : s === 0 ? shiftHexColor('#0e7490', dna?.primaryHueShift || 0) : shiftHexColor('#083344', dna?.primaryHueShift || 0);
+        ctx.strokeStyle = dna ? dna.accentTint : '#22d3ee';
         ctx.lineWidth = 2.2;
         ctx.beginPath();
         ctx.arc(sx, sy, sr, 0, Math.PI * 2);
@@ -6001,7 +6947,7 @@ function drawEnemy(
       // Caballero Coralino Ahogado / Centinela Óseo Abismal
       const isWarden = e.kind === 'abysmal_warden';
       ctx.fillStyle = col;
-      ctx.strokeStyle = isWarden ? '#e2e8f0' : '#2dd4bf';
+      ctx.strokeStyle = isWarden ? '#e2e8f0' : dna ? dna.accentTint : '#2dd4bf';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.roundRect(-e.radius * 0.72, -e.radius * 0.88, e.radius * 1.44, e.radius * 1.76, 8);
@@ -6033,7 +6979,7 @@ function drawEnemy(
       ctx.arc(0, 0, e.radius + 10 + (time * 18) % 14, 0, Math.PI * 2);
       ctx.stroke();
       ctx.fillStyle = col;
-      ctx.strokeStyle = '#c084fc';
+      ctx.strokeStyle = dna ? dna.accentTint : '#c084fc';
       ctx.lineWidth = 2.2;
       ctx.beginPath();
       ctx.ellipse(0, 0, e.radius * 0.85, e.radius * 0.65, 0, 0, Math.PI * 2);
@@ -6070,7 +7016,7 @@ function drawEnemy(
         ctx.fill();
       }
       // Antena luminosa
-      ctx.strokeStyle = '#38bdf8';
+      ctx.strokeStyle = dna ? dna.accentTint : '#38bdf8';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(4, 0);
@@ -6083,7 +7029,7 @@ function drawEnemy(
     } else if (e.kind === 'abysmal_golem') {
       // Coloso de Magma Submarino
       ctx.fillStyle = '#292524';
-      ctx.strokeStyle = '#fb923c';
+      ctx.strokeStyle = dna ? dna.accentTint : '#fb923c';
       ctx.lineWidth = 3;
       ctx.beginPath();
       for (let i = 0; i < 8; i++) {
@@ -6107,7 +7053,7 @@ function drawEnemy(
       // BOSS: Emperatriz Medusoide del Vacío
       for (let t = 0; t < 10; t++) {
         const a = (t / 10) * Math.PI * 2 + time * 1.1;
-        ctx.strokeStyle = t % 2 === 0 ? '#e879f9' : '#22d3ee';
+        ctx.strokeStyle = t % 2 === 0 ? (dna ? dna.accentTint : '#e879f9') : '#22d3ee';
         ctx.lineWidth = 3.2;
         ctx.beginPath();
         ctx.moveTo(0, 0);
@@ -6132,8 +7078,8 @@ function drawEnemy(
       ctx.fill();
     } else if (e.kind === 'abysmal_behemoth') {
       // BOSS: Behemot Triturador de Quillas
-      ctx.fillStyle = '#1f2937';
-      ctx.strokeStyle = '#fb7185';
+      ctx.fillStyle = shiftHexColor('#1f2937', dna?.primaryHueShift || 0);
+      ctx.strokeStyle = dna ? dna.accentTint : '#fb7185';
       ctx.lineWidth = 3.5;
       ctx.beginPath();
       ctx.ellipse(0, 0, e.radius * 1.08, e.radius * 0.88, 0, 0, Math.PI * 2);
@@ -6156,14 +7102,14 @@ function drawEnemy(
       ctx.fill();
     } else if (e.kind === 'abysmal_necromancer') {
       // BOSS: Archiliche de las Cenizas
-      ctx.strokeStyle = '#a855f7';
+      ctx.strokeStyle = dna ? dna.accentTint : '#a855f7';
       ctx.lineWidth = 2.4;
       ctx.setLineDash([6, 4]);
       ctx.beginPath();
       ctx.arc(0, 0, e.radius + 10, time, time + Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = '#3b0764';
+      ctx.fillStyle = shiftHexColor('#3b0764', dna?.primaryHueShift || 0);
       ctx.strokeStyle = '#e879f9';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
@@ -6186,8 +7132,8 @@ function drawEnemy(
         ctx.moveTo(-6, 0);
         ctx.quadraticCurveTo(e.radius * 0.45, offset + sway, e.radius + 10, offset);
         ctx.stroke();
-        ctx.fillStyle = '#10b981';
-        ctx.strokeStyle = '#bef264';
+        ctx.fillStyle = shiftHexColor('#10b981', dna?.primaryHueShift || 0);
+        ctx.strokeStyle = dna ? dna.accentTint : '#bef264';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(e.radius + 12, offset, 8.5, 0, Math.PI * 2);
@@ -6205,7 +7151,7 @@ function drawEnemy(
       // BOSS FINAL ABISMAL: Soberano del Ojo Abisal
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2 + time * 1.4;
-        ctx.fillStyle = '#e11d48';
+        ctx.fillStyle = dna ? dna.accentTint : '#e11d48';
         ctx.beginPath();
         ctx.arc(Math.cos(a) * (e.radius + 10), Math.sin(a) * (e.radius + 10), 5.5, 0, Math.PI * 2);
         ctx.fill();
@@ -6226,10 +7172,193 @@ function drawEnemy(
       ctx.arc(2, 0, 4.5, 0, Math.PI * 2);
       ctx.fill();
     }
+    if (dna && e.hitT <= 0) {
+      drawProyectoNPatternOverlay(ctx, e.radius * 0.82, e.radius * 0.76, dna);
+      drawProyectoNCrestOverlay(ctx, e.radius * 0.82, e.radius * 0.76, dna);
+      drawProyectoNScarAndBiolum(ctx, e.radius * 0.82, e.radius * 0.76, dna, time, e.id);
+    }
+    ctx.restore();
+  } else if (
+    e.kind === 'island_raptor' ||
+    e.kind === 'magma_golem' ||
+    e.kind === 'frost_yeti' ||
+    e.kind === 'jungle_hydra' ||
+    e.kind === 'sand_basilisk' ||
+    e.kind === 'dna_chimera'
+  ) {
+    // Proyecto N Procedural Island Monsters — Unique morphology, tail, eyes, aura, crests, patterns & dual hue shift
+    const monMorph = getDnaBodyAspect(dna);
+    const secCol = e.hitT > 0 ? '#ffffff' : dna ? shiftHexColor(e.color, dna.secondaryHueShift) : e.color;
+    const accent = dna ? dna.accentTint : '#fbbf24';
+    ctx.save();
+    ctx.rotate(ang);
+    ctx.scale(dnaScale * monMorph.sx, dnaScale * monMorph.sy);
+    if (dna && e.hitT <= 0) {
+      drawProyectoNBackMorph(ctx, e.radius * 0.9, e.radius * 0.78, dna, time, e.id, e.color);
+    }
+
+    if (e.kind === 'island_raptor') {
+      // Feathered/crested pack predator with sickle claws & slashing tail
+      ctx.fillStyle = secCol;
+      ctx.beginPath();
+      ctx.moveTo(4, -e.radius * 0.55);
+      ctx.lineTo(-4, -e.radius * 1.18);
+      ctx.lineTo(-8, -e.radius * 0.48);
+      ctx.moveTo(4, e.radius * 0.55);
+      ctx.lineTo(-4, e.radius * 1.18);
+      ctx.lineTo(-8, e.radius * 0.48);
+      ctx.fill();
+      ctx.fillStyle = col;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, e.radius * 1.08, e.radius * 0.62, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Snout + sickle fangs
+      ctx.fillStyle = secCol;
+      ctx.beginPath();
+      ctx.moveTo(e.radius * 0.65, -e.radius * 0.35);
+      ctx.lineTo(e.radius * 1.45, 0);
+      ctx.lineTo(e.radius * 0.65, e.radius * 0.35);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(e.radius * 0.8, -3.5, 2.5, 2);
+      ctx.fillRect(e.radius * 0.8, 1.5, 2.5, 2);
+    } else if (e.kind === 'magma_golem') {
+      // Jagged basalt stone torso with molten magma veins & heavy fists
+      ctx.fillStyle = e.hitT > 0 ? '#ffffff' : shiftHexColor('#292524', dna?.primaryHueShift || 0);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      for (let k = 0; k < 7; k++) {
+        const a = (k / 7) * Math.PI * 2;
+        const r = k % 2 === 0 ? e.radius : e.radius * 0.82;
+        if (k === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Lava fissures & fists
+      ctx.strokeStyle = '#fb923c';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-9, -8);
+      ctx.lineTo(8, 7);
+      ctx.moveTo(-8, 9);
+      ctx.lineTo(8, -7);
+      ctx.stroke();
+      ctx.fillStyle = secCol;
+      ctx.beginPath();
+      ctx.arc(e.radius * 0.72, -e.radius * 0.72, e.radius * 0.34, 0, Math.PI * 2);
+      ctx.arc(e.radius * 0.72, e.radius * 0.72, e.radius * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (e.kind === 'frost_yeti') {
+      // Hulking glacial yeti with frost fur & ice horns
+      ctx.fillStyle = col;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, e.radius * 0.88, e.radius * 1.05, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = secCol;
+      ctx.beginPath();
+      ctx.arc(e.radius * 0.65, -e.radius * 0.75, e.radius * 0.34, 0, Math.PI * 2);
+      ctx.arc(e.radius * 0.65, e.radius * 0.75, e.radius * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0284c7';
+      ctx.fillRect(e.radius * 0.42, -5, 3, 2.5);
+      ctx.fillRect(e.radius * 0.42, 2.5, 3, 2.5);
+    } else if (e.kind === 'jungle_hydra') {
+      // Multi-headed primal jungle hydra
+      for (const offset of [-13, 0, 13]) {
+        const sway = Math.sin(time * 5.2 + offset + e.id) * 4.5;
+        ctx.strokeStyle = shiftHexColor('#14532d', dna?.primaryHueShift || 0);
+        ctx.lineWidth = 6.5;
+        ctx.beginPath();
+        ctx.moveTo(-4, 0);
+        ctx.quadraticCurveTo(e.radius * 0.45, offset + sway, e.radius * 0.95, offset);
+        ctx.stroke();
+        ctx.fillStyle = secCol;
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(e.radius * 1.02, offset, 6.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.fillStyle = col;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(-4, 0, e.radius * 0.72, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (e.kind === 'sand_basilisk') {
+      // Segmented desert basilisk with flared hood
+      for (let s = 3; s >= 0; s--) {
+        const sx = -s * (e.radius * 0.5);
+        const sy = Math.sin(time * 7 + s * 0.9 + e.id) * 6;
+        const sr = e.radius * (0.95 - s * 0.16);
+        ctx.fillStyle = e.hitT > 0 ? '#ffffff' : s % 2 === 0 ? col : secCol;
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      // Flared desert hood & fangs
+      ctx.fillStyle = secCol;
+      ctx.beginPath();
+      ctx.ellipse(e.radius * 0.35, 0, e.radius * 0.48, e.radius * 0.98, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(e.radius * 0.65, -4, 4, 2);
+      ctx.fillRect(e.radius * 0.65, 2, 4, 2);
+    } else {
+      // dna_chimera: Apex Proyecto N Chimera (wings + armored mane + triple eyes + scorpion tail)
+      ctx.fillStyle = secCol;
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(2, -e.radius * 0.5);
+      ctx.lineTo(-e.radius * 0.55, -e.radius * 1.45);
+      ctx.lineTo(-e.radius * 0.75, -e.radius * 0.45);
+      ctx.moveTo(2, e.radius * 0.5);
+      ctx.lineTo(-e.radius * 0.55, e.radius * 1.45);
+      ctx.lineTo(-e.radius * 0.75, e.radius * 0.45);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = col;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, e.radius * 0.98, e.radius * 0.84, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(e.radius * 0.58, -4.5, 2.6, 0, Math.PI * 2);
+      ctx.arc(e.radius * 0.58, 4.5, 2.6, 0, Math.PI * 2);
+      ctx.arc(e.radius * 0.76, 0, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (dna && e.hitT <= 0) {
+      drawProyectoNPatternOverlay(ctx, e.radius * 0.85, e.radius * 0.72, dna);
+      drawProyectoNCrestOverlay(ctx, e.radius * 0.85, e.radius * 0.72, dna);
+      drawProyectoNScarAndBiolum(ctx, e.radius * 0.85, e.radius * 0.72, dna, time, e.id);
+      drawProyectoNEyesOverlay(ctx, e.radius * 0.65, e.radius * 0.28, dna);
+    }
     ctx.restore();
   } else {
     const pulse = 1 + Math.sin(time * 6 + e.id) * 0.14;
-    ctx.strokeStyle = 'rgba(216, 180, 254, 0.7)';
+    ctx.save();
+    if (dnaScale !== 1) ctx.scale(dnaScale, dnaScale);
+    ctx.strokeStyle = dna ? dna.accentTint : 'rgba(216, 180, 254, 0.7)';
     ctx.lineWidth = 2;
     for (let t = 0; t < 5; t++) {
       const a = (t / 5) * Math.PI * 2 + time;
@@ -6248,6 +7377,11 @@ function drawEnemy(
     ctx.arc(0, 0, e.radius * 0.45, 0, Math.PI * 2);
     ctx.fill();
     ctx.globalAlpha = 1;
+    if (dna && e.hitT <= 0) {
+      drawProyectoNPatternOverlay(ctx, e.radius * 0.85, e.radius * 0.85, dna);
+      drawProyectoNScarAndBiolum(ctx, e.radius * 0.85, e.radius * 0.85, dna, time, e.id);
+    }
+    ctx.restore();
   }
 
   // Crowd Control State Visual Overlays (Devil Fruit Ice Freeze / Shock Stun / Gravity Slow)
@@ -6516,25 +7650,28 @@ function drawDrop(ctx: CanvasRenderingContext2D, drop: FloatingDrop, time: numbe
     ctx.fill();
   } else if (drop.kind === 'devil_fruit') {
     const dfKind = drop.devilFruitKind || 'onda';
-    const auraColor =
-      dfKind === 'hielo'
-        ? 'rgba(56, 189, 248, 0.72)'
-        : dfKind === 'gravedad'
-          ? 'rgba(168, 85, 247, 0.75)'
-          : 'rgba(251, 146, 60, 0.75)';
     const bodyColor =
       dfKind === 'hielo' ? '#0ea5e9' : dfKind === 'gravedad' ? '#7e22ce' : '#ea580c';
     const rimColor =
       dfKind === 'hielo' ? '#e0f2fe' : dfKind === 'gravedad' ? '#f5d0fe' : '#fde047';
 
     const auraR = 16 + Math.sin(time * 7) * 3;
-    const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, auraR);
-    grad.addColorStop(0, auraColor);
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(0, 0, auraR, 0, Math.PI * 2);
-    ctx.fill();
+    if (frameLowOverhead) {
+      ctx.fillStyle = bodyColor;
+      ctx.globalAlpha = 0.25;
+      ctx.beginPath();
+      ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    } else {
+      const dfStops =
+        dfKind === 'hielo'
+          ? DEVIL_FRUIT_GLOW_STOPS.hielo
+          : dfKind === 'gravedad'
+            ? DEVIL_FRUIT_GLOW_STOPS.gravedad
+            : DEVIL_FRUIT_GLOW_STOPS.onda;
+      drawCachedRadialGlow(ctx, 0, 0, auraR, 0.15, dfStops);
+    }
 
     ctx.fillStyle = bodyColor;
     ctx.strokeStyle = rimColor;
@@ -6691,8 +7828,16 @@ function drawProjectile(ctx: CanvasRenderingContext2D, proj: ProjectileEntity, t
 function drawComicBubble(ctx: CanvasRenderingContext2D, c: ComicBubble): void {
   ctx.save();
   ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
-  const metrics = ctx.measureText(c.text);
-  const w = Math.min(265, metrics.width + 18);
+  let textW = COMIC_TEXT_WIDTH_CACHE.get(c.text);
+  if (textW === undefined) {
+    textW = ctx.measureText(c.text).width;
+    if (COMIC_TEXT_WIDTH_CACHE.size >= 256) {
+      const first = COMIC_TEXT_WIDTH_CACHE.keys().next().value;
+      if (first !== undefined) COMIC_TEXT_WIDTH_CACHE.delete(first);
+    }
+    COMIC_TEXT_WIDTH_CACHE.set(c.text, textW);
+  }
+  const w = Math.min(265, textW + 18);
   const h = 24;
   const bx = c.x - w / 2;
   const by = c.y - 38;

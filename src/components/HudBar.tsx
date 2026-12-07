@@ -3,6 +3,7 @@ import {
   Brain,
   ChevronDown,
   ChevronUp,
+  Cpu,
   Download,
   Droplets,
   Gamepad2,
@@ -35,7 +36,7 @@ import {
   WifiOff,
   Zap,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { MAX_FREE_DEATHS, getDifficultyModifiers, getRemainingLives } from '../game/constants';
 import {
   MOOD_META,
@@ -75,6 +76,8 @@ interface HudBarProps {
   onOpenStory: () => void;
   onOpenMap?: () => void;
   onOpenSettings?: () => void;
+  onOpenHybridBoard?: () => void;
+  hybridMode?: string;
   onOpenInstall?: () => void;
   onOpenMultiplayer?: () => void;
   roomSnapshot?: RoomUiSnapshot;
@@ -109,7 +112,7 @@ const AGE_ROMAN: Record<number, string> = {
   4: 'IV',
 };
 
-export function HudBar({
+export const HudBar = memo(function HudBar({
   state,
   mode,
   uiPaused,
@@ -132,6 +135,8 @@ export function HudBar({
   onOpenStory,
   onOpenMap,
   onOpenSettings,
+  onOpenHybridBoard,
+  hybridMode,
   onOpenInstall,
   onOpenMultiplayer,
   roomSnapshot,
@@ -610,6 +615,21 @@ export function HudBar({
                 </button>
               )}
 
+              {onOpenHybridBoard && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanelOpen(false);
+                    onOpenHybridBoard();
+                  }}
+                  className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-[11px] font-semibold text-emerald-200 cursor-pointer"
+                  title="Abrir consola Hybrid Board Runtime"
+                >
+                  <Cpu className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  <span>Hybrid{hybridMode ? ` · ${hybridMode.toUpperCase()}` : ''}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onToggleSound}
@@ -922,5 +942,5 @@ export function HudBar({
       )}
     </header>
   );
-}
+});
 

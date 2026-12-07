@@ -1,5 +1,4 @@
 import {
-  Anchor,
   ArrowRight,
   Backpack,
   ChevronDown,
@@ -12,7 +11,6 @@ import {
   Leaf,
   MessageCircle,
   Moon,
-  Newspaper,
   Shield,
   Sprout,
   Store,
@@ -21,36 +19,55 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccountModal } from './components/AccountModal';
 import { BootSequenceOverlay } from './components/BootSequenceOverlay';
 import { BotInteractionModal } from './components/BotInteractionModal';
 import { CreditsModal } from './components/CreditsModal';
 import { CrewHud, type CrewStatusTone } from './components/CrewHud';
-import { DestinyTreeModal } from './components/DestinyTreeModal';
 import { DonationModal, type BrebRewardPayload } from './components/DonationModal';
 import { GameOverlay } from './components/GameOverlay';
-import { HudBar, type HudLayoutMode } from './components/HudBar';
+import { HudBar } from './components/HudBar';
 import { InstallAppModal } from './components/InstallAppModal';
 import { MiniProfileModal } from './components/MiniProfileModal';
 import { MultiplayerModal } from './components/MultiplayerModal';
-import { NewspaperModal } from './components/NewspaperModal';
 import { NpcChatModal } from './components/NpcChatModal';
 import { NpcMerchantModal, type WorldNpcTradeAction } from './components/NpcMerchantModal';
-import { OfflineIndicator } from './components/OfflineIndicator';
 import { PausedDialogueOverlay } from './components/PausedDialogueOverlay';
 import { PerfHudBadge } from './components/PerfHudBadge';
-import { ProfileLeaderboardModal } from './components/ProfileLeaderboardModal';
 import { SettingsModal } from './components/SettingsModal';
 import { SlideDrawer, type TradeAction } from './components/SlideDrawer';
-import { StoryDilemmaPopup, StoryMissionsModal } from './components/StoryMissionsModal';
 import { TutorialGuideCard } from './components/TutorialGuideCard';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { WeaponIcon } from './components/WeaponIcon';
-import { WorldMapModal } from './components/WorldMapModal';
+
+const WorldMapModal = lazy(() =>
+  import('./components/WorldMapModal').then((m) => ({ default: m.WorldMapModal }))
+);
+const DestinyTreeModal = lazy(() =>
+  import('./components/DestinyTreeModal').then((m) => ({ default: m.DestinyTreeModal }))
+);
+const ProfileLeaderboardModal = lazy(() =>
+  import('./components/ProfileLeaderboardModal').then((m) => ({
+    default: m.ProfileLeaderboardModal,
+  }))
+);
+const HybridBoardModal = lazy(() =>
+  import('./components/HybridBoardModal').then((m) => ({ default: m.HybridBoardModal }))
+);
+const NewspaperModal = lazy(() =>
+  import('./components/NewspaperModal').then((m) => ({ default: m.NewspaperModal }))
+);
+const StoryMissionsModal = lazy(() =>
+  import('./components/StoryMissionsModal').then((m) => ({ default: m.StoryMissionsModal }))
+);
+const StoryDilemmaPopup = lazy(() =>
+  import('./components/StoryMissionsModal').then((m) => ({ default: m.StoryDilemmaPopup }))
+);
 import { useBackStack } from './hooks/useBackStack';
 import { useFullscreen } from './hooks/useFullscreen';
 import { sfx } from './game/audio';
+import { computeHudLayoutPlan } from './game/hudLayout';
 import {
   RoomMultiplayerClient,
   type ClaimedRoomIsland,
@@ -58,6 +75,36 @@ import {
   type RoomNewsArticle,
   type RoomUiSnapshot,
 } from './game/multiplayer';
+import {
+  HybridAgentCompanyCoordinator,
+  createAutoPersistence,
+  createHybridBoardRuntime,
+  createOnePiceGameAdapter,
+  createTitanBridgePortTransport,
+  createTitanBridgeServerTransport,
+  createTitanExternalPort,
+  createTitanServerAdapter,
+  detectOptimalDeviceConfig,
+  type BoardSnapshot,
+  type ExecutionMode,
+  type LocalHostRuntimeState,
+  type NodeEndpointsTelemetry,
+  type OnePiceGameAdapter,
+  type ProfileName,
+  type RoomAgentCacheStats,
+  type RoomAgentCompanyState,
+  type RouteDecision,
+  type UpsPowerState,
+} from './hybrid-board-module';
+import {
+  createConfiguredTitanBridgeClient,
+  getTitanLinkUiStatus,
+  probeAndSyncTitanBridge,
+  resolveTitanBridgeUrl,
+  syncTitanBridgeClientProfile,
+  tryDelegateNpcDialogueToTitan,
+  type TitanLinkUiStatus,
+} from './client/titanBridgeClient';
 import { readJsonSafe } from './game/netUtils';
 import {
   ProximityVoiceManager,
@@ -65,12 +112,21 @@ import {
   type ProximityVoiceSnapshot,
 } from './game/proximityVoice';
 import { getCachedDistanceTierInfo, safeSubsystemRun } from './game/runtimeCache';
+import { computeProyectoNDna } from './game/proyectoNDna';
+import {
+  IslandEcologyDirector,
+  isProceduralIslandMonsterKind,
+} from './game/islandEcology';
 import {
   AOE_AGES_CATALOG,
   AOE_BUILDINGS_CATALOG,
   AOE_TECHS_CATALOG,
+  DAY_CYCLE_SECONDS,
+  DEFAULT_CHUNK_RENDER_RADIUS,
   DEFAULT_GAME_SETTINGS,
   HAKI_UNLOCK_REQ,
+  MAX_CHUNK_RENDER_RADIUS,
+  MIN_CHUNK_RENDER_RADIUS,
   NUCLEAR_SHIELD_COST,
   WARSHIP_PASSIVES_CATALOG,
   ANCIENT_WEAPON_AWAKEN_COST,
@@ -159,6 +215,8 @@ import {
 import {
   advanceNpcConversationAfterReply,
   appendNpcChatHistory,
+  applyExternalAiNpcPayload,
+  buildNpcDialogueRequestPayload,
   chooseNpcDialogueOption,
   generateLocalAiFallbackTurn,
   getNpcMoodState,
@@ -189,6 +247,7 @@ import {
   getSecondRelicSlotRequirementStatus,
   rollOldWorldRelic,
 } from './game/relics';
+import { isPointInsideMinimap } from './game/renderOverlays';
 import { renderTopDownWorld } from './game/renderer';
 import {
   ANIMAL_RANCH_INFO,
@@ -264,7 +323,14 @@ import {
   type ToastQueueController,
 } from './game/hudPaceQueue';
 import { pollContextualLazyHint, resetOnboardingHintsCache } from './game/onboardingGuide';
-import { LightweightPerfTracker, type PerfSnapshot } from './game/perfDiagnostics';
+import {
+  LightweightPerfTracker,
+  getAdaptivePerfProfile,
+  getCappedCanvasDpr,
+  type AdaptivePerfProfile,
+  type PerfSnapshot,
+} from './game/perfDiagnostics';
+import { CombatWorkerCoordinator } from './game/combatWorkerClient';
 import {
   collectHarvestedResourceWithOverflow,
   depositSurplusToStorage,
@@ -338,6 +404,7 @@ import type {
   ResourceKey,
   RoomAnimalSyncRecord,
   RoomEnemySyncRecord,
+  RoomWorldClockPayload,
   ShipModuleSlot,
   SlashFx,
   SplashFx,
@@ -369,6 +436,7 @@ import {
   getChunkCoords,
   getDistanceTierInfo,
   getIslandFactionControl,
+  getIslandRadiusAtAngle,
   getPirateRankInfo,
   getStarterBargeWorldNpc,
   getStarterDawnforgeGatePos,
@@ -381,6 +449,56 @@ import {
 } from './game/worldGen';
 
 let eid = 1;
+const EMPTY_REMOTE_PLAYERS: RemotePlayerState[] = [];
+const EMPTY_CLAIMED_ISLANDS: ClaimedRoomIsland[] = [];
+const EMPTY_SHARED_EVENTS: ReturnType<RoomMultiplayerClient['getSharedEventsForRender']> = [];
+const EMPTY_FARM_PLOTS: PersistentState['farmPlots'] = [];
+const ADMIRAL_SHOT_OFFSETS = [-0.17, 0, 0.17] as const;
+const ADMIRAL_SHOT_COLORS = ['#38bdf8', '#f97316', '#fde047'] as const;
+const FLEET_ADMIRAL_OFFSETS = [-0.22, -0.07, 0.07, 0.22] as const;
+const VICE_ADMIRAL_OFFSETS = [-0.08, 0.08] as const;
+const STEAL_RESOURCE_OPTIONS: ResourceKey[] = ['mad', 'cht', 'oro'];
+const MINER_VILLAGER_POOL: ResourceKey[] = ['hie', 'car', 'cht'];
+const FOREST_VILLAGER_POOL: ResourceKey[] = ['mad', 'cht', 'veg'];
+
+const CROP_BY_ID = new Map(CROPS_CATALOG.map((c) => [c.id, c]));
+const SURVIVOR_BY_ID = new Map(SURVIVORS_CATALOG.map((s) => [s.id, s]));
+
+const selectClosestTargetsSq = (
+  enemies: EnemyEntity[],
+  originX: number,
+  originY: number,
+  maxDist: number,
+  limit: number
+): EnemyEntity[] => {
+  const maxDistSq = maxDist * maxDist;
+  const picked: EnemyEntity[] = [];
+  const pickedDistSq: number[] = [];
+  for (let i = 0; i < enemies.length; i++) {
+    const e = enemies[i];
+    if (e.isLeviathan || e.hp <= 0) continue;
+    const dx = e.x - originX;
+    const dy = e.y - originY;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > maxDistSq) continue;
+    let insertAt = picked.length;
+    for (let k = 0; k < picked.length; k++) {
+      if (d2 < pickedDistSq[k]) {
+        insertAt = k;
+        break;
+      }
+    }
+    if (insertAt < limit) {
+      picked.splice(insertAt, 0, e);
+      pickedDistSq.splice(insertAt, 0, d2);
+      if (picked.length > limit) {
+        picked.pop();
+        pickedDistSq.pop();
+      }
+    }
+  }
+  return picked;
+};
 
 const PIRATE_HUNT_DIALOGUES: string[] = [
   '¡Velas negras a estribor! ¡Caza de Piratas en marcha, a las armas!',
@@ -458,6 +576,98 @@ export default function App() {
   const [storyOpen, setStoryOpen] = useState<boolean>(false);
   const [worldMapOpen, setWorldMapOpen] = useState<boolean>(false);
   const [multiplayerOpen, setMultiplayerOpen] = useState<boolean>(false);
+  const [hybridBoardOpen, setHybridBoardOpen] = useState<boolean>(false);
+  const hybridBoardOpenRef = useRef<boolean>(false);
+  hybridBoardOpenRef.current = hybridBoardOpen;
+  const deviceRecommendation = useMemo(() => detectOptimalDeviceConfig(), []);
+  const [hybridProfileName, setHybridProfileName] = useState<ProfileName>(
+    () => deviceRecommendation.defaults.profileName
+  );
+  const hybridProfileNameRef = useRef<ProfileName>(hybridProfileName);
+  hybridProfileNameRef.current = hybridProfileName;
+  const [hybridTurboMode, setHybridTurboMode] = useState<boolean>(false);
+  const hybridTurboModeRef = useRef<boolean>(false);
+  hybridTurboModeRef.current = hybridTurboMode;
+  const [hybridAutoAdaptEnabled, setHybridAutoAdaptEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('onepice_hybrid_autoadapt') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const hybridAutoAdaptRef = useRef<boolean>(hybridAutoAdaptEnabled);
+  hybridAutoAdaptRef.current = hybridAutoAdaptEnabled;
+  const simTickCounterRef = useRef<number>(0);
+  const applyCanvasQualityDprRef = useRef<(useCachedRect?: boolean) => void>(() => {});
+  const lastCanvasApplyRef = useRef<{
+    backingW: number;
+    backingH: number;
+    dpr: number;
+    w: number;
+    h: number;
+  }>({ backingW: 0, backingH: 0, dpr: 0, w: 0, h: 0 });
+  const sectorCacheMirrorRef = useRef<{
+    chunkKey: string;
+    updatedTick: number;
+    nearbyIslands: IslandEntity[];
+  } | null>(null);
+  const islandIndexRef = useRef<{
+    arrRef: IslandEntity[];
+    len: number;
+    firstId: string;
+    lastId: string;
+    byId: Map<string, IslandEntity>;
+    byChunk: Map<string, IslandEntity[]>;
+  } | null>(null);
+  const logPoseCacheRef = useRef<{
+    target: { x: number; y: number; name: string } | null;
+    targetId: string | null;
+    updatedTick: number;
+    x: number;
+    y: number;
+    islLen: number;
+    discLen: number;
+  } | null>(null);
+  const treeRegenAccRef = useRef<number>(0);
+  const titanAutosaveTickRef = useRef<number>(0);
+  const [hybridLanOnline, setHybridLanOnline] = useState<boolean>(
+    () => deviceRecommendation.defaults.lanOnline
+  );
+  const [hybridCloudOnline, setHybridCloudOnline] = useState<boolean>(
+    () => deviceRecommendation.defaults.cloudOnline
+  );
+  const [hybridUpsState, setHybridUpsState] = useState<UpsPowerState>(
+    () => deviceRecommendation.defaults.upsState
+  );
+  const [hybridCpuLoadPct, setHybridCpuLoadPct] = useState<number>(
+    () => deviceRecommendation.defaults.cpuLoadPct
+  );
+  const [hybridCpuTempC, setHybridCpuTempC] = useState<number>(
+    () => deviceRecommendation.defaults.cpuTempC
+  );
+  const [hybridLanUtilPct, setHybridLanUtilPct] = useState<number>(
+    () => deviceRecommendation.defaults.lanUtilPct
+  );
+  const [hybridLastDecision, setHybridLastDecision] = useState<RouteDecision | null>(null);
+  const [hybridLastOutput, setHybridLastOutput] = useState<string>(
+    () =>
+      `Configuración óptima detectada (${deviceRecommendation.deviceLabel}): ${deviceRecommendation.recommendedProfile}.`
+  );
+  const [hybridSnapshot, setHybridSnapshot] = useState<BoardSnapshot | null>(null);
+  const [hybridPendingSync, setHybridPendingSync] = useState<number>(0);
+  const titanLastSyncAtRef = useRef<number | null>(null);
+  const [titanSyncing, setTitanSyncing] = useState<boolean>(false);
+  const [titanLinkStatus, setTitanLinkStatus] = useState<TitanLinkUiStatus>(() => ({
+    configured: Boolean(resolveTitanBridgeUrl()),
+    connected: false,
+    statusLabel: 'Local / Sin enlace',
+    nodeId: null,
+    latencyMs: null,
+    route: 'offline',
+    endpointHost: null,
+    lastSyncAtMs: null,
+    lastError: null,
+  }));
   const [roomUi, setRoomUi] = useState<RoomUiSnapshot>({
     mode: 'single',
     status: 'offline',
@@ -486,7 +696,87 @@ export default function App() {
   const roomWorldSyncRef = useRef<RoomWorldSyncCoordinator>(new RoomWorldSyncCoordinator());
   const lastRoomAnimalSyncCheckAtRef = useRef<number>(0);
   const pendingAnimalCaptureIdsRef = useRef<Set<string>>(new Set());
+  const islandEcologyRef = useRef<IslandEcologyDirector>(new IslandEcologyDirector());
+  const wallNearbyIslandsScratchRef = useRef<IslandEntity[]>([]);
+  const raftNearbyIslandsScratchRef = useRef<IslandEntity[]>([]);
+  const enemyNearbyIslandsScratchRef = useRef<IslandEntity[]>([]);
+  const projNearbyIslandsScratchRef = useRef<IslandEntity[]>([]);
+  const friendlySafeDomesRef = useRef<IslandStructure[]>([]);
+  const enemiesByIdScratchRef = useRef<Map<number, EnemyEntity>>(new Map());
+  const visuallySpottedIslandsRef = useRef<Set<string>>(new Set());
+  const ecologyDtAccRef = useRef<number>(0);
+  const hostileDefDtAccRef = useRef<number>(0);
+  const botShipsDtAccRef = useRef<number>(0);
+  const adaptiveProfileRef = useRef<AdaptivePerfProfile>(getAdaptivePerfProfile(0, true));
+  const lastPeriodicUiSigRef = useRef<{
+    hp: number;
+    maxHp: number;
+    st: number;
+    maxSt: number;
+    raftHp: number;
+    raftMaxHp: number;
+    raftDamaged: boolean;
+    dayCount: number;
+    xp: number;
+    level: number;
+    fame: number;
+    thirst: number;
+    hunger: number;
+    sleepiness: number;
+    fatigue: number;
+    mentalHealth: number;
+    mood: string;
+    situationalState: string;
+    radiation: number;
+    jammedSec: number;
+    curseSec: number;
+    stealthSec: number;
+    mad: number;
+    veg: number;
+    agu: number;
+    gui: number;
+    pez: number;
+    hie: number;
+    oro: number;
+    cht: number;
+    tec: number;
+    car: number;
+    tit: number;
+    repelente: number;
+    hamaca: number;
+    warActive: boolean;
+    warRemaining: number;
+    reActive: boolean;
+    reSec: number;
+    unreadNews: boolean;
+    tutorialStep: number;
+    tutorialDismissed: boolean;
+    islandsVisited: number;
+    structsLen: number;
+    survivorsLen: number;
+    equippedItemId: string;
+    equippedSlot: number;
+    distanceTier: number;
+  } | null>(null);
+  const farmPlotsByIslandRef = useRef<Map<string, PersistentState['farmPlots']>>(new Map());
+  const farmersByIslandScratchRef = useRef<Map<string, number>>(new Map());
+  const renewableNodesScratchRef = useRef<IslandNode[]>([]);
+  const strandedNpcsScratchRef = useRef<WorldNpcEntity[]>([]);
+  const lastGovAgentsCountRef = useRef<number>(0);
   const worldBotShipsRef = useRef<WorldBotShipsManager>(new WorldBotShipsManager());
+  const syncedRoomClockIdRef = useRef<string | null>(null);
+  const agentCompanyRef = useRef<HybridAgentCompanyCoordinator>(
+    new HybridAgentCompanyCoordinator('local_captain', 'Capitán Local', 240)
+  );
+  const [agentCompanyUi, setAgentCompanyUi] = useState<RoomAgentCompanyState>(() =>
+    agentCompanyRef.current.getCompanyState()
+  );
+  const [agentCacheStatsUi, setAgentCacheStatsUi] = useState<RoomAgentCacheStats>(() =>
+    agentCompanyRef.current.getCacheStats()
+  );
+  const lastBgAiCacheAtRef = useRef<number>(0);
+  const gameAdapterRef = useRef<OnePiceGameAdapter | null>(null);
+  const combatWorkerRef = useRef<CombatWorkerCoordinator | null>(null);
   const perfTrackerRef = useRef<LightweightPerfTracker>(new LightweightPerfTracker());
   const [perfSnapshot, setPerfSnapshot] = useState<PerfSnapshot | null>(null);
   const lastAntennaActiveRef = useRef<boolean>(false);
@@ -545,6 +835,8 @@ export default function App() {
       territoryOpts?: {
         homeX?: number;
         homeY?: number;
+        homeIslandId?: string;
+        dnaBiome?: string;
         territoryRadius?: number;
         noTerritory?: boolean;
         syncId?: string;
@@ -563,6 +855,7 @@ export default function App() {
     applyFloatingDropReward: (d: FloatingDrop) => void;
     awardDefeatedAnimalLoot: (a: AnimalEntity) => void;
     finalizeCapturedAnimal: (a: AnimalEntity) => boolean;
+    applyRoomWorldClock?: (clock: RoomWorldClockPayload) => void;
   } | null>(null);
   const [pendingDilemmaId, setPendingDilemmaId] = useState<StoryMissionId | null>(null);
   const [npcChatSession, setNpcChatSession] = useState<NpcConversationSession | null>(null);
@@ -637,6 +930,7 @@ export default function App() {
     { id: 'account', open: accountOpen, onClose: () => setAccountOpen(false) },
     { id: 'worldmap', open: worldMapOpen, onClose: () => setWorldMapOpen(false) },
     { id: 'multiplayer', open: multiplayerOpen, onClose: () => setMultiplayerOpen(false) },
+    { id: 'hybrid_board', open: hybridBoardOpen, onClose: () => setHybridBoardOpen(false) },
     { id: 'merchant', open: Boolean(activeMerchantNpc), onClose: () => setActiveMerchantNpc(null) },
     { id: 'bot_modal', open: Boolean(selectedBotId), onClose: () => setSelectedBotId(null) },
     { id: 'npc_chat', open: Boolean(npcChatSession), onClose: () => updateNpcChatSession(null) },
@@ -713,6 +1007,7 @@ export default function App() {
       storyOpen ||
       worldMapOpen ||
       multiplayerOpen ||
+      hybridBoardOpen ||
       Boolean(pendingDilemmaId) ||
       Boolean(npcChatSession) ||
       Boolean(activeMerchantNpc) ||
@@ -814,6 +1109,7 @@ export default function App() {
   const aimJoyInputRef = useRef<{ x: number; y: number; active: boolean }>({ x: 0, y: 0, active: false });
 
   const loadedChunksRef = useRef<Set<string>>(new Set());
+  const lastChunkEnsureKeyRef = useRef<string>('');
   const islandsRef = useRef<IslandEntity[]>([]);
   const worldNpcsRef = useRef<WorldNpcEntity[]>([]);
   const compoundWallsRef = useRef<CompoundWallSegment[]>([]);
@@ -834,6 +1130,7 @@ export default function App() {
 
   const timersRef = useRef({
     world: 0,
+    dayClock: 0,
     drop: 0,
     enemy: 15,
     turret: 0,
@@ -874,6 +1171,20 @@ export default function App() {
   const prevSafeZoneIdRef = useRef<string | null>(null);
   const uiDirtyRef = useRef<boolean>(false);
   const lastPickupSfxAtRef = useRef<number>(0);
+  const fishingSessionRef = useRef<{
+    nodeId: string;
+    islandId: string;
+    x: number;
+    y: number;
+    phase: 'waiting' | 'bite';
+    timer: number;
+    biteAt: number;
+    expireAt: number;
+  } | null>(null);
+  const fishingPostCastsRef = useRef<Map<string, { castsLeft: number; restockAt: number }>>(new Map());
+  const structureInteractCooldownRef = useRef<Map<string, number>>(new Map());
+  const blacksmithSharpUntilRef = useRef<number>(0);
+  const lastBotCannonWarnAtRef = useRef<number>(0);
   const attackHoldTimerRef = useRef<number | null>(null);
   const attackPointerIdRef = useRef<number | null>(null);
   const lastAttackPointerDownAtRef = useRef<number>(0);
@@ -888,27 +1199,40 @@ export default function App() {
   }, []);
 
   const pushPop = useCallback((x: number, y: number, text: string, color = '#fbbf24') => {
-    const matchPlus = /^\+(\d+)\s+(.+)$/.exec(text.trim());
+    const cap = adaptiveProfileRef.current.maxPops;
+    const trimmed = text.trim();
+    const isCritical =
+      trimmed.startsWith('-') ||
+      trimmed.includes('☢') ||
+      trimmed.includes('Oleada') ||
+      trimmed.includes('☠') ||
+      trimmed.includes('Observación');
+    if (popsRef.current.length >= cap - 1 && !isCritical) {
+      return;
+    }
+
+    const matchPlus = /^\+(\d+)\s+(.+)$/.exec(trimmed);
     if (matchPlus) {
       const addVal = Number(matchPlus[1]);
       const suffix = matchPlus[2];
-      const existing = popsRef.current.find(
-        (p) =>
-          p.life > 0.45 &&
-          Math.hypot(p.x - x, p.y - y) < 80 &&
-          p.text.endsWith(` ${suffix}`) &&
-          /^\+(\d+)\s+/.test(p.text)
-      );
-      if (existing) {
-        const prevMatch = /^\+(\d+)\s+/.exec(existing.text);
+      const suffixWithSpace = ` ${suffix}`;
+      const list = popsRef.current;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const p = list[i];
+        if (p.life <= 0.45) continue;
+        const dx = p.x - x;
+        const dy = p.y - y;
+        if (dx * dx + dy * dy >= 6400) continue;
+        if (!p.text.endsWith(suffixWithSpace)) continue;
+        const prevMatch = /^\+(\d+)\s+/.exec(p.text);
         if (prevMatch) {
-          existing.text = `+${Number(prevMatch[1]) + addVal} ${suffix}`;
-          existing.life = 1.0;
+          p.text = `+${Number(prevMatch[1]) + addVal} ${suffix}`;
+          p.life = 1.0;
           return;
         }
       }
     }
-    if (popsRef.current.length >= 14) {
+    while (popsRef.current.length >= cap) {
       popsRef.current.shift();
     }
     popsRef.current.push({ x, y, text, color, life: 1.0 });
@@ -1080,9 +1404,471 @@ export default function App() {
         Object.entries(s.npcMoods || {}).map(([k, v]) => [k, { ...v }])
       ),
     });
-    setWarState({ ...warRef.current });
-    setRandomEventState({ ...randomEventRef.current });
+    const nextWar = warRef.current;
+    setWarState((prev) =>
+      prev.active === nextWar.active &&
+      (!nextWar.active ||
+        (prev.wave === nextWar.wave &&
+          prev.remaining === nextWar.remaining &&
+          prev.total === nextWar.total &&
+          prev.title === nextWar.title))
+        ? prev
+        : { ...nextWar }
+    );
+    const nextRe = randomEventRef.current;
+    setRandomEventState((prev) =>
+      prev.active === nextRe.active &&
+      (!nextRe.active ||
+        (prev.kind === nextRe.kind &&
+          prev.title === nextRe.title &&
+          Math.ceil(prev.timer) === Math.ceil(nextRe.timer)))
+        ? prev
+        : { ...nextRe }
+    );
   }, []);
+
+  const hybridHostStateRef = useRef<LocalHostRuntimeState>({
+    cpuLoadPct: deviceRecommendation.defaults.cpuLoadPct,
+    memoryAvailableMb: 24576,
+    nvmeCacheHealthy: true,
+    cpuTempC: deviceRecommendation.defaults.cpuTempC,
+    nvmeTempC: Math.min(82, Math.max(38, Math.round(deviceRecommendation.defaults.cpuTempC * 0.72))),
+    trimHealthy: true,
+    ddr5Channels: 2,
+    ddr5SpeedMtPerSec: 6000,
+    umaVramUsedMb: 4200,
+    umaVramTotalMb: 8192,
+    psuDrawWatts: Math.round(140 + deviceRecommendation.defaults.cpuLoadPct * 2.1),
+    psuCapacityWatts: 850,
+    rail12vStabilityPct: deviceRecommendation.defaults.upsState === 'avr_trim_boost' ? 98.4 : 99.6,
+    upsState: deviceRecommendation.defaults.upsState,
+    lanUtilizationPct: deviceRecommendation.defaults.lanUtilPct,
+  });
+
+  hybridHostStateRef.current = {
+    cpuLoadPct: hybridCpuLoadPct,
+    memoryAvailableMb: 24576,
+    nvmeCacheHealthy: true,
+    cpuTempC: hybridCpuTempC,
+    nvmeTempC: Math.min(82, Math.max(38, Math.round(hybridCpuTempC * 0.72))),
+    trimHealthy: true,
+    ddr5Channels: 2,
+    ddr5SpeedMtPerSec: 6000,
+    umaVramUsedMb: 4200,
+    umaVramTotalMb: 8192,
+    psuDrawWatts: Math.round(140 + hybridCpuLoadPct * 2.1),
+    psuCapacityWatts: 850,
+    rail12vStabilityPct: hybridUpsState === 'avr_trim_boost' ? 98.4 : 99.6,
+    upsState: hybridUpsState,
+    lanUtilizationPct: hybridLanUtilPct,
+  };
+
+  const hybridNetFlagsRef = useRef({ lanOnline: true, cloudOnline: true });
+  hybridNetFlagsRef.current = { lanOnline: hybridLanOnline, cloudOnline: hybridCloudOnline };
+
+  const hybridPersistence = useMemo(
+    () => createAutoPersistence({ browserDbName: 'one_pice_hybrid_board' }),
+    []
+  );
+
+  const hybridRuntime = useMemo(
+    () =>
+      createHybridBoardRuntime({
+        profileName: hybridProfileName,
+        cachePersistence: hybridPersistence.cachePersistence,
+        outboxPersistence: hybridPersistence.outboxPersistence,
+        getHostState: () => hybridHostStateRef.current,
+      }),
+    [hybridProfileName, hybridPersistence]
+  );
+  const hybridRuntimeRef = useRef(hybridRuntime);
+  hybridRuntimeRef.current = hybridRuntime;
+
+  const buildHybridTelemetry = useCallback((): NodeEndpointsTelemetry => {
+    const { lanOnline, cloudOnline } = hybridNetFlagsRef.current;
+    const roomRtt = typeof roomUi.latencyMs === 'number' && roomUi.latencyMs > 0 ? roomUi.latencyMs : 29;
+    return {
+      lan: {
+        ok: lanOnline,
+        rttMs: lanOnline ? 1.4 : 9999,
+        jitterMs: lanOnline ? 0.3 : 45,
+        packetLossPct: lanOnline ? 0 : 100,
+        bandwidthMbps: lanOnline ? 9400 : 0,
+      },
+      cloud: {
+        ok: cloudOnline,
+        rttMs: cloudOnline ? roomRtt : 9999,
+        jitterMs: cloudOnline ? 3.1 : 80,
+        packetLossPct: cloudOnline ? 0 : 100,
+        bandwidthMbps: cloudOnline ? 280 : 0,
+      },
+      probedAtMs: Date.now(),
+    };
+  }, [roomUi.latencyMs]);
+
+  const titanBridgeClient = useMemo(
+    () =>
+      createConfiguredTitanBridgeClient({
+        profileUrl: stateRef.current.settings?.titanBridgeUrl,
+        channel: 'auto',
+        timeoutMs: 2000,
+        maxRetries: 1,
+        discoveryTtlMs: 30000,
+        offlineCooldownMs: 15000,
+      }),
+    [],
+  );
+
+  const titanExternalPort = useMemo(
+    () =>
+      createTitanExternalPort(
+        {
+          endpointUrl: resolveTitanBridgeUrl(stateRef.current.settings?.titanBridgeUrl) || '/.well-known/titan-bridge',
+          channel: 'auto',
+          protocol: 'http-rpc',
+          authToken: '',
+          timeoutMs: 2000,
+        },
+        createTitanBridgePortTransport(titanBridgeClient),
+      ),
+    [titanBridgeClient],
+  );
+
+  const titanAdapter = useMemo(
+    () =>
+      createTitanServerAdapter({
+        routePolicy: hybridRuntime.routePolicy,
+        cacheAndFallback: hybridRuntime.cacheAndFallback,
+        syncState: hybridRuntime.syncState,
+        getHostRuntimeState: () => hybridHostStateRef.current,
+        externalPort: titanExternalPort,
+        titanCore: {
+          async getEngineStatus() {
+            return { ready: true, loadPct: hybridHostStateRef.current.cpuLoadPct };
+          },
+          async executeLocalTask<TPayload, TResult>(fnName: string, payload: TPayload): Promise<TResult> {
+            return {
+              executedBy: 'LOCAL_RUNTIME',
+              fnName,
+              payload,
+              cpuLoadPct: hybridHostStateRef.current.cpuLoadPct,
+              dayCount: stateRef.current.dayCount,
+              bounty: stateRef.current.bounty,
+              timestampMs: Date.now(),
+            } as unknown as TResult;
+          },
+        },
+        serverTransport: createTitanBridgeServerTransport(titanBridgeClient),
+      }),
+    [hybridRuntime, titanBridgeClient, titanExternalPort]
+  );
+
+  const hybridGameCacheRef = useRef<Map<string, unknown>>(new Map());
+  const gameAdapter = useMemo(
+    () =>
+      createOnePiceGameAdapter({
+        routePolicy: hybridRuntime.routePolicy,
+        cacheAndFallback: hybridRuntime.cacheAndFallback,
+        syncState: hybridRuntime.syncState,
+        getHostRuntimeState: () => hybridHostStateRef.current,
+        getEndpointsTelemetry: buildHybridTelemetry,
+        runtimeCache: {
+          getSnapshot: <T,>(key: string) => (hybridGameCacheRef.current.get(key) as T | undefined) ?? null,
+          setSnapshot: (key, value) => {
+            hybridGameCacheRef.current.set(key, value);
+          },
+        },
+        multiplayer: {
+          isConnected: () =>
+            inMultiplayerRoomRef.current ||
+            hybridNetFlagsRef.current.lanOnline ||
+            hybridNetFlagsRef.current.cloudOnline,
+          getLinkMetrics: () => ({
+            rttMs: hybridNetFlagsRef.current.lanOnline ? 1.4 : 29,
+            jitterMs: 0.4,
+            packetLossPct: 0,
+          }),
+          sendStateDelta: async (channel, delta) => {
+            if (channel === 'lan' && !hybridNetFlagsRef.current.lanOnline) return false;
+            if (channel === 'cloud' && !hybridNetFlagsRef.current.cloudOnline) return false;
+            hybridGameCacheRef.current.set(`remote_delta:${delta.entityId}`, delta);
+            return true;
+          },
+          fetchRemoteTick: async (channel, tickPayload) => ({
+            tickFrom: channel,
+            worldState: tickPayload,
+            botShips: worldBotShipsRef.current.getShips().length,
+            remotePlayers: roomUi.players.length,
+            ts: Date.now(),
+          }),
+        },
+        entityAi: {
+          stepLocalAi: async (worldState, deltaMs) => ({
+            steppedLocally: true,
+            deltaMs,
+            activeBots: worldBotShipsRef.current.getShips().length,
+            worldState,
+            ts: Date.now(),
+          }),
+        },
+        agentCompany: agentCompanyRef.current,
+        onShareCacheEntry: (entry) => {
+          if (multiplayerClientRef.current?.isConnectedToRoom()) {
+            multiplayerClientRef.current.shareAgentCacheEntries([entry]);
+          }
+        },
+      }),
+    [buildHybridTelemetry, hybridRuntime, roomUi.players.length]
+  );
+  gameAdapterRef.current = gameAdapter;
+
+  const refreshHybridSnapshot = useCallback(async () => {
+    await hybridRuntime.syncState.hydrate();
+    const telemetry = buildHybridTelemetry();
+    setHybridSnapshot(hybridRuntime.getBoardSnapshot(telemetry));
+    setHybridPendingSync(hybridRuntime.syncState.getPendingCount());
+    setTitanLinkStatus(getTitanLinkUiStatus(titanBridgeClient, titanLastSyncAtRef.current));
+    setAgentCompanyUi({ ...agentCompanyRef.current.getCompanyState() });
+    setAgentCacheStatsUi(agentCompanyRef.current.getCacheStats());
+  }, [buildHybridTelemetry, hybridRuntime, titanBridgeClient]);
+
+  useEffect(() => {
+    let active = true;
+    const tryBackgroundSync = async (forceDiscovery = false) => {
+      if (!active) return;
+      await hybridRuntime.syncState.hydrate();
+      setHybridSnapshot(hybridRuntime.getBoardSnapshot(buildHybridTelemetry()));
+      setHybridPendingSync(hybridRuntime.syncState.getPendingCount());
+      setTitanLinkStatus(getTitanLinkUiStatus(titanBridgeClient, titanLastSyncAtRef.current));
+      if (!titanBridgeClient.isConfigured()) return;
+      const disc = await titanBridgeClient.discover(forceDiscovery);
+      if (!active) return;
+      setTitanLinkStatus(getTitanLinkUiStatus(titanBridgeClient, titanLastSyncAtRef.current));
+      if (!disc.ok) return;
+      await titanAdapter.probeEndpoints();
+      if (hybridRuntime.syncState.getPendingCount() > 0) {
+        const flushRes = await titanBridgeClient.flushPendingQueue(hybridRuntime.syncState, { maxBatchSize: 24 });
+        if (flushRes.pushed > 0) titanLastSyncAtRef.current = Date.now();
+      }
+      await titanBridgeClient.pullAndReconcile(hybridRuntime.syncState, { limit: 16 });
+      if (active) {
+        setHybridPendingSync(hybridRuntime.syncState.getPendingCount());
+        setTitanLinkStatus(getTitanLinkUiStatus(titanBridgeClient, titanLastSyncAtRef.current));
+      }
+    };
+
+    void tryBackgroundSync(false);
+    const onOnline = () => {
+      titanBridgeClient.invalidateDiscovery();
+      void tryBackgroundSync(true);
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      active = false;
+      window.removeEventListener('online', onOnline);
+    };
+  }, [buildHybridTelemetry, hybridRuntime, titanAdapter, titanBridgeClient]);
+
+  useEffect(() => {
+    if (!hybridBoardOpen) return;
+    void refreshHybridSnapshot();
+    const timer = window.setInterval(() => {
+      setHybridSnapshot(hybridRuntime.getBoardSnapshot(buildHybridTelemetry()));
+      setHybridPendingSync(hybridRuntime.syncState.getPendingCount());
+      setTitanLinkStatus(getTitanLinkUiStatus(titanBridgeClient, titanLastSyncAtRef.current));
+      setAgentCompanyUi({ ...agentCompanyRef.current.getCompanyState() });
+      setAgentCacheStatsUi(agentCompanyRef.current.getCacheStats());
+    }, 600);
+    return () => window.clearInterval(timer);
+  }, [buildHybridTelemetry, hybridBoardOpen, hybridRuntime, refreshHybridSnapshot, titanBridgeClient]);
+
+  const handleCommitHybridGameTick = useCallback(async () => {
+    await refreshHybridSnapshot();
+    await hybridRuntime.cacheAndFallback.getCached('game:ai:npc_sea_king_01');
+    const plChunk = getChunkCoords(playerRef.current.x, playerRef.current.y);
+    const aiStep = await gameAdapter.stepEntityAiHybrid(
+      'npc_sea_king_01',
+      {
+        day: stateRef.current.dayCount,
+        hp: stateRef.current.hp,
+        raftHp: stateRef.current.raft.hp,
+        x: Math.round(playerRef.current.x),
+        y: Math.round(playerRef.current.y),
+        weather: weatherRef.current,
+      },
+      16,
+      { graphicsHeavy: true, priority: 'high', sectorKey: `${plChunk.cx},${plChunk.cy}` },
+    );
+    const activeMode: ExecutionMode = aiStep.executedIn;
+    const committed = await gameAdapter.commitGameState(
+      'player:captain',
+      {
+        level: stateRef.current.level,
+        bounty: stateRef.current.bounty,
+        gold: stateRef.current.resources.oro || 0,
+        wood: stateRef.current.resources.mad || 0,
+        x: Math.round(playerRef.current.x),
+        y: Math.round(playerRef.current.y),
+        updatedAt: Date.now(),
+      },
+      activeMode,
+    );
+    setHybridLastDecision(aiStep.decision);
+    setHybridLastOutput(
+      `Tick IA [${aiStep.executedIn}] | rev=${committed.envelope.revisionMonotonic} | synced=${committed.syncedImmediately}`,
+    );
+    await refreshHybridSnapshot();
+  }, [gameAdapter, hybridRuntime, refreshHybridSnapshot]);
+
+  const handleFlushHybridOutbox = useCallback(async () => {
+    const flushRes = await titanBridgeClient.flushPendingQueue(hybridRuntime.syncState, {
+      maxBatchSize: 24,
+      forceDiscovery: false,
+    });
+    if (flushRes.pushed > 0) titanLastSyncAtRef.current = Date.now();
+    const errNote = flushRes.errors.length > 0 ? ' (en espera local)' : '';
+    setHybridLastOutput(
+      `Outbox: pushed=${flushRes.pushed}, ack=${flushRes.acknowledgedIds.length}, pendientes=${flushRes.remaining}${errNote}`,
+    );
+    await refreshHybridSnapshot();
+  }, [hybridRuntime, refreshHybridSnapshot, titanBridgeClient]);
+
+  const handleProbeAndSyncTitan = useCallback(async () => {
+    setTitanSyncing(true);
+    try {
+      const s = stateRef.current;
+      const recentDialogues = Object.entries(s.npcChatHistory || {})
+        .slice(-6)
+        .map(([npcId, turns]) => ({
+          npcId,
+          turns: Array.isArray(turns) ? turns.slice(-4) : [],
+        }));
+      const res = await probeAndSyncTitanBridge(
+        titanBridgeClient,
+        hybridRuntime.syncState,
+        {
+          captainId: s.playerProfile.id,
+          captainName: s.playerProfile.name,
+          dayCount: s.dayCount,
+          level: s.level,
+          bounty: s.bounty,
+          x: Math.round(playerRef.current.x),
+          y: Math.round(playerRef.current.y),
+          updatedAtMs: Date.now(),
+        },
+        recentDialogues,
+      );
+      if (res.ok) titanLastSyncAtRef.current = res.status.lastSyncAtMs;
+      setTitanLinkStatus(res.status);
+      setHybridLastOutput(res.message);
+      await refreshHybridSnapshot();
+    } finally {
+      setTitanSyncing(false);
+    }
+  }, [hybridRuntime, refreshHybridSnapshot, titanBridgeClient]);
+
+  const handleChangeHybridProfile = useCallback(
+    (nextProfile: ProfileName) => {
+      setHybridProfileName(nextProfile);
+      if (nextProfile === deviceRecommendation.recommendedProfile) {
+        setHybridLastOutput(
+          `Configuración óptima aplicada: ${nextProfile} (${deviceRecommendation.reason})`,
+        );
+        showToast(
+          `✨ Configuración óptima activa (${nextProfile} · ${deviceRecommendation.deviceLabel})`,
+        );
+      }
+    },
+    [deviceRecommendation, showToast],
+  );
+
+  const handleToggleHybridTurboMode = useCallback(() => {
+    const next = !hybridTurboModeRef.current;
+    hybridTurboModeRef.current = next;
+    setHybridTurboMode(next);
+    applyCanvasQualityDprRef.current();
+    setHybridLastOutput(
+      next
+        ? 'Modo Turbo / Máximos FPS activado: DPR 0.85x, efectos simplificados y simulación escalonada.'
+        : 'Modo Turbo desactivado: gráficos completos y nitidez restaurados al perfil actual.',
+    );
+    showToast(
+      next
+        ? '⚡ Modo Turbo activado (DPR 0.85x · Máximos FPS)'
+        : '✨ Modo Turbo desactivado · gráficos restaurados',
+    );
+  }, [showToast]);
+
+  const handleToggleHybridAutoAdapt = useCallback(() => {
+    const next = !hybridAutoAdaptRef.current;
+    hybridAutoAdaptRef.current = next;
+    setHybridAutoAdaptEnabled(next);
+    try {
+      localStorage.setItem('onepice_hybrid_autoadapt', next ? 'true' : 'false');
+    } catch {
+      // Ignore storage quota errors
+    }
+    perfTrackerRef.current.setAutoAdaptEnabled(next);
+    const nextProfile = perfTrackerRef.current.getEffectiveProfile(hybridTurboModeRef.current);
+    adaptiveProfileRef.current = nextProfile;
+    setPerfSnapshot({ ...perfTrackerRef.current.getLatest() });
+    setHybridLastOutput(
+      next
+        ? 'Auto-ajuste progresivo activado: reducirá partículas, sombras e IA secundaria gradualmente durante oleadas o grabación.'
+        : 'Auto-ajuste progresivo desactivado: efectos y cadencia completos en todo momento.',
+    );
+    showToast(
+      next
+        ? '🛡️ Auto-ajuste progresivo de combate activado'
+        : '🎨 Auto-ajuste progresivo desactivado',
+    );
+  }, [showToast]);
+
+  useEffect(() => {
+    perfTrackerRef.current.setAutoAdaptEnabled(hybridAutoAdaptEnabled);
+  }, [hybridAutoAdaptEnabled]);
+
+  useEffect(() => {
+    return () => {
+      combatWorkerRef.current?.dispose();
+      combatWorkerRef.current = null;
+    };
+  }, []);
+
+  const handleResetHybridDefaults = useCallback(async () => {
+    const d = deviceRecommendation.defaults;
+    setHybridTurboMode(false);
+    hybridTurboModeRef.current = false;
+    setHybridAutoAdaptEnabled(true);
+    hybridAutoAdaptRef.current = true;
+    try {
+      localStorage.setItem('onepice_hybrid_autoadapt', 'true');
+    } catch {
+      // Ignore storage quota errors
+    }
+    perfTrackerRef.current.setAutoAdaptEnabled(true);
+    sectorCacheMirrorRef.current = null;
+    setHybridProfileName(d.profileName);
+    applyCanvasQualityDprRef.current();
+    setHybridLanOnline(d.lanOnline);
+    setHybridCloudOnline(d.cloudOnline);
+    setHybridUpsState(d.upsState);
+    setHybridCpuLoadPct(d.cpuLoadPct);
+    setHybridCpuTempC(d.cpuTempC);
+    setHybridLanUtilPct(d.lanUtilPct);
+    setHybridLastDecision(null);
+
+    hybridGameCacheRef.current.clear();
+
+    perfTrackerRef.current.captureBaseline();
+    setPerfSnapshot({ ...perfTrackerRef.current.getLatest() });
+
+    setHybridLastOutput(
+      `Ajustes predeterminados restablecidos (${d.profileName} · ${deviceRecommendation.deviceLabel}).`,
+    );
+    await refreshHybridSnapshot();
+    showToast(`♻️ Ajustes predeterminados restablecidos (${d.profileName})`);
+  }, [deviceRecommendation, refreshHybridSnapshot, showToast]);
 
   const getWorldDialogueCtx = useCallback((): WorldDialogueContext => {
     const s = stateRef.current;
@@ -1133,6 +1919,23 @@ export default function App() {
     );
   }, [updateNpcChatSession]);
 
+  const syncDialogueTurnToTitan = useCallback(
+    (npcId: string, transcript: NpcConversationSession['transcript']) => {
+      if (!titanBridgeClient.isConfigured()) return;
+      void titanBridgeClient.enqueueAndSync(
+        hybridRuntime.syncState,
+        `dialogue:${npcId}`,
+        {
+          npcId,
+          turns: transcript.slice(-4),
+          updatedAtMs: Date.now(),
+        },
+        { priority: 'bulk', tryFlushNow: titanBridgeClient.isAvailable() },
+      );
+    },
+    [hybridRuntime.syncState, titanBridgeClient],
+  );
+
   const handleSendFreeNpcMessage = useCallback(
     async (text: string) => {
       const s = stateRef.current;
@@ -1144,16 +1947,29 @@ export default function App() {
 
       const worldCtx = getWorldDialogueCtx();
       const online = typeof navigator === 'undefined' ? true : navigator.onLine;
-      let nextSession: NpcConversationSession;
+      let nextSession: NpcConversationSession | null = null;
       if (online && prev.aiMode) {
-        const result = await requestAiNpcTurn(snapshot, s, worldCtx, text);
-        nextSession = result.ok
-          ? result.session
-          : generateLocalAiFallbackTurn(snapshot, s, worldCtx, text);
+        if (titanBridgeClient.isAvailable()) {
+          const titanTurn = await tryDelegateNpcDialogueToTitan(
+            titanBridgeClient,
+            buildNpcDialogueRequestPayload(snapshot, s, worldCtx, text),
+            2000,
+          );
+          if (titanTurn) {
+            nextSession = applyExternalAiNpcPayload(snapshot, s, titanTurn, text, true);
+          }
+        }
+        if (!nextSession) {
+          const result = await requestAiNpcTurn(snapshot, s, worldCtx, text);
+          nextSession = result.ok
+            ? result.session
+            : generateLocalAiFallbackTurn(snapshot, s, worldCtx, text);
+        }
       } else {
         nextSession = generateLocalAiFallbackTurn(snapshot, s, worldCtx, text);
       }
       appendNpcChatHistory(s, nextSession.npcId, nextSession.transcript.slice(-2));
+      syncDialogueTurnToTitan(nextSession.npcId, nextSession.transcript);
       if (!wasMarried && s.vegaMarried) {
         sfx.levelUp(s.sound);
         logWorldEvent(s, 'mission', 'Vega y tú se casaron en secreto');
@@ -1165,7 +1981,7 @@ export default function App() {
       syncUi();
       updateNpcChatSession((curr) => (curr ? nextSession : null));
     },
-    [getWorldDialogueCtx, showToast, syncUi, updateNpcChatSession]
+    [getWorldDialogueCtx, showToast, syncDialogueTurnToTitan, syncUi, titanBridgeClient, updateNpcChatSession]
   );
 
   const handleSelectNpcChoice = useCallback(
@@ -1186,19 +2002,33 @@ export default function App() {
         saveState(s);
         syncUi();
 
-        const result = await requestAiNpcTurn(snapshot, s, worldCtx, choice.playerText);
-        const resolvedSession = result.ok
-          ? result.session
-          : choice.npcReply
-            ? (() => {
-                const f = chooseNpcDialogueOption(snapshot, choiceIndex, s);
-                f.aiLoading = false;
-                f.aiError = null;
-                return f;
-              })()
-            : generateLocalAiFallbackTurn(snapshot, s, worldCtx, choice.playerText);
+        let resolvedSession: NpcConversationSession | null = null;
+        if (titanBridgeClient.isAvailable()) {
+          const titanTurn = await tryDelegateNpcDialogueToTitan(
+            titanBridgeClient,
+            buildNpcDialogueRequestPayload(snapshot, s, worldCtx, choice.playerText),
+            2000,
+          );
+          if (titanTurn) {
+            resolvedSession = applyExternalAiNpcPayload(snapshot, s, titanTurn, choice.playerText, true);
+          }
+        }
+        if (!resolvedSession) {
+          const result = await requestAiNpcTurn(snapshot, s, worldCtx, choice.playerText);
+          resolvedSession = result.ok
+            ? result.session
+            : choice.npcReply
+              ? (() => {
+                  const f = chooseNpcDialogueOption(snapshot, choiceIndex, s);
+                  f.aiLoading = false;
+                  f.aiError = null;
+                  return f;
+                })()
+              : generateLocalAiFallbackTurn(snapshot, s, worldCtx, choice.playerText);
+        }
 
         appendNpcChatHistory(s, resolvedSession.npcId, resolvedSession.transcript.slice(-2));
+        syncDialogueTurnToTitan(resolvedSession.npcId, resolvedSession.transcript);
         if (!wasMarried && s.vegaMarried) {
           sfx.levelUp(s.sound);
           logWorldEvent(s, 'mission', 'Vega y tú se casaron en secreto');
@@ -1214,6 +2044,7 @@ export default function App() {
         ? chooseNpcDialogueOption(prev, choiceIndex, s)
         : generateLocalAiFallbackTurn(prev, s, worldCtx, choice.playerText);
       appendNpcChatHistory(s, nextLocal.npcId, nextLocal.transcript.slice(-2));
+      syncDialogueTurnToTitan(nextLocal.npcId, nextLocal.transcript);
       updateNpcChatSession(nextLocal);
       if (!wasMarried && s.vegaMarried) {
         sfx.levelUp(s.sound);
@@ -1225,7 +2056,7 @@ export default function App() {
       saveState(s);
       syncUi();
     },
-    [getWorldDialogueCtx, showToast, syncUi, updateNpcChatSession]
+    [getWorldDialogueCtx, showToast, syncDialogueTurnToTitan, syncUi, titanBridgeClient, updateNpcChatSession]
   );
 
   const handleNextNpcStep = useCallback(
@@ -1261,27 +2092,45 @@ export default function App() {
           ...advancedSession,
           transcript: advancedSession.transcript.slice(0, -1),
         };
-        const aiResult = await requestAiNpcTurn(
-          withoutFallbackPrompt,
-          s,
-          getWorldDialogueCtx()
-        );
-        if (aiResult.ok) {
-          updateNpcChatSession((curr) => (curr ? aiResult.session : null));
-        } else {
-          updateNpcChatSession((curr) =>
-            curr
-              ? {
-                  ...advancedSession,
-                  aiLoading: false,
-                  aiError: null,
-                }
-              : null
+        const worldCtx = getWorldDialogueCtx();
+        let nextPromptSession: NpcConversationSession | null = null;
+        if (titanBridgeClient.isAvailable()) {
+          const titanTurn = await tryDelegateNpcDialogueToTitan(
+            titanBridgeClient,
+            buildNpcDialogueRequestPayload(withoutFallbackPrompt, s, worldCtx),
+            2000,
           );
+          if (titanTurn) {
+            nextPromptSession = applyExternalAiNpcPayload(withoutFallbackPrompt, s, titanTurn, undefined, true);
+          }
+        }
+        if (nextPromptSession) {
+          syncDialogueTurnToTitan(nextPromptSession.npcId, nextPromptSession.transcript);
+          updateNpcChatSession((curr) => (curr ? nextPromptSession : null));
+        } else {
+          const aiResult = await requestAiNpcTurn(
+            withoutFallbackPrompt,
+            s,
+            worldCtx
+          );
+          if (aiResult.ok) {
+            syncDialogueTurnToTitan(aiResult.session.npcId, aiResult.session.transcript);
+            updateNpcChatSession((curr) => (curr ? aiResult.session : null));
+          } else {
+            updateNpcChatSession((curr) =>
+              curr
+                ? {
+                    ...advancedSession,
+                    aiLoading: false,
+                    aiError: null,
+                  }
+                : null
+            );
+          }
         }
       }
     },
-    [getWorldDialogueCtx, showToast, syncUi, updateNpcChatSession]
+    [getWorldDialogueCtx, showToast, syncDialogueTurnToTitan, syncUi, titanBridgeClient, updateNpcChatSession]
   );
 
   const handleNextPausedDialogue = useCallback(() => {
@@ -1789,7 +2638,9 @@ export default function App() {
       frag_divino: { label: 'F.DIV', color: '#38f8e2' },
     };
     const m = meta[key];
-    if (dropsRef.current.length >= 28) {
+    const connectedRoom = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+    const maxLocalDrops = connectedRoom ? 64 : 28;
+    if (dropsRef.current.length >= maxLocalDrops) {
       const evictIdx = dropsRef.current.findIndex((d) => d.kind !== 'devil_fruit');
       if (evictIdx >= 0) dropsRef.current.splice(evictIdx, 1);
       else return;
@@ -1809,33 +2660,189 @@ export default function App() {
       age: 0,
       maxAge: 52,
     };
-    const connectedRoom = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
     if (connectedRoom || roomTeamAgentRef.current.isImportantDrop(dropObj)) {
-      roomTeamAgentRef.current.ensureDropSyncId(dropObj, stateRef.current.playerProfile.id);
+      roomTeamAgentRef.current.ensureDropSyncId(
+        dropObj,
+        multiplayerClientRef.current?.getLocalPlayerId() || stateRef.current.playerProfile.id
+      );
     }
     dropsRef.current.push(dropObj);
     if (connectedRoom) {
-      roomTeamAgentRef.current.syncImportantDrops(
-        multiplayerClientRef.current,
-        dropsRef.current,
-        stateRef.current.playerProfile.id,
-        true,
-        true
-      );
+      multiplayerClientRef.current!.spawnRoomDrop(dropObj);
     }
   }, []);
 
-  const isPointInSanctuaryOrSafeZone = useCallback((x: number, y: number): boolean => {
-    if (isPointInSafeZoneIsland(x, y, islandsRef.current)) return true;
-    const s = stateRef.current;
-    return s.islandStructures.some(
-      (st) =>
-        isBotStructureFriendly(st, s) &&
-        (st.hp === undefined || st.hp > 0) &&
-        (st.kind === 'shelter' || st.kind === 'hq' || st.kind === 'nuclear_bunker') &&
-        Math.hypot(st.x - x, st.y - y) <= 92
-    );
+  const getSyncedIslandIndex = useCallback(() => {
+    const arr = islandsRef.current;
+    const len = arr.length;
+    const firstId = len > 0 ? arr[0].id : '';
+    const lastId = len > 0 ? arr[len - 1].id : '';
+    const cached = islandIndexRef.current;
+    if (
+      cached &&
+      cached.arrRef === arr &&
+      cached.len === len &&
+      cached.firstId === firstId &&
+      cached.lastId === lastId
+    ) {
+      return cached;
+    }
+    const byId = new Map<string, IslandEntity>();
+    const byChunk = new Map<string, IslandEntity[]>();
+    for (let i = 0; i < len; i++) {
+      const isl = arr[i];
+      byId.set(isl.id, isl);
+      const ck = `${Math.floor(isl.x / CHUNK_SIZE)},${Math.floor(isl.y / CHUNK_SIZE)}`;
+      let bucket = byChunk.get(ck);
+      if (!bucket) {
+        bucket = [];
+        byChunk.set(ck, bucket);
+      }
+      bucket.push(isl);
+    }
+    const next = { arrRef: arr, len, firstId, lastId, byId, byChunk };
+    islandIndexRef.current = next;
+    return next;
   }, []);
+
+  const getIslandByIdFast = useCallback(
+    (id: string): IslandEntity | undefined => getSyncedIslandIndex().byId.get(id),
+    [getSyncedIslandIndex]
+  );
+
+  const collectNearbyChunkIslands = useCallback(
+    (wx: number, wy: number, chunkRadius = 1): IslandEntity[] => {
+      const { byChunk } = getSyncedIslandIndex();
+      const cx = Math.floor(wx / CHUNK_SIZE);
+      const cy = Math.floor(wy / CHUNK_SIZE);
+      const out: IslandEntity[] = [];
+      for (let dcx = -chunkRadius; dcx <= chunkRadius; dcx++) {
+        for (let dcy = -chunkRadius; dcy <= chunkRadius; dcy++) {
+          const bucket = byChunk.get(`${cx + dcx},${cy + dcy}`);
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            out.push(bucket[i]);
+          }
+        }
+      }
+      return out;
+    },
+    [getSyncedIslandIndex]
+  );
+
+  const collectNearbyChunkIslandsInto = useCallback(
+    (wx: number, wy: number, chunkRadius: number, out: IslandEntity[]): IslandEntity[] => {
+      out.length = 0;
+      const { byChunk } = getSyncedIslandIndex();
+      const cx = Math.floor(wx / CHUNK_SIZE);
+      const cy = Math.floor(wy / CHUNK_SIZE);
+      for (let dcx = -chunkRadius; dcx <= chunkRadius; dcx++) {
+        for (let dcy = -chunkRadius; dcy <= chunkRadius; dcy++) {
+          const bucket = byChunk.get(`${cx + dcx},${cy + dcy}`);
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            out.push(bucket[i]);
+          }
+        }
+      }
+      return out;
+    },
+    [getSyncedIslandIndex]
+  );
+
+  const findIslandContainingPoint = useCallback(
+    (wx: number, wy: number): IslandEntity | undefined => {
+      const { byChunk } = getSyncedIslandIndex();
+      const cx = Math.floor(wx / CHUNK_SIZE);
+      const cy = Math.floor(wy / CHUNK_SIZE);
+      for (let dcx = -1; dcx <= 1; dcx++) {
+        for (let dcy = -1; dcy <= 1; dcy++) {
+          const bucket = byChunk.get(`${cx + dcx},${cy + dcy}`);
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const isl = bucket[i];
+            if (pointInIsland(wx, wy, isl)) return isl;
+          }
+        }
+      }
+      return undefined;
+    },
+    [getSyncedIslandIndex]
+  );
+
+  const isPointInSafeZoneIslandFast = useCallback(
+    (wx: number, wy: number): IslandEntity | null => {
+      const { byChunk } = getSyncedIslandIndex();
+      const cx = Math.floor(wx / CHUNK_SIZE);
+      const cy = Math.floor(wy / CHUNK_SIZE);
+      for (let dcx = -1; dcx <= 1; dcx++) {
+        for (let dcy = -1; dcy <= 1; dcy++) {
+          const bucket = byChunk.get(`${cx + dcx},${cy + dcy}`);
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const isl = bucket[i];
+            if (getIslandFactionControl(isl) === 'neutral_safe' && pointInIsland(wx, wy, isl)) {
+              return isl;
+            }
+          }
+        }
+      }
+      return null;
+    },
+    [getSyncedIslandIndex]
+  );
+
+  const resolveNearbyIslandBoundary = useCallback(
+    (wx: number, wy: number, pad: number): { x: number; y: number; collided: boolean } => {
+      const { byChunk } = getSyncedIslandIndex();
+      const cx = Math.floor(wx / CHUNK_SIZE);
+      const cy = Math.floor(wy / CHUNK_SIZE);
+      let nx = wx;
+      let ny = wy;
+      let collided = false;
+      for (let dcx = -1; dcx <= 1; dcx++) {
+        for (let dcy = -1; dcy <= 1; dcy++) {
+          const bucket = byChunk.get(`${cx + dcx},${cy + dcy}`);
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const isl = bucket[i];
+            const maxR = isl.radius * 1.3 + pad;
+            const dx = nx - isl.x;
+            const dy = ny - isl.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 > maxR * maxR) continue;
+            const dist = Math.sqrt(d2);
+            const edgeR = getIslandRadiusAtAngle(isl, dx, dy) + pad;
+            if (dist < edgeR) {
+              collided = true;
+              const safeDist = Math.max(0.001, dist);
+              nx = isl.x + (dx / safeDist) * edgeR;
+              ny = isl.y + (dy / safeDist) * edgeR;
+            }
+          }
+        }
+      }
+      return { x: nx, y: ny, collided };
+    },
+    [getSyncedIslandIndex]
+  );
+
+  const isPointInSanctuaryOrSafeZone = useCallback((x: number, y: number): boolean => {
+    if (isPointInSafeZoneIslandFast(x, y)) return true;
+    const s = stateRef.current;
+    const structs = s.islandStructures;
+    for (let i = 0; i < structs.length; i++) {
+      const st = structs[i];
+      if (st.hp !== undefined && st.hp <= 0) continue;
+      if (st.kind !== 'shelter' && st.kind !== 'hq' && st.kind !== 'nuclear_bunker') continue;
+      const dx = st.x - x;
+      const dy = st.y - y;
+      if (dx * dx + dy * dy <= 8464 && isBotStructureFriendly(st, s)) {
+        return true;
+      }
+    }
+    return false;
+  }, [isPointInSafeZoneIslandFast]);
 
   const getOceanDriftAt = useCallback((x: number, y: number, worldTime: number) => {
     // Deterministic ocean currents + periodic maelstrom vortexes every 1450px
@@ -1948,6 +2955,8 @@ export default function App() {
       territoryOpts?: {
         homeX?: number;
         homeY?: number;
+        homeIslandId?: string;
+        dnaBiome?: string;
         territoryRadius?: number;
         noTerritory?: boolean;
         syncId?: string;
@@ -2758,6 +3767,122 @@ export default function App() {
           color: '#059669',
           fameReward: 95,
         },
+        island_raptor: {
+          kind: 'island_raptor',
+          name: 'Velociraptor Mutante',
+          isBandit: false,
+          isThief: false,
+          isBoss: false,
+          isAquatic: false,
+          isLargeMonster: true,
+          isLeviathan: false,
+          provoked: true,
+          hp: Math.round(120 * hpScale),
+          maxHp: Math.round(120 * hpScale),
+          dmg: Math.round(16 * dmgScale),
+          speed: 122 * spdMult,
+          radius: 15,
+          color: '#16a34a',
+          fameReward: 44,
+        },
+        magma_golem: {
+          kind: 'magma_golem',
+          name: 'Gólem de Magma',
+          isBandit: false,
+          isThief: false,
+          isBoss: false,
+          isSemiBoss: true,
+          isAquatic: false,
+          isLargeMonster: true,
+          isLeviathan: false,
+          rangedShotKind: 'shock',
+          provoked: true,
+          hp: Math.round(290 * hpScale),
+          maxHp: Math.round(290 * hpScale),
+          dmg: Math.round(25 * dmgScale),
+          speed: 74 * spdMult,
+          radius: 22,
+          color: '#ea580c',
+          fameReward: 85,
+        },
+        frost_yeti: {
+          kind: 'frost_yeti',
+          name: 'Yeti del Glaciar',
+          isBandit: false,
+          isThief: false,
+          isBoss: false,
+          isSemiBoss: true,
+          isAquatic: false,
+          isLargeMonster: true,
+          isLeviathan: false,
+          provoked: true,
+          hp: Math.round(265 * hpScale),
+          maxHp: Math.round(265 * hpScale),
+          dmg: Math.round(24 * dmgScale),
+          speed: 92 * spdMult,
+          radius: 21,
+          color: '#7dd3fc',
+          fameReward: 80,
+        },
+        jungle_hydra: {
+          kind: 'jungle_hydra',
+          name: 'Hidra de Espesura',
+          isBandit: false,
+          isThief: false,
+          isBoss: false,
+          isSemiBoss: true,
+          isAquatic: false,
+          isLargeMonster: true,
+          isLeviathan: false,
+          rangedShotKind: 'necrotic',
+          provoked: true,
+          hp: Math.round(310 * hpScale),
+          maxHp: Math.round(310 * hpScale),
+          dmg: Math.round(26 * dmgScale),
+          speed: 86 * spdMult,
+          radius: 23,
+          color: '#15803d',
+          fameReward: 95,
+        },
+        sand_basilisk: {
+          kind: 'sand_basilisk',
+          name: 'Basilisco de Duna',
+          isBandit: false,
+          isThief: false,
+          isBoss: false,
+          isAquatic: false,
+          isLargeMonster: true,
+          isLeviathan: false,
+          rangedShotKind: 'sonic',
+          provoked: true,
+          hp: Math.round(185 * hpScale),
+          maxHp: Math.round(185 * hpScale),
+          dmg: Math.round(21 * dmgScale),
+          speed: 112 * spdMult,
+          radius: 18,
+          color: '#d97706',
+          fameReward: 62,
+        },
+        dna_chimera: {
+          kind: 'dna_chimera',
+          name: 'Quimera Proyecto N',
+          isBandit: false,
+          isThief: false,
+          isBoss: false,
+          isSemiBoss: true,
+          isAquatic: false,
+          isLargeMonster: true,
+          isLeviathan: false,
+          rangedShotKind: 'void',
+          provoked: true,
+          hp: Math.round(340 * hpScale),
+          maxHp: Math.round(340 * hpScale),
+          dmg: Math.round(28 * dmgScale),
+          speed: 102 * spdMult,
+          radius: 23,
+          color: '#c026d3',
+          fameReward: 115,
+        },
       };
 
       const t = templates[kind];
@@ -2776,12 +3901,46 @@ export default function App() {
           ? makeDynamicEnemySyncId(storyMissionId || kind, s.playerProfile.id || 'cap', eid)
           : undefined);
 
+      const isDnaCreature =
+        t.isAquatic ||
+        t.isLargeMonster ||
+        t.isLeviathan ||
+        t.isZombie ||
+        kind.startsWith('abysmal_') ||
+        isProceduralIslandMonsterKind(kind);
+      const dnaStage = t.leviathanStage || (t.isLeviathan ? 'adult' : undefined);
+      const dnaBiome =
+        territoryOpts?.dnaBiome ||
+        (t.isAquatic || t.isLeviathan ? 'abisal' : t.isZombie ? 'zombie' : 'peligro');
+      const dnaSeedKey =
+        resolvedSyncId || `${kind}_${Math.round(x / 180)}_${Math.round(y / 180)}`;
+      const creatureDna = isDnaCreature
+        ? gameAdapterRef.current
+          ? gameAdapterRef.current.getOrComputeCreatureDna({
+              speciesKey: kind,
+              biome: dnaBiome,
+              seedKey: dnaSeedKey,
+              stage: dnaStage,
+              worldSeed: activeWorldSeedRef.current,
+              priority: 'normal',
+            }).phenotype
+          : computeProyectoNDna({
+              speciesKey: kind,
+              biome: dnaBiome,
+              seedKey: dnaSeedKey,
+              stage: dnaStage,
+              worldSeed: activeWorldSeedRef.current,
+            })
+        : undefined;
+
       const createdEnemy: EnemyEntity = {
         id: eid++,
         syncId: resolvedSyncId,
         roomOwnerId: inRoom ? s.playerProfile.id : undefined,
         rankMult: rankMult !== 1 ? rankMult : undefined,
         ...t,
+        ...(creatureDna ? { dnaPhenotype: creatureDna } : {}),
+        ...(territoryOpts?.homeIslandId ? { homeIslandId: territoryOpts.homeIslandId } : {}),
         provoked: t.isLeviathan ? false : Boolean(storyMissionId || warRef.current.active),
         alerted: t.isLeviathan ? false : Boolean(storyMissionId || warRef.current.active),
         alertTimer: 0,
@@ -2811,6 +3970,10 @@ export default function App() {
         stealProgress: 0,
         stolenBag: null,
         storyMissionId: storyMissionId || null,
+        targetPlayerId:
+          inRoom && !territoryOpts?.forceLocal
+            ? multiplayerClientRef.current?.getLocalPlayerId() || s.playerProfile.id
+            : undefined,
         swallowTargetIslandId: null,
         swallowTimer: 0,
         ...(useTerritory
@@ -2825,6 +3988,11 @@ export default function App() {
       if (!territoryOpts?.skipPush) {
         enemiesRef.current.push(createdEnemy);
         if (inRoom && !territoryOpts?.forceLocal && resolvedSyncId) {
+          const localId = multiplayerClientRef.current?.getLocalPlayerId() || s.playerProfile.id;
+          multiplayerClientRef.current?.syncRoomEnemies([
+            buildEnemySyncSnapshot(createdEnemy, localId),
+          ]);
+          roomEnemiesCoordRef.current.markRegistered([resolvedSyncId]);
           lastRoomEnemySyncCheckAtRef.current = 0;
         }
         if (t.isLeviathan) {
@@ -2850,19 +4018,68 @@ export default function App() {
   const ensureChunksAround = useCallback(
     (wx: number, wy: number) => {
       const { cx, cy } = getChunkCoords(wx, wy);
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dy = -1; dy <= 1; dy++) {
+      const radius = Math.max(
+        MIN_CHUNK_RENDER_RADIUS,
+        Math.min(
+          MAX_CHUNK_RENDER_RADIUS,
+          Math.round(stateRef.current.settings?.chunkRenderRadius ?? DEFAULT_CHUNK_RENDER_RADIUS)
+        )
+      );
+      const ensureSig = `${cx},${cy},${radius}`;
+      if (lastChunkEnsureKeyRef.current === ensureSig && loadedChunksRef.current.size > 0) {
+        return;
+      }
+      lastChunkEnsureKeyRef.current = ensureSig;
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dy = -radius; dy <= radius; dy++) {
           const key = `${cx + dx},${cy + dy}`;
           if (loadedChunksRef.current.has(key)) continue;
           loadedChunksRef.current.add(key);
-          const gen = generateChunkIsland(
-            cx + dx,
-            cy + dy,
-            () => eid++,
-            activeWorldSeedRef.current
-          );
-          if (gen) {
-            const { island: isl, animals } = gen;
+          const sectorPriority = Math.max(Math.abs(dx), Math.abs(dy)) <= 1 ? 'high' : 'normal';
+          const adapter = gameAdapterRef.current;
+          const genRaw = adapter
+            ? adapter.getOrComputeSectorCache({
+                sectorKey: key,
+                worldSeed: activeWorldSeedRef.current,
+                priority: sectorPriority,
+                compute: () =>
+                  generateChunkIsland(
+                    cx + dx,
+                    cy + dy,
+                    () => eid++,
+                    activeWorldSeedRef.current
+                  ),
+              }).value
+            : generateChunkIsland(cx + dx, cy + dy, () => eid++, activeWorldSeedRef.current);
+          if (genRaw) {
+            const isl: IslandEntity = {
+              ...genRaw.island,
+              points: genRaw.island.points.map((pt) => ({ ...pt })),
+              nodes: genRaw.island.nodes.map((nd) => ({ ...nd })),
+            };
+            const animals: AnimalEntity[] = genRaw.animals.map((an) => {
+              const dna =
+                an.dnaPhenotype ||
+                adapter?.getOrComputeCreatureDna({
+                  speciesKey: an.kind,
+                  biome: isl.biome,
+                  seedKey: an.syncId || `${isl.id}_${an.kind}`,
+                  worldSeed: activeWorldSeedRef.current,
+                  priority: sectorPriority,
+                  sectorKey: key,
+                }).phenotype ||
+                computeProyectoNDna({
+                  speciesKey: an.kind,
+                  biome: isl.biome,
+                  seedKey: an.syncId || `${isl.id}_${an.kind}`,
+                  worldSeed: activeWorldSeedRef.current,
+                });
+              return {
+                ...an,
+                id: eid++,
+                dnaPhenotype: dna,
+              };
+            });
             if (stateRef.current.swallowedIslands.includes(isl.id)) {
               continue;
             }
@@ -2928,7 +4145,48 @@ export default function App() {
               }
             }
             islandsRef.current.push(isl);
-            animalsRef.current.push(...animals);
+            if (multiplayerClientRef.current?.isConnectedToRoom()) {
+              roomTeamAgentRef.current.reconcileNewlyLoadedIsland(
+                isl,
+                stateRef.current,
+                multiplayerClientRef.current.getWorldEntityDeltas()
+              );
+            }
+            const inRoomAnimals = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+            const activeChunkAnimals = inRoomAnimals
+              ? animals.filter((an) => !roomWorldSyncRef.current.isAnimalDefeated(an.syncId))
+              : animals;
+            animalsRef.current.push(...activeChunkAnimals);
+            adapter?.publishEntitySummaryCache({
+              sectorKey: key,
+              priority: sectorPriority,
+              summary: {
+                islandId: isl.id,
+                biome: isl.biome,
+                nodesCount: isl.nodes.length,
+                animalsCount: activeChunkAnimals.length,
+                faction: isl.factionControl || 'wild',
+                pirateRank: isl.pirateRank || null,
+              },
+            });
+            if (inRoomAnimals && activeChunkAnimals.length > 0) {
+              const localId =
+                multiplayerClientRef.current?.getLocalPlayerId() ||
+                stateRef.current.playerProfile.id;
+              const regIds: string[] = [];
+              const batch: RoomAnimalSyncRecord[] = [];
+              for (const an of activeChunkAnimals) {
+                batch.push(buildAnimalSyncSnapshot(an, localId));
+                if (an.syncId) regIds.push(an.syncId);
+              }
+              for (let bi = 0; bi < batch.length; bi += 28) {
+                multiplayerClientRef.current?.syncRoomAnimals(batch.slice(bi, bi + 28));
+              }
+              if (regIds.length > 0) {
+                roomWorldSyncRef.current.markAnimalsConfirmed(regIds);
+              }
+              lastRoomAnimalSyncCheckAtRef.current = 0;
+            }
             compoundWallsRef.current.push(...buildIslandCompoundWalls(isl));
 
             const islNpcs = generateIslandWorldNpcs(
@@ -3098,6 +4356,38 @@ export default function App() {
                 territoryRadius: terrR,
                 syncId: makeIslandEnemySyncId(isl.id, 'mcp_1'),
               });
+            }
+
+            // Procedural Proyecto N Island Monsters (capped strictly by island faunaIdentity)
+            if (
+              !isDay1StarterWindow &&
+              !isl.isSafeZone &&
+              isl.faunaIdentity &&
+              isl.faunaIdentity.maxMonsters > 0 &&
+              isl.faunaIdentity.monsterPool.length > 0 &&
+              enemiesRef.current.length < 28
+            ) {
+              const initMonCount = isl.dangerous ? Math.min(2, isl.faunaIdentity.maxMonsters) : 1;
+              for (let mi = 0; mi < initMonCount; mi++) {
+                const mKind = isl.faunaIdentity.monsterPool[mi % isl.faunaIdentity.monsterPool.length];
+                const mAng = (mi * 2.4 + (isl.points[mi]?.angle || 0.7)) % (Math.PI * 2);
+                const mDist = isl.radius * (0.34 + mi * 0.16);
+                spawnEnemyNear(
+                  mKind,
+                  isl.x + Math.cos(mAng) * mDist,
+                  isl.y + Math.sin(mAng) * mDist,
+                  undefined,
+                  isl.dangerous ? 1.08 : 1,
+                  {
+                    homeX: isl.x,
+                    homeY: isl.y,
+                    homeIslandId: isl.id,
+                    dnaBiome: isl.biome,
+                    territoryRadius: Math.max(290, isl.radius * 0.84),
+                    syncId: makeIslandEnemySyncId(isl.id, `imon_${mi}`),
+                  }
+                );
+              }
             }
           }
         }
@@ -3495,7 +4785,7 @@ export default function App() {
         ? 'leviathan'
         : e.isBoss
           ? 'boss'
-          : e.isSemiBoss || isAbyssalEnemy
+          : e.isSemiBoss || isAbyssalEnemy || isProceduralIslandMonsterKind(e.kind)
             ? 'elite'
             : 'common_mob';
 
@@ -3688,14 +4978,14 @@ export default function App() {
           vy: (Math.random() - 0.5) * 28,
           bob: Math.random() * 6,
         };
-        roomTeamAgentRef.current.ensureDropSyncId(dfDrop, s.playerProfile.id);
-        dropsRef.current.push(dfDrop);
-        roomTeamAgentRef.current.syncImportantDrops(
-          multiplayerClientRef.current,
-          dropsRef.current,
-          s.playerProfile.id,
-          true
+        roomTeamAgentRef.current.ensureDropSyncId(
+          dfDrop,
+          multiplayerClientRef.current?.getLocalPlayerId() || s.playerProfile.id
         );
+        dropsRef.current.push(dfDrop);
+        if (multiplayerClientRef.current?.isConnectedToRoom()) {
+          multiplayerClientRef.current.spawnRoomDrop(dfDrop);
+        }
       }
 
       if (e.stolenBag) {
@@ -3845,7 +5135,15 @@ export default function App() {
   const syncRoomEnemyDamage = useCallback((e: EnemyEntity, dmgApplied: number) => {
     if (!e.syncId || !multiplayerClientRef.current?.isConnectedToRoom()) return;
     roomEnemiesCoordRef.current.markLocalHit(e.syncId);
-    multiplayerClientRef.current.sendRoomEnemyHit(e.syncId, Math.max(1, dmgApplied), e.x, e.y);
+    const localId =
+      multiplayerClientRef.current.getLocalPlayerId() || stateRef.current.playerProfile.id;
+    multiplayerClientRef.current.sendRoomEnemyHit(
+      e.syncId,
+      Math.max(1, dmgApplied),
+      e.x,
+      e.y,
+      buildEnemySyncSnapshot(e, localId)
+    );
   }, []);
 
   const applyFloatingDropReward = useCallback(
@@ -4602,9 +5900,10 @@ export default function App() {
       const hakiB = getHakiBonuses(s);
       const isCritHit = hakiB.unlocked && Math.random() < hakiB.critChance;
       const hakiDmgMult = isCritHit ? 1.4 : 1;
+      const sharpMult = performance.now() < blacksmithSharpUntilRef.current ? 1.18 : 1;
 
       if (weapon.projSpeed) {
-        const rangedMult = computeRangedMultiplier(s) * perf.rangedMult * hakiDmgMult;
+        const rangedMult = computeRangedMultiplier(s) * perf.rangedMult * hakiDmgMult * sharpMult;
         const dmg = Math.max(1, Math.round(scaledWeaponPower * rangedMult));
         const pellets = weapon.pellets || 1;
         const spread = weapon.spread || 0;
@@ -4655,7 +5954,7 @@ export default function App() {
         }
       }
 
-      const meleeMult = computeMeleeMultiplier(s) * perf.meleeMult * hakiDmgMult;
+      const meleeMult = computeMeleeMultiplier(s) * perf.meleeMult * hakiDmgMult * sharpMult;
       const dmg = Math.max(1, Math.round(scaledWeaponPower * meleeMult));
       const reach = weapon.range;
       const slashColor = hakiB.armamentActive ? '#f43f5e' : getRarityColor(weapon.rarity);
@@ -4921,27 +6220,7 @@ export default function App() {
             } else if (node.kind === 'village') {
               handleVillageAction(node, 'pillage');
             } else if (node.kind === 'fishing_post') {
-              roomWorldSyncRef.current.requestInstantNodeClaim(multiplayerClientRef.current, {
-                id: node.id,
-                kind: 'resource_node',
-                nodeKind: 'fishing_post',
-                islandId: isl.id,
-                x: node.x,
-                y: node.y,
-                maxHp: node.maxHp || 10,
-                updatedBy: s.playerProfile.name || 'Capitán',
-                onWin: () => {
-                  node.depleted = true;
-                  s.resources.pez += 3;
-                  s.resources.agu += 2;
-                  s.resources.oro += 2;
-                  sfx.pickup(s.sound);
-                  pushPop(node.x, node.y - 20, '+3 Pez · +2 Agu · +2 Oro', '#38bdf8');
-                  showToast('Puesto Pesquero: intercambio rápido (+3 Pez · +2 Agua · +2 Oro)');
-                  grantXpAndFame(20, 20);
-                  syncUi();
-                },
-              });
+              pushPop(node.x, node.y - 20, '🎣 Usa [E] para lanzar sedal', '#38bdf8');
             } else if (
               node.kind === 'abandoned_ruin' ||
               node.kind === 'abandoned_lighthouse' ||
@@ -5921,7 +7200,7 @@ export default function App() {
       const buildX = dI > maxLandR ? isl.x + (dxI / dI) * maxLandR : pl.x;
       const buildY = dI > maxLandR ? isl.y + (dyI / dI) * maxLandR : pl.y;
 
-      const stId = `st_${eid++}`;
+      const stId = `st_${(s.playerProfile.id || 'cap').slice(0, 8)}_${Date.now().toString(36)}_${eid++}`;
       const newStructure = {
         id: stId,
         islandId: isl.id,
@@ -6040,6 +7319,14 @@ export default function App() {
       if (st.maxHp) {
         st.maxHp = Math.round(st.maxHp * 1.15);
         st.hp = Math.min(st.maxHp, (st.hp || st.maxHp) + 60);
+        if (inMultiplayerRoomRef.current) {
+          roomTeamAgentRef.current.publishStructureDelta(
+            multiplayerClientRef.current,
+            st,
+            s.playerProfile.name || 'Capitán',
+            s.clan.founded ? s.clan.roomClanId || undefined : undefined
+          );
+        }
       }
     }
     advanceMissionGoal(['age'], 1, playerRef.current.x, playerRef.current.y);
@@ -6131,6 +7418,14 @@ export default function App() {
           if (st.maxHp) {
             st.maxHp = Math.round(st.maxHp * 1.45);
             st.hp = st.maxHp;
+            if (inMultiplayerRoomRef.current) {
+              roomTeamAgentRef.current.publishStructureDelta(
+                multiplayerClientRef.current,
+                st,
+                s.playerProfile.name || 'Capitán',
+                s.clan.founded ? s.clan.roomClanId || undefined : undefined
+              );
+            }
           }
         }
       }
@@ -6150,6 +7445,14 @@ export default function App() {
     s.resources.mad -= 4;
     for (const st of damaged) {
       st.hp = st.maxHp;
+      if (inMultiplayerRoomRef.current) {
+        roomTeamAgentRef.current.publishStructureDelta(
+          multiplayerClientRef.current,
+          st,
+          s.playerProfile.name || 'Capitán',
+          s.clan.founded ? s.clan.roomClanId || undefined : undefined
+        );
+      }
     }
     sfx.build(s.sound);
     showToast(`🔧 ${damaged.length} estructura(s) reparadas al 100%`);
@@ -6483,22 +7786,47 @@ export default function App() {
     [showToast, syncUi]
   );
 
-  const applyCanvasQualityDpr = useCallback(() => {
+  const applyCanvasQualityDpr = useCallback((useCachedRect = false) => {
     const stage = stageRef.current;
     const canvas = canvasRef.current;
     if (!stage || !canvas) return;
-    const rect = stage.getBoundingClientRect();
-    const w = Math.max(320, Math.floor(rect.width));
-    const h = Math.max(240, Math.floor(rect.height));
+
+    let w = sizeRef.current.width;
+    let h = sizeRef.current.height;
+    if (!useCachedRect || w <= 0 || h <= 0) {
+      const rect = stage.getBoundingClientRect();
+      w = Math.max(320, Math.floor(rect.width));
+      h = Math.max(240, Math.floor(rect.height));
+    }
+
     const q = stateRef.current.settings?.graphicsQuality || 'medio';
-    const maxDpr = q === 'bajo' ? 1 : q === 'medio' ? 1.25 : 2;
-    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
-    canvas.width = Math.floor(w * dpr);
-    canvas.height = Math.floor(h * dpr);
-    const ctx = canvas.getContext('2d');
-    if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    sizeRef.current = { width: w, height: h };
+    const turbo = hybridTurboModeRef.current;
+    const { dpr, backingW, backingH } = getCappedCanvasDpr(w, h, q, turbo);
+
+    const prev = lastCanvasApplyRef.current;
+    if (
+      prev.backingW !== backingW ||
+      prev.backingH !== backingH ||
+      prev.w !== w ||
+      prev.h !== h ||
+      Math.abs(prev.dpr - dpr) > 0.001
+    ) {
+      if (canvas.width !== backingW) canvas.width = backingW;
+      if (canvas.height !== backingH) canvas.height = backingH;
+      const ctx = canvas.getContext('2d');
+      if (ctx) ctx.setTransform(backingW / w, 0, 0, backingH / h, 0, 0);
+      lastCanvasApplyRef.current = { backingW, backingH, dpr, w, h };
+    }
+
+    if (sizeRef.current.width !== w || sizeRef.current.height !== h) {
+      sizeRef.current = { width: w, height: h };
+    }
   }, []);
+  applyCanvasQualityDprRef.current = applyCanvasQualityDpr;
+
+  useEffect(() => {
+    applyCanvasQualityDpr();
+  }, [applyCanvasQualityDpr, hybridTurboMode, hybridProfileName]);
 
   const handleChangeSettings = useCallback(
     (next: Partial<GameSettings>) => {
@@ -6508,19 +7836,31 @@ export default function App() {
       if (next.graphicsQuality) {
         applyCanvasQualityDpr();
       }
+      if (typeof next.chunkRenderRadius === 'number') {
+        lastChunkEnsureKeyRef.current = '';
+        ensureChunksAround(playerRef.current.x, playerRef.current.y);
+      }
+      if (next.titanBridgeUrl !== undefined) {
+        syncTitanBridgeClientProfile(titanBridgeClient, s.settings?.titanBridgeUrl);
+        setTitanLinkStatus(getTitanLinkUiStatus(titanBridgeClient, titanLastSyncAtRef.current));
+      }
       syncUi();
     },
-    [applyCanvasQualityDpr, syncUi]
+    [applyCanvasQualityDpr, ensureChunksAround, syncUi, titanBridgeClient]
   );
 
   const handleResetSettings = useCallback(() => {
     const s = stateRef.current;
     s.settings = { ...DEFAULT_GAME_SETTINGS };
     saveState(s);
+    lastChunkEnsureKeyRef.current = '';
+    ensureChunksAround(playerRef.current.x, playerRef.current.y);
+    syncTitanBridgeClientProfile(titanBridgeClient, s.settings?.titanBridgeUrl);
+    setTitanLinkStatus(getTitanLinkUiStatus(titanBridgeClient, titanLastSyncAtRef.current));
     applyCanvasQualityDpr();
     syncUi();
     showToast('Configuración restaurada por defecto');
-  }, [applyCanvasQualityDpr, showToast, syncUi]);
+  }, [applyCanvasQualityDpr, ensureChunksAround, showToast, syncUi, titanBridgeClient]);
 
   const handleChangeLanguage = useCallback(
     (lang: 'es' | 'en') => {
@@ -6567,17 +7907,28 @@ export default function App() {
       }
       spendResources(s.resources, cost);
       const cleanName = name.trim().slice(0, 24) || 'Puerto Horizonte';
-      s.islandStructures.push({
-        id: `st_${eid++}`,
+      const settlementSt = {
+        id: `st_${(s.playerProfile.id || 'cap').slice(0, 8)}_${Date.now().toString(36)}_${eid++}`,
         islandId: isl.id,
-        kind: 'settlement',
+        kind: 'settlement' as const,
         x: pl.x,
         y: pl.y,
         level: 1,
         timer: 0,
+        hp: 260,
+        maxHp: 260,
         customName: cleanName,
         styleBanner: banner || 'dorado',
-      });
+      };
+      s.islandStructures.push(settlementSt);
+      if (inMultiplayerRoomRef.current) {
+        roomTeamAgentRef.current.publishStructureDelta(
+          multiplayerClientRef.current,
+          settlementSt,
+          s.playerProfile.name || 'Capitán',
+          s.clan.founded ? s.clan.roomClanId || undefined : undefined
+        );
+      }
       grantXpAndFame(30, 40);
       saveCheckpoint(`Pueblo ${cleanName}`);
       sfx.build(s.sound);
@@ -6606,6 +7957,14 @@ export default function App() {
       }
       spendResources(s.resources, nextCost);
       st.level += 1;
+      if (inMultiplayerRoomRef.current) {
+        roomTeamAgentRef.current.publishStructureDelta(
+          multiplayerClientRef.current,
+          st,
+          s.playerProfile.name || 'Capitán',
+          s.clan.founded ? s.clan.roomClanId || undefined : undefined
+        );
+      }
       const sName = st.customName || 'Sin Nombre';
 
       if (st.level === 2) {
@@ -6648,6 +8007,7 @@ export default function App() {
       const targetX = plOnTarget ? pl.x : isl.x + 26;
       const targetY = plOnTarget ? pl.y : isl.y - 22;
 
+      let syncedHqSt: PersistentState['islandStructures'][number] | null = null;
       if (!existingHq && !s.hqIslandId) {
         const hqCost = { mad: 16, cht: 12, oro: 4 };
         if (!canAfford(s.resources, hqCost)) {
@@ -6655,29 +8015,44 @@ export default function App() {
           return;
         }
         spendResources(s.resources, hqCost);
-        s.islandStructures.push({
-          id: `st_${eid++}`,
+        syncedHqSt = {
+          id: `st_${(s.playerProfile.id || 'cap').slice(0, 8)}_${Date.now().toString(36)}_${eid++}`,
           islandId: isl.id,
           kind: 'hq',
           x: targetX,
           y: targetY,
           level: 1,
           timer: 0,
-        });
+          hp: 360,
+          maxHp: 360,
+        };
+        s.islandStructures.push(syncedHqSt);
       } else if (existingHq) {
         existingHq.islandId = isl.id;
         existingHq.x = targetX;
         existingHq.y = targetY;
+        syncedHqSt = existingHq;
       } else {
-        s.islandStructures.push({
-          id: `st_${eid++}`,
+        syncedHqSt = {
+          id: `st_${(s.playerProfile.id || 'cap').slice(0, 8)}_${Date.now().toString(36)}_${eid++}`,
           islandId: isl.id,
           kind: 'hq',
           x: targetX,
           y: targetY,
           level: 1,
           timer: 0,
-        });
+          hp: 360,
+          maxHp: 360,
+        };
+        s.islandStructures.push(syncedHqSt);
+      }
+      if (syncedHqSt && inMultiplayerRoomRef.current) {
+        roomTeamAgentRef.current.publishStructureDelta(
+          multiplayerClientRef.current,
+          syncedHqSt,
+          s.playerProfile.name || 'Capitán',
+          s.clan.founded ? s.clan.roomClanId || undefined : undefined
+        );
       }
 
       s.hqIslandId = isl.id;
@@ -6759,10 +8134,34 @@ export default function App() {
 
     if (isl) {
       const fishPost = isl.nodes.find(
-        (n) => n.kind === 'fishing_post' && !n.depleted && Math.hypot(n.x - pl.x, n.y - pl.y) <= 72
+        (n) => n.kind === 'fishing_post' && Math.hypot(n.x - pl.x, n.y - pl.y) <= 76
       );
       if (fishPost) {
-        return { kind: 'fishing_post' as const, isl, node: fishPost, label: 'Pescar', active: true };
+        const nowMs = performance.now();
+        const castEntry = fishingPostCastsRef.current.get(fishPost.id);
+        if (castEntry && castEntry.restockAt > 0 && nowMs >= castEntry.restockAt) {
+          fishPost.depleted = false;
+          castEntry.castsLeft = 3;
+          castEntry.restockAt = 0;
+        }
+        const activeSess = fishingSessionRef.current;
+        if (fishPost.depleted) {
+          const secsLeft = castEntry ? Math.max(1, Math.ceil((castEntry.restockAt - nowMs) / 1000)) : 30;
+          return {
+            kind: 'fishing_post' as const,
+            isl,
+            node: fishPost,
+            label: `Pesca (${secsLeft}s)`,
+            active: true,
+          };
+        }
+        const lbl =
+          activeSess && activeSess.nodeId === fishPost.id
+            ? activeSess.phase === 'bite'
+              ? '¡Recoger! (Picó)'
+              : 'Esperando picada...'
+            : 'Pescar (Lanzar)';
+        return { kind: 'fishing_post' as const, isl, node: fishPost, label: lbl, active: true };
       }
 
       const village = isl.nodes.find(
@@ -6870,6 +8269,40 @@ export default function App() {
       }
     }
 
+    const nearFriendlyStruct = s.islandStructures.find(
+      (st) =>
+        isBotStructureFriendly(st, s) &&
+        (st.hp === undefined || st.hp > 0) &&
+        (st.kind === 'warehouse' ||
+          st.kind === 'blacksmith' ||
+          st.kind === 'market' ||
+          st.kind === 'mill' ||
+          st.kind === 'distillery' ||
+          st.kind === 'nuclear_reactor') &&
+        Math.hypot(st.x - pl.x, st.y - pl.y) <= 74
+    );
+    if (nearFriendlyStruct) {
+      const structLabel =
+        nearFriendlyStruct.kind === 'warehouse'
+          ? 'Almacén (Guardar/Retirar)'
+          : nearFriendlyStruct.kind === 'blacksmith'
+            ? 'Herrería (Afilar/Reparar)'
+            : nearFriendlyStruct.kind === 'market'
+              ? 'Mercado (Recoger/Impulsar)'
+              : nearFriendlyStruct.kind === 'mill'
+                ? 'Molino (Recoger/Impulsar)'
+                : nearFriendlyStruct.kind === 'distillery'
+                  ? 'Destilería (Recoger/Impulsar)'
+                  : 'Reactor (Estabilizar/Cargar)';
+      return {
+        kind: 'friendly_structure' as const,
+        structure: nearFriendlyStruct,
+        isl,
+        label: structLabel,
+        active: true,
+      };
+    }
+
     if (pl.onRaft || Math.hypot(pl.x - raft.x, pl.y - raft.y) <= halfSize + 30) {
       return { kind: 'helm' as const, label: 'Tomar Timón', active: true };
     }
@@ -6919,14 +8352,106 @@ export default function App() {
     }
     if (target.kind === 'fishing_post') {
       const node = target.node;
-      node.depleted = true;
-      s.resources.pez += 3;
-      s.resources.agu += 2;
-      s.resources.oro += 2;
+      const nowMs = performance.now();
+      let castInfo = fishingPostCastsRef.current.get(node.id);
+      if (!castInfo) {
+        castInfo = { castsLeft: 3, restockAt: 0 };
+        fishingPostCastsRef.current.set(node.id, castInfo);
+      }
+      if (castInfo.restockAt > 0 && nowMs >= castInfo.restockAt) {
+        node.depleted = false;
+        castInfo.castsLeft = 3;
+        castInfo.restockAt = 0;
+      }
+      if (node.depleted || castInfo.castsLeft <= 0) {
+        const secs = Math.max(1, Math.ceil((castInfo.restockAt - nowMs) / 1000));
+        showToast(`🎣 El banco de peces descansa (${secs}s para reponerse)`);
+        return;
+      }
+
+      const activeSess = fishingSessionRef.current;
+      if (!activeSess || activeSess.nodeId !== node.id) {
+        fishingSessionRef.current = {
+          nodeId: node.id,
+          islandId: target.isl.id,
+          x: node.x,
+          y: node.y,
+          phase: 'waiting',
+          timer: 0,
+          biteAt: 1.5 + Math.random() * 1.2,
+          expireAt: 6.8,
+        };
+        sfx.dash(s.sound);
+        splashesRef.current.push({
+          x: node.x + 14,
+          y: node.y + 8,
+          maxRadius: 14,
+          life: 0.45,
+          maxLife: 0.45,
+        });
+        pushPop(node.x, node.y - 24, '🎣 Sedal al agua...', '#38bdf8');
+        uiDirtyRef.current = true;
+        return;
+      }
+
+      if (activeSess.phase === 'waiting') {
+        showToast('🎣 Sedal en el agua... espera a que pique el pez');
+        return;
+      }
+
+      // Reel in catch!
+      fishingSessionRef.current = null;
+      castInfo.castsLeft = Math.max(0, castInfo.castsLeft - 1);
+      const roll = Math.random();
+      let catchLabel = '🐟 Pargo Costero';
+      let pezGain = 3;
+      let aguGain = 1;
+      let oroGain = 1;
+      let criGain = 0;
+      if (roll < 0.08) {
+        catchLabel = '🌟 Dorado Real';
+        pezGain = 5;
+        aguGain = 2;
+        oroGain = 4;
+        criGain = 1;
+      } else if (roll < 0.25) {
+        catchLabel = '🦪 Almeja Perlada';
+        pezGain = 2;
+        aguGain = 2;
+        oroGain = 3;
+      } else if (roll < 0.55) {
+        catchLabel = '🐡 Pez Espada';
+        pezGain = 4;
+        aguGain = 1;
+        oroGain = 2;
+      }
+
+      s.resources.pez += pezGain;
+      s.resources.agu += aguGain;
+      s.resources.oro += oroGain;
+      if (criGain > 0) s.resources.cri += criGain;
+
+      if (castInfo.castsLeft <= 0) {
+        node.depleted = true;
+        castInfo.restockAt = nowMs + 38_000;
+      }
+
       sfx.pickup(s.sound);
-      pushPop(node.x, node.y - 20, '+3 Pez · +2 Agu · +2 Oro', '#38bdf8');
-      showToast('Puesto Pesquero: +3 Pez · +2 Agua · +2 Oro');
-      grantXpAndFame(20, 20);
+      splashesRef.current.push({
+        x: node.x + 14,
+        y: node.y + 8,
+        maxRadius: 18,
+        life: 0.42,
+        maxLife: 0.42,
+      });
+      const bonusTxt = criGain > 0 ? ` · +${criGain} Cri` : '';
+      pushPop(node.x, node.y - 24, `${catchLabel}: +${pezGain} Pez · +${oroGain} Oro${bonusTxt}`, '#38bdf8');
+      showToast(
+        `${catchLabel}: +${pezGain} Pez · +${aguGain} Agua · +${oroGain} Oro${bonusTxt}${
+          castInfo.castsLeft > 0 ? ` (${castInfo.castsLeft} lances restantes)` : ' (banco descansando 38s)'
+        }`
+      );
+      grantXpAndFame(18, 16);
       saveState(s);
       syncUi();
       return;
@@ -6971,6 +8496,115 @@ export default function App() {
       sfx.chest(s.sound);
       syncUi();
       return;
+    }
+
+    if (target.kind === 'friendly_structure') {
+      const st = target.structure;
+      const nowMs = performance.now();
+      const cdUntil = structureInteractCooldownRef.current.get(st.id) || 0;
+
+      if (st.kind === 'warehouse') {
+        if (s.st < s.maxSt * 0.7 && nowMs >= cdUntil) {
+          structureInteractCooldownRef.current.set(st.id, nowMs + 15_000);
+          s.st = Math.min(s.maxSt, s.st + 14);
+        }
+        sfx.pickup(s.sound);
+        setDrawerTab('bodega');
+        setDrawerOpen(true);
+        showToast('📦 Almacén Costero: guarda, retira o reabastece tu carga');
+        syncUi();
+        return;
+      }
+
+      if (nowMs < cdUntil) {
+        const secs = Math.max(1, Math.ceil((cdUntil - nowMs) / 1000));
+        showToast(`⏳ Estructura enfriándose (${secs}s)`);
+        return;
+      }
+
+      if (st.kind === 'blacksmith') {
+        structureInteractCooldownRef.current.set(st.id, nowMs + 22_000);
+        blacksmithSharpUntilRef.current = nowMs + 120_000;
+        let hullMsg = '';
+        if (s.raft.damagedMode || s.raft.hp < s.raft.maxHp) {
+          const usedIron = s.resources.hie >= 1;
+          if (usedIron) s.resources.hie -= 1;
+          const repairAmt = usedIron ? 120 : 55;
+          s.raft.hp = Math.min(s.raft.maxHp, s.raft.hp + repairAmt);
+          s.raft.damagedMode = false;
+          raftRef.current.hp = s.raft.hp;
+          raftRef.current.damagedMode = false;
+          hullMsg = ` y casco +${repairAmt} HP${usedIron ? ' (-1 Hierro)' : ''}`;
+        }
+        sfx.build(s.sound);
+        pushPop(st.x, st.y - 24, '⚒️ +18% Filo (2m)', '#fb923c');
+        showToast(`⚒️ Herrería: arma afilada (+18% daño 2 min)${hullMsg}`);
+        saveState(s);
+        syncUi();
+        return;
+      }
+
+      if (st.kind === 'market') {
+        structureInteractCooldownRef.current.set(st.id, nowMs + 18_000);
+        const bonusOro = st.timer >= 10 ? 2 : 1;
+        st.timer = st.timer >= 10 ? 0 : st.timer + 8;
+        s.resources.oro += bonusOro;
+        sfx.pickup(s.sound);
+        pushPop(st.x, st.y - 22, `+${bonusOro} Oro (Mercado)`, '#fbbf24');
+        showToast(`🪙 Mercado impulsado: +${bonusOro} Oro recaudado`);
+        saveState(s);
+        syncUi();
+        return;
+      }
+
+      if (st.kind === 'mill') {
+        structureInteractCooldownRef.current.set(st.id, nowMs + 18_000);
+        const harvestBonusMult = s.aoeUpgrades?.includes('cosecha_imperial') ? 1.5 : 1;
+        const vegGain = Math.round(2 * harvestBonusMult);
+        st.timer = st.timer >= 8 ? 0 : st.timer + 8;
+        s.resources.veg += vegGain;
+        s.resources.agu += 1;
+        sfx.pickup(s.sound);
+        pushPop(st.x, st.y - 22, `+${vegGain} Veg · +1 Agu`, '#4ade80');
+        showToast(`🌾 Molino impulsado: +${vegGain} Vegetales · +1 Agua`);
+        saveState(s);
+        syncUi();
+        return;
+      }
+
+      if (st.kind === 'distillery') {
+        structureInteractCooldownRef.current.set(st.id, nowMs + 20_000);
+        const usedVeg = s.resources.veg >= 1;
+        if (usedVeg) s.resources.veg -= 1;
+        const ronGain = usedVeg ? 2 : 1;
+        st.timer = st.timer >= 12 ? 0 : st.timer + 10;
+        s.resources.alc = (s.resources.alc || 0) + ronGain;
+        sfx.pickup(s.sound);
+        pushPop(st.x, st.y - 22, `+${ronGain} Ron`, '#f59e0b');
+        showToast(`🍺 Destilería activada: +${ronGain} Ron${usedVeg ? ' (-1 Veg fermentado)' : ''}`);
+        saveState(s);
+        syncUi();
+        return;
+      }
+
+      if (st.kind === 'nuclear_reactor') {
+        structureInteractCooldownRef.current.set(st.id, nowMs + 20_000);
+        s.radiationExposure = Math.max(0, s.radiationExposure - 40);
+        s.st = Math.min(s.maxSt, s.st + 40);
+        if (s.raft.hp < s.raft.maxHp || s.raft.damagedMode) {
+          s.raft.hp = Math.min(s.raft.maxHp, s.raft.hp + 70);
+          s.raft.damagedMode = false;
+          raftRef.current.hp = s.raft.hp;
+          raftRef.current.damagedMode = false;
+        }
+        blacksmithSharpUntilRef.current = Math.max(blacksmithSharpUntilRef.current, nowMs + 90_000);
+        sfx.chest(s.sound);
+        pushPop(st.x, st.y - 24, '☢️ Reactor Estabilizado', '#bef264');
+        showToast('☢️ Reactor estabilizado: radiación purgada, +40 Energía y +70 Casco');
+        saveState(s);
+        syncUi();
+        return;
+      }
     }
 
     const nearBot = worldBotShipsRef.current.getShips().find((ship) => {
@@ -7205,6 +8839,15 @@ export default function App() {
             s.clan.roomClanId,
             s.clan.botMemberIds || [],
             s.clan.botMemberNames || []
+          );
+        }
+        if (
+          multiplayerClientRef.current?.isConnectedToRoom() &&
+          multiplayerClientRef.current.isRoomBotLeader()
+        ) {
+          multiplayerClientRef.current.syncRoomBots(
+            worldBotShipsRef.current.getSyncRecords(),
+            true
           );
         }
         sfx.hurt(s.sound);
@@ -8316,6 +9959,8 @@ export default function App() {
 
   const resetWorldEntities = useCallback(() => {
     loadedChunksRef.current.clear();
+    lastChunkEnsureKeyRef.current = '';
+    timersRef.current.dayClock = stateRef.current.elapsedSeconds % DAY_CYCLE_SECONDS;
     islandsRef.current = [];
     worldNpcsRef.current = [];
     compoundWallsRef.current = [];
@@ -8335,6 +9980,7 @@ export default function App() {
     npcLiveStatesRef.current = {};
     worldBotShipsRef.current.reset();
     roomWorldSyncRef.current.reset();
+    islandEcologyRef.current.reset();
     pendingAnimalCaptureIdsRef.current.clear();
 
     raftRef.current = {
@@ -8917,9 +10563,11 @@ export default function App() {
         ? `🛡️ Partida recuperada desde respaldo automático · Día ${loaded.dayCount}`
         : `Día ${loaded.dayCount} reanudado · Vidas restantes: ${getRemainingLives(loaded)}`
     );
+    syncTitanBridgeClientProfile(titanBridgeClient, loaded.settings?.titanBridgeUrl);
+    setTitanLinkStatus(getTitanLinkUiStatus(titanBridgeClient, titanLastSyncAtRef.current));
     syncUi();
     syncLeaderboard(false);
-  }, [activateStoryMission, ensureChunksAround, fullscreen, resetWorldEntities, showToast, syncLeaderboard, syncUi]);
+  }, [activateStoryMission, ensureChunksAround, fullscreen, resetWorldEntities, showToast, syncLeaderboard, syncUi, titanBridgeClient]);
 
   const switchActiveSaveContext = useCallback(
     (targetRoomId: string | null) => {
@@ -8957,6 +10605,7 @@ export default function App() {
 
       introRef.current.active = false;
       setIntroUi({ ...introRef.current });
+      syncedRoomClockIdRef.current = null;
       weatherRef.current = 'despejado';
       setWeather('despejado');
       timersRef.current.calmNotified = nextState.elapsedSeconds >= 180;
@@ -9002,6 +10651,13 @@ export default function App() {
       resetWorldEntities();
       antennaDirectorRef.current.reset();
       roomTeamAgentRef.current.reset();
+      agentCompanyRef.current.setLocalIdentity(
+        nextState.playerProfile.id,
+        nextState.playerProfile.name
+      );
+      agentCompanyRef.current.resetForRoom(targetRoomId);
+      setAgentCompanyUi({ ...agentCompanyRef.current.getCompanyState() });
+      setAgentCacheStatsUi(agentCompanyRef.current.getCacheStats());
       setAntennaAlert({
         active: false,
         islandId: null,
@@ -9052,6 +10708,8 @@ export default function App() {
       if (targetRoomId && modeRef.current === 'TITLE_MENU') {
         setMode('PLAYING');
       }
+      syncTitanBridgeClientProfile(titanBridgeClient, nextState.settings?.titanBridgeUrl);
+      setTitanLinkStatus(getTitanLinkUiStatus(titanBridgeClient, titanLastSyncAtRef.current));
       setHasSave(hasSavedProgress(targetRoomId));
       syncUi();
 
@@ -9065,7 +10723,7 @@ export default function App() {
         showToast('🧭 Regresaste a Un Jugador · Progreso independiente restaurado');
       }
     },
-    [activateStoryMission, ensureChunksAround, resetWorldEntities, showToast, syncUi]
+    [activateStoryMission, ensureChunksAround, resetWorldEntities, showToast, syncUi, titanBridgeClient]
   );
 
   useEffect(() => {
@@ -9087,11 +10745,21 @@ export default function App() {
       );
     };
 
+    let oriRafId: number | null = null;
+    let oriTimerId: number | null = null;
+    const handleOrientation = () => {
+      updateSize();
+      if (oriRafId !== null) window.cancelAnimationFrame(oriRafId);
+      oriRafId = window.requestAnimationFrame(updateSize);
+      if (oriTimerId !== null) window.clearTimeout(oriTimerId);
+      oriTimerId = window.setTimeout(updateSize, 120);
+    };
+
     updateSize();
     const ro = new ResizeObserver(updateSize);
     ro.observe(stage);
     window.addEventListener('resize', updateSize);
-    window.addEventListener('orientationchange', updateSize);
+    window.addEventListener('orientationchange', handleOrientation);
 
     if (islandsRef.current.length === 0) {
       resetWorldEntities();
@@ -9100,7 +10768,9 @@ export default function App() {
     return () => {
       ro.disconnect();
       window.removeEventListener('resize', updateSize);
-      window.removeEventListener('orientationchange', updateSize);
+      window.removeEventListener('orientationchange', handleOrientation);
+      if (oriRafId !== null) window.cancelAnimationFrame(oriRafId);
+      if (oriTimerId !== null) window.clearTimeout(oriTimerId);
     };
   }, [applyCanvasQualityDpr, resetWorldEntities]);
 
@@ -9356,6 +11026,115 @@ export default function App() {
     };
   }, [getWorldDialogueCtx, showToast, syncLeaderboard]);
 
+  const advanceWorldDayEffects = useCallback(
+    (targetDay: number, decreeOverride?: string | null, silent = false) => {
+      const s = stateRef.current;
+      const pl = playerRef.current;
+      s.dayCount = Math.max(1, targetDay);
+      s.worldGovDecree =
+        decreeOverride || WORLD_GOV_DECREES[s.dayCount % WORLD_GOV_DECREES.length];
+      s.marineThreat = Math.max(0, (s.marineThreat || 0) - 2);
+      applyDailyStructureIncome(s);
+      const bgFactionSim = simulateBackgroundWorldFactions(s, weatherRef.current);
+      if (bgFactionSim.eventMessage) {
+        logWorldEvent(s, 'explore', bgFactionSim.eventMessage);
+      }
+      const dirStep = stepNonOmniscientFactionDirector(s);
+      if (dirStep.headlineArticle) {
+        s.newspaper.articles = [dirStep.headlineArticle, ...s.newspaper.articles].slice(0, 8);
+        s.newspaper.unread = true;
+        pushRoomNewsArticleIfConnected(dirStep.headlineArticle);
+      }
+      const myRankIdx = leaderboardRef.current.findIndex((p) => p.id === s.playerProfile.id);
+      const hemoRes = evaluateHemoNetwork(s, {
+        playerRank: myRankIdx >= 0 ? myRankIdx + 1 : null,
+        inSafeZone: isPointInSanctuaryOrSafeZone(pl.x, pl.y),
+      });
+      if (hemoRes.newsArticle) {
+        s.newspaper.articles = [hemoRes.newsArticle, ...s.newspaper.articles].slice(0, 8);
+        s.newspaper.unread = true;
+        pushRoomNewsArticleIfConnected(hemoRes.newsArticle);
+      }
+      const opDayRes = evaluateOnePieceEndgame(s, leaderboardRef.current);
+      if (opDayRes.headlineArticle) {
+        s.newspaper.articles = [opDayRes.headlineArticle, ...s.newspaper.articles].slice(0, 8);
+        s.newspaper.unread = true;
+        pushRoomNewsArticleIfConnected(opDayRes.headlineArticle);
+      }
+      for (const child of s.family.children) {
+        const age = s.dayCount - child.bornDay;
+        if (age >= 4) child.stage = 'oficial';
+        else if (age >= 2) child.stage = 'grumete';
+      }
+      publishDailyNewspaper(s.dayCount);
+      if (!silent) {
+        showToast(
+          opDayRes.toastText ||
+            hemoRes.toastText ||
+            dirStep.toastText ||
+            bgFactionSim.eventMessage ||
+            `Día ${s.dayCount}: ¡Nueva edición de El Correo del Horizonte!`
+        );
+      }
+      uiDirtyRef.current = true;
+    },
+    [publishDailyNewspaper, pushRoomNewsArticleIfConnected, showToast]
+  );
+
+  const applyRoomWorldClock = useCallback(
+    (clock: RoomWorldClockPayload) => {
+      const s = stateRef.current;
+      const roomId = multiplayerClientRef.current?.getSnapshot().roomId || '__room__';
+      const isInitialForRoom = syncedRoomClockIdRef.current !== roomId;
+      syncedRoomClockIdRef.current = roomId;
+
+      const serverDayClock =
+        ((clock.roomWorldSeconds % DAY_CYCLE_SECONDS) + DAY_CYCLE_SECONDS) % DAY_CYCLE_SECONDS;
+      if (isInitialForRoom) {
+        timersRef.current.dayClock = serverDayClock;
+      } else {
+        const rawDiff = serverDayClock - timersRef.current.dayClock;
+        const wrappedDiff =
+          ((rawDiff + DAY_CYCLE_SECONDS * 1.5) % DAY_CYCLE_SECONDS) - DAY_CYCLE_SECONDS * 0.5;
+        if (Math.abs(wrappedDiff) > 0.4) {
+          timersRef.current.dayClock = serverDayClock;
+        } else {
+          timersRef.current.dayClock =
+            (timersRef.current.dayClock + wrappedDiff * 0.5 + DAY_CYCLE_SECONDS) %
+            DAY_CYCLE_SECONDS;
+        }
+      }
+
+      if (clock.roomWeather && clock.roomWeather !== weatherRef.current) {
+        weatherRef.current = clock.roomWeather;
+        setWeather(clock.roomWeather);
+        if (!isInitialForRoom) {
+          showToast(`Clima de sala: ${clock.roomWeather.toUpperCase()}`);
+        }
+      }
+      if (typeof clock.nextWeatherAt === 'number') {
+        const refNow = typeof clock.serverNow === 'number' ? clock.serverNow : Date.now();
+        timersRef.current.weather = Math.max(1, (clock.nextWeatherAt - refNow) / 1000);
+      }
+
+      if (typeof clock.roomDayCount === 'number' && clock.roomDayCount >= 1) {
+        if (!isInitialForRoom && clock.roomDayCount > s.dayCount) {
+          advanceWorldDayEffects(clock.roomDayCount, clock.worldGovDecree, false);
+        } else {
+          if (s.dayCount !== clock.roomDayCount) {
+            s.dayCount = clock.roomDayCount;
+            uiDirtyRef.current = true;
+          }
+          if (clock.worldGovDecree && s.worldGovDecree !== clock.worldGovDecree) {
+            s.worldGovDecree = clock.worldGovDecree;
+            uiDirtyRef.current = true;
+          }
+        }
+      }
+    },
+    [advanceWorldDayEffects, showToast]
+  );
+
   roomCallbacksRef.current = {
     switchActiveSaveContext,
     buildRoomPlayerSnapshot,
@@ -9371,6 +11150,7 @@ export default function App() {
     applyFloatingDropReward,
     awardDefeatedAnimalLoot,
     finalizeCapturedAnimal,
+    applyRoomWorldClock,
   };
 
   useEffect(() => {
@@ -9514,12 +11294,6 @@ export default function App() {
           );
           dropsRef.current.push(pvpChest);
           multiplayerClientRef.current?.spawnRoomDrop(pvpChest);
-          roomTeamAgentRef.current.syncImportantDrops(
-            multiplayerClientRef.current,
-            dropsRef.current,
-            s.playerProfile.id,
-            true
-          );
           multiplayerClientRef.current?.sendPvpDefeated(
             hit.attackerId,
             hit.attackerName,
@@ -9624,11 +11398,15 @@ export default function App() {
           cb?.syncUi();
         }
       },
-      onRoomDropsSync: (remoteDrops) => {
+      onRoomDropsSync: (remoteDrops, meta) => {
         roomTeamAgentRef.current.reconcileRemoteDrops(
           dropsRef.current,
           remoteDrops,
-          () => eid++
+          () => eid++,
+          {
+            authoritative: meta?.authoritative,
+            claimedDropIds: meta?.claimedDropIds,
+          }
         );
       },
       onRoomDropClaimed: (info) => {
@@ -9646,6 +11424,7 @@ export default function App() {
         }
       },
       onRoomDropClaimRejected: (info) => {
+        roomTeamAgentRef.current.markDropClaimed(dropsRef.current, info.syncId);
         const lost = roomWorldSyncRef.current.resolveDropClaimRejected(info.syncId);
         if (lost && (lost.kind === 'devil_fruit' || lost.kind === 'pvp_chest' || lost.kind === 'weapon')) {
           roomCallbacksRef.current?.showToast('⚠️ Otro capitán recogió ese botín antes');
@@ -9668,11 +11447,22 @@ export default function App() {
           roomCallbacksRef.current?.showToast('⚠️ Otro capitán reclamó ese nodo antes');
         }
       },
+      onRoomWorldDeltasSnapshot: (deltas) => {
+        if (deltas.length > 0) {
+          roomTeamAgentRef.current.applyWorldEntityDeltas(
+            islandsRef.current,
+            deltas,
+            stateRef.current,
+            { forceReapply: true }
+          );
+        }
+      },
       onRoomSeed: (seed) => {
         if (activeWorldSeedRef.current === seed) return;
         activeWorldSeedRef.current = seed;
         roomEnemiesCoordRef.current.reset();
         roomWorldSyncRef.current.reset();
+        roomTeamAgentRef.current.reset();
         pendingAnimalCaptureIdsRef.current.clear();
         const prevPx = playerRef.current.x;
         const prevPy = playerRef.current.y;
@@ -9689,6 +11479,7 @@ export default function App() {
         compoundWallsRef.current = [];
         animalsRef.current = [];
         enemiesRef.current = [];
+        dropsRef.current = [];
         rescueBoatsRef.current = [];
 
         const cb = roomCallbacksRef.current;
@@ -9705,6 +11496,11 @@ export default function App() {
           const specIsl = createSpecialStoryIsland(specId, 0, 0, islandsRef.current);
           if (specIsl) {
             islandsRef.current.push(specIsl);
+            roomTeamAgentRef.current.reconcileNewlyLoadedIsland(
+              specIsl,
+              stateRef.current,
+              client.getWorldEntityDeltas()
+            );
             compoundWallsRef.current.push(...buildIslandCompoundWalls(specIsl));
             const specNpcs = generateIslandWorldNpcs(specIsl, 0, 0, seed);
             for (const wn of specNpcs) {
@@ -9720,7 +11516,8 @@ export default function App() {
           roomTeamAgentRef.current.applyWorldEntityDeltas(
             islandsRef.current,
             existingDeltas,
-            stateRef.current
+            stateRef.current,
+            { forceReapply: true }
           );
         }
 
@@ -9734,10 +11531,21 @@ export default function App() {
         raftRef.current.y = prevRy;
         lastRoomEnemySyncCheckAtRef.current = 0;
       },
+      onRoomWorldClock: (clock) => {
+        roomCallbacksRef.current?.applyRoomWorldClock?.(clock);
+      },
       onRoomEnemiesSync: (records) => {
         const cb = roomCallbacksRef.current;
         if (!cb) return;
         const spawnFromRecord = (rec: RoomEnemySyncRecord): EnemyEntity | null => {
+          let matchedIsl: IslandEntity | undefined;
+          if (typeof rec.homeX === 'number' && typeof rec.homeY === 'number') {
+            matchedIsl = islandsRef.current.find(
+              (isl) =>
+                Math.abs(isl.x - rec.homeX!) <= isl.radius + 80 &&
+                Math.abs(isl.y - rec.homeY!) <= isl.radius + 80
+            );
+          }
           const created = cb.spawnEnemyNear(
             rec.kind,
             rec.x,
@@ -9747,6 +11555,8 @@ export default function App() {
             {
               homeX: rec.homeX,
               homeY: rec.homeY,
+              homeIslandId: matchedIsl?.id,
+              dnaBiome: matchedIsl?.biome,
               territoryRadius: rec.territoryRadius,
               noTerritory: rec.homeX === undefined,
               syncId: rec.syncId,
@@ -9770,6 +11580,62 @@ export default function App() {
       },
       onRoomEnemyDelta: (delta) => {
         const res = roomEnemiesCoordRef.current.applyEnemyDelta(enemiesRef.current, delta);
+        if (res.respawned && delta.syncId.startsWith('isl_') && delta.syncId.includes(':')) {
+          const colonIdx = delta.syncId.indexOf(':');
+          const islId = delta.syncId.slice(0, colonIdx);
+          const slot = delta.syncId.slice(colonIdx + 1);
+          const isl = islandsRef.current.find((x) => x.id === islId);
+          if (isl && !enemiesRef.current.some((e) => e.syncId === delta.syncId)) {
+            const myId =
+              multiplayerClientRef.current?.getLocalPlayerId() || stateRef.current.playerProfile.id;
+            const spawnX = typeof delta.x === 'number' ? delta.x : isl.x;
+            const spawnY = typeof delta.y === 'number' ? delta.y : isl.y;
+            if (isLocalRandomSpawnOwner(spawnX, spawnY, myId, client.getSnapshot().players)) {
+              let kind: EnemyKind | null = null;
+              let rankMult = 1;
+              if (slot === 'zombie_0') kind = 'zombie_walker';
+              else if (slot === 'zombie_1') kind = 'zombie_spitter';
+              else if (slot === 'zombie_2') kind = 'zombie_brute';
+              else if (slot === 'hacker_0') kind = 'hacker_jammer';
+              else if (slot === 'hacker_1') kind = 'hacker_siphoner';
+              else if (slot === 'pirate_boss') {
+                kind = 'bandit_boss';
+                rankMult = isl.pirateRank ? getPirateRankInfo(isl.pirateRank).statMult : 1;
+              } else if (slot === 'pirate_isl_0') kind = 'bandit_grunt';
+              else if (slot === 'pirate_isl_1') kind = 'bandit_gunner';
+              else if (slot.startsWith('pirate_')) {
+                const g = Number(slot.slice('pirate_'.length)) || 0;
+                kind = g % 3 === 1 ? 'bandit_gunner' : g % 3 === 2 ? 'bandit_thief' : 'bandit_grunt';
+                rankMult = isl.pirateRank ? getPirateRankInfo(isl.pirateRank).statMult : 1;
+              } else if (slot === 'abisal_0') {
+                kind = isl.biome === 'abisal' ? 'abysmal_knight' : 'bandit_gunner';
+                rankMult = 1.05;
+              } else if (slot === 'abisal_1') {
+                kind = isl.biome === 'abisal' ? 'abysmal_siren' : 'bandit_grunt';
+                rankMult = 1.05;
+              } else if (slot === 'mhq_0') kind = 'marine_vice_admiral';
+              else if (slot === 'mhq_1' || slot === 'mcp_0') kind = 'marine_captain';
+              else if (slot === 'mhq_2' || slot === 'mcp_1') kind = 'marine_patrol';
+              else if (slot.startsWith('imon_') && isl.faunaIdentity && isl.faunaIdentity.monsterPool.length > 0) {
+                const mIdx = Number(slot.slice('imon_'.length)) || 0;
+                kind = isl.faunaIdentity.monsterPool[mIdx % isl.faunaIdentity.monsterPool.length];
+                rankMult = isl.dangerous ? 1.08 : 1;
+              }
+
+              if (kind) {
+                roomCallbacksRef.current?.spawnEnemyNear(kind, spawnX, spawnY, undefined, rankMult, {
+                  homeX: isl.x,
+                  homeY: isl.y,
+                  homeIslandId: isl.id,
+                  dnaBiome: isl.biome,
+                  territoryRadius: Math.max(290, isl.radius * 0.84),
+                  syncId: delta.syncId,
+                });
+              }
+            }
+          }
+          return;
+        }
         if (res.killedRemotely && res.removedEnemy) {
           const dead = res.removedEnemy;
           const cb = roomCallbacksRef.current;
@@ -9797,6 +11663,33 @@ export default function App() {
       },
       onRoomAnimalDelta: (delta) => {
         const res = roomWorldSyncRef.current.applyAnimalDelta(animalsRef.current, delta);
+        if (res.respawned && delta.islandId) {
+          const isl = islandsRef.current.find((x) => x.id === delta.islandId);
+          if (isl && !animalsRef.current.some((a) => a.syncId === delta.syncId)) {
+            const [cxStr, cyStr] = isl.chunkKey.split(',');
+            const cx = Number(cxStr);
+            const cy = Number(cyStr);
+            if (Number.isFinite(cx) && Number.isFinite(cy)) {
+              const regen = generateChunkIsland(cx, cy, () => eid++, activeWorldSeedRef.current);
+              const matched = regen?.animals.find((a) => a.syncId === delta.syncId);
+              if (matched && regen) {
+                matched.x =
+                  typeof delta.x === 'number' ? delta.x : isl.x + (matched.x - regen.island.x);
+                matched.y =
+                  typeof delta.y === 'number' ? delta.y : isl.y + (matched.y - regen.island.y);
+                animalsRef.current.push(matched);
+                roomWorldSyncRef.current.markAnimalsConfirmed([delta.syncId]);
+                const myId =
+                  multiplayerClientRef.current?.getLocalPlayerId() ||
+                  stateRef.current.playerProfile.id;
+                if (isLocalRandomSpawnOwner(matched.x, matched.y, myId, client.getSnapshot().players)) {
+                  client.syncRoomAnimals([buildAnimalSyncSnapshot(matched, myId)]);
+                }
+              }
+            }
+          }
+          return;
+        }
         const myId =
           multiplayerClientRef.current?.getLocalPlayerId() || stateRef.current.playerProfile.id;
         if (res.killedRemotely && res.removedAnimal) {
@@ -9825,10 +11718,40 @@ export default function App() {
           multiplayerClientRef.current?.getLocalPlayerId() || stateRef.current.playerProfile.id
         );
       },
-      onRoomBotsSync: (bots) => {
+      onRoomBotLeaderChange: (info) => {
+        if (info.bots && info.bots.length > 0) {
+          worldBotShipsRef.current.applyRemoteBotSync(
+            info.bots,
+            false,
+            stateRef.current,
+            roomWorldSyncRef.current,
+            true
+          );
+        }
+        if (info.isLeader) {
+          if (worldBotShipsRef.current.getShips().length === 0) {
+            worldBotShipsRef.current.syncFromDirector(
+              stateRef.current,
+              playerRef.current.x,
+              playerRef.current.y,
+              islandsRef.current
+            );
+          }
+          const recs = worldBotShipsRef.current.getSyncRecords();
+          if (recs.length > 0) {
+            client.syncRoomBots(recs, true);
+          }
+        }
+      },
+      onRoomBotsSync: (bots, leaderId) => {
+        const myId =
+          multiplayerClientRef.current?.getLocalPlayerId() || stateRef.current.playerProfile.id;
+        const isBotLeader = leaderId
+          ? leaderId === myId
+          : multiplayerClientRef.current?.isRoomBotLeader() !== false;
         worldBotShipsRef.current.applyRemoteBotSync(
           bots,
-          multiplayerClientRef.current?.isRoomBotLeader() !== false,
+          isBotLeader,
           stateRef.current,
           roomWorldSyncRef.current
         );
@@ -9843,6 +11766,20 @@ export default function App() {
             hit.sunk ? '#fbbf24' : '#fde047'
           );
         }
+      },
+      onRoomAgentNetwork: (company) => {
+        agentCompanyRef.current.setLocalIdentity(
+          stateRef.current.playerProfile.id,
+          stateRef.current.playerProfile.name
+        );
+        agentCompanyRef.current.applyRoomCompanyNetwork(company);
+        setAgentCompanyUi({ ...agentCompanyRef.current.getCompanyState() });
+        setAgentCacheStatsUi(agentCompanyRef.current.getCacheStats());
+      },
+      onRoomAgentCacheShare: (entries) => {
+        agentCompanyRef.current.ingestRemoteEntries(entries);
+        setAgentCompanyUi({ ...agentCompanyRef.current.getCompanyState() });
+        setAgentCacheStatsUi(agentCompanyRef.current.getCacheStats());
       },
       onVoicePeersSync: (peers) => {
         voiceManager.handleVoicePeersSync(peers);
@@ -9859,9 +11796,13 @@ export default function App() {
       onFallbackToSolo: (reason) => {
         voiceManager.handleRoomDisconnected();
         activeWorldSeedRef.current = 0;
+        syncedRoomClockIdRef.current = null;
         roomEnemiesCoordRef.current.reset();
         roomWorldSyncRef.current.reset();
         pendingAnimalCaptureIdsRef.current.clear();
+        agentCompanyRef.current.resetForRoom(null);
+        setAgentCompanyUi({ ...agentCompanyRef.current.getCompanyState() });
+        setAgentCacheStatsUi(agentCompanyRef.current.getCacheStats());
         const cb = roomCallbacksRef.current;
         cb?.switchActiveSaveContext(null);
         cb?.showToast(`🔄 ${reason} — Volviste a Un Jugador sin perder progreso`);
@@ -10001,9 +11942,18 @@ export default function App() {
 
     const step = (now: number) => {
       const frameStartMs = performance.now();
+      const rafIntervalMs = Math.min(100, Math.max(1, now - lastTs));
       const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
       const dt = isGamePausedRef.current ? 0 : rawDt;
+      if (dt > 0) simTickCounterRef.current += 1;
+      const simTick = simTickCounterRef.current;
+      const adaptiveProfile = perfTrackerRef.current.getEffectiveProfile(hybridTurboModeRef.current);
+      adaptiveProfileRef.current = adaptiveProfile;
+      const lowOverheadActive =
+        hybridTurboModeRef.current ||
+        hybridProfileNameRef.current === 'tier1_integrated_local' ||
+        adaptiveProfile.level >= 2;
 
       const canvas = canvasRef.current;
       const ctx = canvas?.getContext('2d');
@@ -10013,6 +11963,16 @@ export default function App() {
       const pl = playerRef.current;
       const raft = raftRef.current;
       const inDangerousWater = isDangerousOceanAt(pl.x, pl.y);
+      const isRoomConnectedFrame = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+      const frameRemotePlayers = isRoomConnectedFrame
+        ? multiplayerClientRef.current!.getRemotePlayersForRender(dt)
+        : EMPTY_REMOTE_PLAYERS;
+      const frameClaimedIslands = isRoomConnectedFrame
+        ? multiplayerClientRef.current!.getClaimedIslands()
+        : EMPTY_CLAIMED_ISLANDS;
+      const frameSharedEvents = isRoomConnectedFrame
+        ? multiplayerClientRef.current!.getSharedEventsForRender()
+        : EMPTY_SHARED_EVENTS;
 
       if (!isGamePausedRef.current && introRef.current.active) {
         const ic = introRef.current;
@@ -10070,10 +12030,11 @@ export default function App() {
           const targetY = raft.y + 8;
           const dxR = targetX - pl.x;
           const dyR = targetY - pl.y;
-          const distR = Math.hypot(dxR, dyR);
+          const distRSq = dxR * dxR + dyR * dyR;
           pl.angle = Math.atan2(dyR, dxR);
           const swimSpd = 88;
-          if (distR > 8) {
+          if (distRSq > 64) {
+            const distR = Math.sqrt(distRSq) || 1;
             pl.vx = (dxR / distR) * swimSpd;
             pl.vy = (dyR / distR) * swimSpd;
             pl.x += pl.vx * dt;
@@ -10094,7 +12055,7 @@ export default function App() {
           camRef.current.x += (pl.x - camRef.current.x) * Math.min(1, dt * 5);
           camRef.current.y += (pl.y - camRef.current.y) * Math.min(1, dt * 5);
 
-          if (distR <= 14 || ic.phaseElapsed >= 4.0) {
+          if (distRSq <= 196 || ic.phaseElapsed >= 4.0) {
             pl.x = targetX;
             pl.y = targetY;
             pl.vx = 0;
@@ -10144,53 +12105,21 @@ export default function App() {
         }
         camZoomRef.current += (1 - camZoomRef.current) * Math.min(1, rawDt * 4.5);
       } else if (!isGamePausedRef.current) {
+        const isRoomClockSync = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
         t.world += dt;
         s.elapsedSeconds += dt;
-        if (Math.floor(s.elapsedSeconds / 90) + 1 > s.dayCount) {
-          s.dayCount = Math.floor(s.elapsedSeconds / 90) + 1;
-          s.worldGovDecree = WORLD_GOV_DECREES[s.dayCount % WORLD_GOV_DECREES.length];
-          s.marineThreat = Math.max(0, (s.marineThreat || 0) - 2);
-          applyDailyStructureIncome(s);
-          const bgFactionSim = simulateBackgroundWorldFactions(s, weatherRef.current);
-          if (bgFactionSim.eventMessage) {
-            logWorldEvent(s, 'explore', bgFactionSim.eventMessage);
+        if (isRoomClockSync) {
+          t.dayClock = (t.dayClock + dt) % DAY_CYCLE_SECONDS;
+        } else {
+          t.dayClock += dt;
+          if (t.dayClock >= DAY_CYCLE_SECONDS) {
+            t.dayClock -= DAY_CYCLE_SECONDS;
+            const nextDay = Math.max(
+              s.dayCount + 1,
+              Math.floor(s.elapsedSeconds / DAY_CYCLE_SECONDS) + 1
+            );
+            advanceWorldDayEffects(nextDay, undefined, false);
           }
-          const dirStep = stepNonOmniscientFactionDirector(s);
-          if (dirStep.headlineArticle) {
-            s.newspaper.articles = [dirStep.headlineArticle, ...s.newspaper.articles].slice(0, 8);
-            s.newspaper.unread = true;
-            pushRoomNewsArticleIfConnected(dirStep.headlineArticle);
-          }
-          const myRankIdx = leaderboardRef.current.findIndex((p) => p.id === s.playerProfile.id);
-          const hemoRes = evaluateHemoNetwork(s, {
-            playerRank: myRankIdx >= 0 ? myRankIdx + 1 : null,
-            inSafeZone: isPointInSanctuaryOrSafeZone(pl.x, pl.y),
-          });
-          if (hemoRes.newsArticle) {
-            s.newspaper.articles = [hemoRes.newsArticle, ...s.newspaper.articles].slice(0, 8);
-            s.newspaper.unread = true;
-            pushRoomNewsArticleIfConnected(hemoRes.newsArticle);
-          }
-          const opDayRes = evaluateOnePieceEndgame(s, leaderboardRef.current);
-          if (opDayRes.headlineArticle) {
-            s.newspaper.articles = [opDayRes.headlineArticle, ...s.newspaper.articles].slice(0, 8);
-            s.newspaper.unread = true;
-            pushRoomNewsArticleIfConnected(opDayRes.headlineArticle);
-          }
-          for (const child of s.family.children) {
-            const age = s.dayCount - child.bornDay;
-            if (age >= 4) child.stage = 'oficial';
-            else if (age >= 2) child.stage = 'grumete';
-          }
-          publishDailyNewspaper(s.dayCount);
-          showToast(
-            opDayRes.toastText ||
-              hemoRes.toastText ||
-              dirStep.toastText ||
-              bgFactionSim.eventMessage ||
-              `Día ${s.dayCount}: ¡Nueva edición de El Correo del Horizonte!`
-          );
-          uiDirtyRef.current = true;
         }
         if (s.elapsedSeconds >= 180 && !t.calmNotified) {
           t.calmNotified = true;
@@ -10203,22 +12132,26 @@ export default function App() {
         }
         t.shake = Math.max(0, t.shake - dt * 2.8);
 
-        // Dynamic 6-state Weather Cycle
-        t.weather -= dt;
-        if (t.weather <= 0) {
-          t.weather = 34 + Math.random() * 24;
-          const options: WeatherType[] = [
-            'despejado',
-            'brisa',
-            'lluvia',
-            'tormenta',
-            'niebla',
-            'oleaje',
-          ];
-          const nextW = options[Math.floor(Math.random() * options.length)];
-          weatherRef.current = nextW;
-          setWeather(nextW);
-          showToast(`Clima: ${nextW.toUpperCase()}`);
+        // Dynamic 6-state Weather Cycle (authoritative server clock while in a room)
+        if (!isRoomClockSync) {
+          t.weather -= dt;
+          if (t.weather <= 0) {
+            t.weather = 34 + Math.random() * 24;
+            const options: WeatherType[] = [
+              'despejado',
+              'brisa',
+              'lluvia',
+              'tormenta',
+              'niebla',
+              'oleaje',
+            ];
+            const nextW = options[Math.floor(Math.random() * options.length)];
+            weatherRef.current = nextW;
+            setWeather(nextW);
+            showToast(`Clima: ${nextW.toUpperCase()}`);
+          }
+        } else {
+          t.weather = Math.max(1, t.weather - dt);
         }
         if (weatherRef.current === 'tormenta') {
           t.lightningCd -= dt;
@@ -10259,9 +12192,17 @@ export default function App() {
         if ((s.jammedTimer || 0) > 0) {
           s.jammedTimer = s.shipRadioBuilt ? 0 : Math.max(0, (s.jammedTimer || 0) - dt);
         }
-        const nearReactor = s.islandStructures.some(
-          (st) => st.kind === 'nuclear_reactor' && Math.hypot(st.x - pl.x, st.y - pl.y) < 250
-        );
+        let nearReactor = false;
+        for (let si = 0; si < s.islandStructures.length; si++) {
+          const st = s.islandStructures[si];
+          if (st.kind !== 'nuclear_reactor') continue;
+          const rdx = st.x - pl.x;
+          const rdy = st.y - pl.y;
+          if (rdx * rdx + rdy * rdy < 62500) {
+            nearReactor = true;
+            break;
+          }
+        }
         const radResist =
           (s.radiationSuitCrafted ? 0.9 : 0) +
           (hasWarshipPassive(s, 'wp_anti_radiacion') ? 0.45 : 0);
@@ -10316,17 +12257,25 @@ export default function App() {
         }
 
         // Passive Farm Plots Growth & Auto-Harvest (boosted by island Farmers)
+        const farmersByIsland = farmersByIslandScratchRef.current;
+        if (farmersByIsland.size > 0) farmersByIsland.clear();
+        if (s.farmPlots.length > 0 && s.islandUnits && s.islandUnits.length > 0) {
+          for (let ui = 0; ui < s.islandUnits.length; ui++) {
+            const u = s.islandUnits[ui];
+            if (u.kind === 'farmer' && u.islandId) {
+              farmersByIsland.set(u.islandId, (farmersByIsland.get(u.islandId) || 0) + 1);
+            }
+          }
+        }
         for (const plot of s.farmPlots) {
           if (!plot.crop) continue;
-          const cropDef = CROPS_CATALOG.find((c) => c.id === plot.crop);
+          const cropDef = CROP_BY_ID.get(plot.crop);
           if (!cropDef) continue;
           const weatherMult = weatherRef.current === 'lluvia' ? 1.35 : 1;
           const waterMult = plot.watered ? 2.0 : 1;
           const farmerCount =
-            plot.location === 'island' && plot.islandId
-              ? (s.islandUnits || []).filter(
-                  (u) => u.kind === 'farmer' && u.islandId === plot.islandId
-                ).length
+            plot.location === 'island' && plot.islandId && farmersByIsland
+              ? farmersByIsland.get(plot.islandId) || 0
               : 0;
           const farmerMult = farmerCount > 0 ? 1 + Math.min(1.5, farmerCount * 0.65) : 1;
           plot.growth += (dt * 100 * waterMult * weatherMult * farmerMult) / cropDef.growSeconds;
@@ -10378,18 +12327,18 @@ export default function App() {
             if (gp.nextSlotPressed || gp.prevSlotPressed) {
               const stepDir = gp.nextSlotPressed ? 1 : -1;
               s.equippedSlot = (s.equippedSlot + stepDir + s.hotbar.length) % s.hotbar.length;
-              syncUi();
+              uiDirtyRef.current = true;
             }
           }
         }
 
         let ix = uiOverlayOpenRef.current ? 0 : joyInputRef.current.x;
         let iy = uiOverlayOpenRef.current ? 0 : joyInputRef.current.y;
-        if (Math.hypot(ix, iy) > 0.05) {
+        if (ix * ix + iy * iy > 0.0025) {
           pointerWorldRef.current.active = false;
         }
         if (!uiOverlayOpenRef.current) {
-          if (gp.connected && Math.hypot(gp.moveX, gp.moveY) > 0.1) {
+          if (gp.connected && gp.moveX * gp.moveX + gp.moveY * gp.moveY > 0.01) {
             ix += gp.moveX;
             iy += gp.moveY;
             pointerWorldRef.current.active = false;
@@ -10399,8 +12348,9 @@ export default function App() {
           if (keyInputRef.current.up) iy -= 1;
           if (keyInputRef.current.down) iy += 1;
         }
-        const mag = Math.hypot(ix, iy);
-        if (mag > 1) {
+        const magSq = ix * ix + iy * iy;
+        if (magSq > 1) {
+          const mag = Math.sqrt(magSq);
           ix /= mag;
           iy /= mag;
         }
@@ -10435,21 +12385,22 @@ export default function App() {
             showToast('🌀 ¡Corriente y remolino fuerte! Mejora el Timón del navío para estabilizar.');
           }
 
-          const bounded = resolveIslandBoundary(raft.x, raft.y, halfRaft * 0.85, islandsRef.current);
+          const bounded = resolveNearbyIslandBoundary(raft.x, raft.y, halfRaft * 0.85);
           if (bounded.collided) {
             raft.x = bounded.x;
             raft.y = bounded.y;
             raft.vx *= 0.2;
             raft.vy *= 0.2;
           }
-          const shroudedClaimsPilot = multiplayerClientRef.current?.getClaimedIslands() || [];
-          for (const c of shroudedClaimsPilot) {
+          for (let ci = 0; ci < frameClaimedIslands.length; ci++) {
+            const c = frameClaimedIslands[ci];
             if (c.online || c.ownerId === s.playerProfile.id) continue;
             const dxC = raft.x - c.x;
             const dyC = raft.y - c.y;
-            const dC = Math.hypot(dxC, dyC) || 1;
             const minR = c.radius + halfRaft * 0.85 + 22;
-            if (dC < minR) {
+            const dCSq = dxC * dxC + dyC * dyC;
+            if (dCSq < minR * minR) {
+              const dC = Math.sqrt(dCSq) || 1;
               raft.x = c.x + (dxC / dC) * (minR + 2);
               raft.y = c.y + (dyC / dC) * (minR + 2);
               raft.vx *= 0.15;
@@ -10462,7 +12413,7 @@ export default function App() {
             }
           }
 
-          const remoteVesselsPilot = multiplayerClientRef.current?.getRemotePlayersForRender(0) || [];
+          const remoteVesselsPilot = frameRemotePlayers;
           const sepPilot = separateIntersectingVessels(
             raft,
             Boolean(s.raft.damagedMode && s.raft.level < 7),
@@ -10470,12 +12421,12 @@ export default function App() {
             enemiesRef.current
           );
           if (sepPilot.collided) {
-            const postSepBound = resolveIslandBoundary(raft.x, raft.y, halfRaft * 0.85, islandsRef.current);
+            const postSepBound = resolveNearbyIslandBoundary(raft.x, raft.y, halfRaft * 0.85);
             raft.x = postSepBound.x;
             raft.y = postSepBound.y;
           }
 
-          if (Math.hypot(raft.vx, raft.vy) > 10) {
+          if (raft.vx * raft.vx + raft.vy * raft.vy > 100) {
             raft.angle = Math.atan2(raft.vy, raft.vx);
             pl.angle = raft.angle;
           }
@@ -10492,28 +12443,24 @@ export default function App() {
           raft.vy *= 0.92;
           raft.x += raft.vx * dt;
           raft.y += raft.vy * dt;
-          const boundedRaft = resolveIslandBoundary(
-            raft.x,
-            raft.y,
-            halfRaft * 0.85,
-            islandsRef.current
-          );
+          const boundedRaft = resolveNearbyIslandBoundary(raft.x, raft.y, halfRaft * 0.85);
           raft.x = boundedRaft.x;
           raft.y = boundedRaft.y;
-          const shroudedClaimsDrift = multiplayerClientRef.current?.getClaimedIslands() || [];
-          for (const c of shroudedClaimsDrift) {
+          for (let ci = 0; ci < frameClaimedIslands.length; ci++) {
+            const c = frameClaimedIslands[ci];
             if (c.online || c.ownerId === s.playerProfile.id) continue;
             const dxC = raft.x - c.x;
             const dyC = raft.y - c.y;
-            const dC = Math.hypot(dxC, dyC) || 1;
             const minR = c.radius + halfRaft * 0.85 + 22;
-            if (dC < minR) {
+            const dCSq = dxC * dxC + dyC * dyC;
+            if (dCSq < minR * minR) {
+              const dC = Math.sqrt(dCSq) || 1;
               raft.x = c.x + (dxC / dC) * (minR + 2);
               raft.y = c.y + (dyC / dC) * (minR + 2);
             }
           }
 
-          const remoteVesselsDrift = multiplayerClientRef.current?.getRemotePlayersForRender(0) || [];
+          const remoteVesselsDrift = frameRemotePlayers;
           const sepDrift = separateIntersectingVessels(
             raft,
             Boolean(s.raft.damagedMode && s.raft.level < 7),
@@ -10521,12 +12468,7 @@ export default function App() {
             enemiesRef.current
           );
           if (sepDrift.collided) {
-            const postSepBoundDrift = resolveIslandBoundary(
-              raft.x,
-              raft.y,
-              halfRaft * 0.85,
-              islandsRef.current
-            );
+            const postSepBoundDrift = resolveNearbyIslandBoundary(raft.x, raft.y, halfRaft * 0.85);
             raft.x = postSepBoundDrift.x;
             raft.y = postSepBoundDrift.y;
           }
@@ -10535,13 +12477,7 @@ export default function App() {
             !(s.raft.damagedMode && s.raft.level < 7) &&
             Math.abs(pl.x - raft.x) <= halfRaft &&
             Math.abs(pl.y - raft.y) <= halfRaft;
-          let currentIsland: IslandEntity | null = null;
-          for (const isl of islandsRef.current) {
-            if (pointInIsland(pl.x, pl.y, isl)) {
-              currentIsland = isl;
-              break;
-            }
-          }
+          const currentIsland: IslandEntity | null = findIslandContainingPoint(pl.x, pl.y) || null;
 
           pl.onRaft = onRaftNow;
           pl.onIsland = Boolean(currentIsland && !onRaftNow);
@@ -10566,16 +12502,26 @@ export default function App() {
             multiplayerClientRef.current.sendPlayerState(buildRoomPlayerSnapshot(), true);
           }
 
-          pl.inShelter = s.islandStructures.some(
-            (st) =>
-              isBotStructureFriendly(st, s) &&
-              (st.hp === undefined || st.hp > 0) &&
-              (st.kind === 'shelter' ||
-                st.kind === 'hq' ||
-                st.kind === 'nuclear_bunker' ||
-                (st.kind === 'settlement' && st.level >= 2)) &&
-              Math.hypot(st.x - pl.x, st.y - pl.y) <= 85
-          );
+          let inShelterNow = false;
+          for (let si = 0; si < s.islandStructures.length; si++) {
+            const st = s.islandStructures[si];
+            if (st.hp !== undefined && st.hp <= 0) continue;
+            if (
+              st.kind !== 'shelter' &&
+              st.kind !== 'hq' &&
+              st.kind !== 'nuclear_bunker' &&
+              !(st.kind === 'settlement' && st.level >= 2)
+            ) {
+              continue;
+            }
+            const sdx = st.x - pl.x;
+            const sdy = st.y - pl.y;
+            if (sdx * sdx + sdy * sdy <= 7225 && isBotStructureFriendly(st, s)) {
+              inShelterNow = true;
+              break;
+            }
+          }
+          pl.inShelter = inShelterNow;
 
           if (currentIsland && !currentIsland.discovered) {
             currentIsland.discovered = true;
@@ -10594,12 +12540,17 @@ export default function App() {
                   : `¡Isla descubierta: ${currentIsland.name}!`
               );
               // Discover stranded crewmates when exploring new islands beyond the starting sector
-              const undiscoveredCrew = s.survivors.find(
-                (sv) => sv.id !== 'vega' && !sv.discovered && !sv.unlocked
-              );
+              let undiscoveredCrew: PersistentState['survivors'][number] | undefined;
+              for (let svi = 0; svi < s.survivors.length; svi++) {
+                const sv = s.survivors[svi];
+                if (sv.id !== 'vega' && !sv.discovered && !sv.unlocked) {
+                  undiscoveredCrew = sv;
+                  break;
+                }
+              }
               if (undiscoveredCrew && (currentIsland.chunkKey !== '0,0' || s.discoveredIslands.length >= 2)) {
                 undiscoveredCrew.discovered = true;
-                const crewDef = SURVIVORS_CATALOG.find((c) => c.id === undiscoveredCrew.id);
+                const crewDef = SURVIVOR_BY_ID.get(undiscoveredCrew.id);
                 if (crewDef) {
                   logWorldEvent(
                     s,
@@ -10624,18 +12575,26 @@ export default function App() {
           }
 
           if (s.activeStoryMissionId) {
-            const activeSm = s.storyMissions.find((m) => m.id === s.activeStoryMissionId);
+            let activeSm: PersistentState['storyMissions'][number] | undefined;
+            for (let mi = 0; mi < s.storyMissions.length; mi++) {
+              if (s.storyMissions[mi].id === s.activeStoryMissionId) {
+                activeSm = s.storyMissions[mi];
+                break;
+              }
+            }
             const activeDef = activeSm ? STORY_MISSION_MAP[activeSm.id] : undefined;
             if (activeSm && activeDef && activeSm.status === 'active') {
               const onTargetIsl = Boolean(
                 activeSm.targetIslandId && currentIsland?.id === activeSm.targetIslandId
               );
+              const targetR = activeSm.targetRadius || 240;
               const inMissionZone =
                 onTargetIsl ||
                 (typeof activeSm.markerX === 'number' &&
                   typeof activeSm.markerY === 'number' &&
-                  Math.hypot(pl.x - activeSm.markerX, pl.y - activeSm.markerY) <=
-                    (activeSm.targetRadius || 240));
+                  (pl.x - activeSm.markerX) * (pl.x - activeSm.markerX) +
+                    (pl.y - activeSm.markerY) * (pl.y - activeSm.markerY) <=
+                    targetR * targetR);
               if (inMissionZone && !activeSm.arrivedAtTarget) {
                 activeSm.arrivedAtTarget = true;
                 showToast(`⚓ ¡Llegaste a la zona de misión: ${activeSm.targetZoneName || activeDef.title}!`);
@@ -10686,14 +12645,15 @@ export default function App() {
           pl.x += pl.vx * dt;
           pl.y += pl.vy * dt;
 
-          const shroudedClaimsWalk = multiplayerClientRef.current?.getClaimedIslands() || [];
-          for (const c of shroudedClaimsWalk) {
+          for (let ci = 0; ci < frameClaimedIslands.length; ci++) {
+            const c = frameClaimedIslands[ci];
             if (c.online || c.ownerId === s.playerProfile.id) continue;
             const dxC = pl.x - c.x;
             const dyC = pl.y - c.y;
-            const dC = Math.hypot(dxC, dyC) || 1;
             const minR = c.radius + 16;
-            if (dC < minR) {
+            const dCSq = dxC * dxC + dyC * dyC;
+            if (dCSq < minR * minR) {
+              const dC = Math.sqrt(dCSq) || 1;
               pl.x = c.x + (dxC / dC) * (minR + 2);
               pl.y = c.y + (dyC / dC) * (minR + 2);
               if (now - lastFogToastRef.current > 3500) {
@@ -10706,17 +12666,30 @@ export default function App() {
 
           // Island Access Control: Marina/Gov HQ & Checkpoints block restricted interior & fire when hostile/wanted
           if (currentIsland && currentControl === 'marina_gov') {
-            const marinaRel = s.kingdoms.find((k) => k.id === 'marina')?.relation ?? 0;
+            let marinaRel = 0;
+            for (let ki = 0; ki < s.kingdoms.length; ki++) {
+              if (s.kingdoms[ki].id === 'marina') {
+                marinaRel = s.kingdoms[ki].relation;
+                break;
+              }
+            }
             const wantedNow = getMarineWantedLevel(s);
-            const activeMarineBase =
-              currentIsland.nodes.find((n) => n.kind === 'marine_hq' && !n.depleted) ||
-              currentIsland.nodes.find((n) => n.kind === 'marine_checkpoint' && !n.depleted);
+            let marineHqNode: IslandNode | undefined;
+            let marineCpNode: IslandNode | undefined;
+            for (let ni = 0; ni < currentIsland.nodes.length; ni++) {
+              const n = currentIsland.nodes[ni];
+              if (n.depleted) continue;
+              if (n.kind === 'marine_hq' && !marineHqNode) marineHqNode = n;
+              else if (n.kind === 'marine_checkpoint' && !marineCpNode) marineCpNode = n;
+            }
+            const activeMarineBase = marineHqNode || marineCpNode;
             if (activeMarineBase && (marinaRel < 20 || wantedNow.stars >= 1)) {
               const dxIsl = pl.x - activeMarineBase.x;
               const dyIsl = pl.y - activeMarineBase.y;
-              const distBase = Math.hypot(dxIsl, dyIsl) || 1;
+              const distBaseSq = dxIsl * dxIsl + dyIsl * dyIsl;
               const restrictR = activeMarineBase.kind === 'marine_hq' ? 88 : Math.round(currentIsland.radius * 0.56);
-              if (distBase < restrictR) {
+              if (distBaseSq < restrictR * restrictR) {
+                const distBase = Math.sqrt(distBaseSq) || 1;
                 pl.x = activeMarineBase.x + (dxIsl / distBase) * restrictR;
                 pl.y = activeMarineBase.y + (dyIsl / distBase) * restrictR;
                 if (t.islandDefenseCd <= 0) {
@@ -10729,13 +12702,17 @@ export default function App() {
                   );
                 }
               }
-              if (t.islandDefenseCd <= 0 && (distBase < restrictR + 75 || wantedNow.stars >= 1)) {
+              const alertR = restrictR + 75;
+              if (t.islandDefenseCd <= 0 && (distBaseSq < alertR * alertR || wantedNow.stars >= 1)) {
                 t.islandDefenseCd = 6.5;
-                const nearbyMarina = enemiesRef.current.filter(
-                  (en) =>
-                    getEnemyFaction(en) === 'marina_gov' &&
-                    Math.hypot(en.x - activeMarineBase.x, en.y - activeMarineBase.y) < 340
-                ).length;
+                let nearbyMarina = 0;
+                for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+                  const en = enemiesRef.current[ei];
+                  if (getEnemyFaction(en) !== 'marina_gov') continue;
+                  const edx = en.x - activeMarineBase.x;
+                  const edy = en.y - activeMarineBase.y;
+                  if (edx * edx + edy * edy < 115600) nearbyMarina += 1;
+                }
                 if (nearbyMarina < 3) {
                   spawnEnemyNear(
                     activeMarineBase.kind === 'marine_hq' && nearbyMarina === 0 ? 'marine_captain' : 'marine_patrol',
@@ -10784,7 +12761,7 @@ export default function App() {
             pl.y,
             13,
             compoundWallsRef.current,
-            islandsRef.current,
+            collectNearbyChunkIslandsInto(pl.x, pl.y, 1, wallNearbyIslandsScratchRef.current),
             s
           );
           if (wallHit.collided) {
@@ -10792,18 +12769,19 @@ export default function App() {
             pl.y = wallHit.y;
           }
 
-          if (Math.hypot(pl.vx, pl.vy) > 10) {
+          if (pl.vx * pl.vx + pl.vy * pl.vy > 100) {
             pl.gaitPhase += dt * (pl.swimming ? 9 : 13);
           }
 
+          const inputSq = ix * ix + iy * iy;
           if (aimJoyInputRef.current.active) {
             pl.angle = Math.atan2(aimJoyInputRef.current.y, aimJoyInputRef.current.x);
             if (pl.cd <= 0) doPrimaryAction(pl.angle);
           } else if (gp.aimActive) {
             pl.angle = Math.atan2(gp.aimY, gp.aimX);
-          } else if (pointerWorldRef.current.active && Math.hypot(ix, iy) <= 0.08) {
+          } else if (pointerWorldRef.current.active && inputSq <= 0.0064) {
             pl.angle = Math.atan2(pointerWorldRef.current.y - pl.y, pointerWorldRef.current.x - pl.x);
-          } else if (Math.hypot(ix, iy) > 0.08) {
+          } else if (inputSq > 0.0064) {
             pl.angle = Math.atan2(iy, ix);
           } else if (pointerWorldRef.current.active) {
             pl.angle = Math.atan2(pointerWorldRef.current.y - pl.y, pointerWorldRef.current.x - pl.x);
@@ -10859,18 +12837,21 @@ export default function App() {
         let nearLeviathan = false;
         let nearBoss = false;
         let nearbyEnemiesCount = 0;
-        for (const e of enemiesRef.current) {
-          const distPl = Math.hypot(e.x - pl.x, e.y - pl.y);
-          if (e.isLeviathan && distPl < 880) nearLeviathan = true;
-          if ((e.isBoss || e.isSemiBoss || e.kind.startsWith('abysmal_')) && distPl < 560) nearBoss = true;
-          if (distPl < 420) nearbyEnemiesCount += 1;
+        for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+          const e = enemiesRef.current[ei];
+          const edx = e.x - pl.x;
+          const edy = e.y - pl.y;
+          const distPlSq = edx * edx + edy * edy;
+          if (e.isLeviathan && distPlSq < 774400) nearLeviathan = true;
+          if ((e.isBoss || e.isSemiBoss || e.kind.startsWith('abysmal_')) && distPlSq < 313600) nearBoss = true;
+          if (distPlSq < 176400) nearbyEnemiesCount += 1;
         }
         const needsOutcome = tickPlayerNeeds(s, dt, {
           pl,
           weather: weatherRef.current,
           dangerousWater: inDangerousWater,
           nearLeviathan,
-          isMoving: Math.hypot(ix, iy) > 0.1,
+          isMoving: ix * ix + iy * iy > 0.01,
           nearbyEnemiesCount,
           nearBoss,
           warActive: warRef.current.active,
@@ -10914,11 +12895,13 @@ export default function App() {
           if (t.vegaProtectCd <= 0) {
             t.vegaProtectCd = 14.0;
             const vegaDmg = 110 + s.level * 14;
-            const vegaRange = 1150;
+            const vegaRangeSq = 1150 * 1150;
             let hitByVega = 0;
             for (let ei = enemiesRef.current.length - 1; ei >= 0; ei--) {
               const en = enemiesRef.current[ei];
-              if (Math.hypot(en.x - pl.x, en.y - pl.y) > vegaRange) continue;
+              const edx = en.x - pl.x;
+              const edy = en.y - pl.y;
+              if (edx * edx + edy * edy > vegaRangeSq) continue;
               const dmgDealt = en.isLeviathan ? Math.round(vegaDmg * 0.35) : vegaDmg;
               en.hp -= dmgDealt;
               syncRoomEnemyDamage(en, dmgDealt);
@@ -10969,7 +12952,7 @@ export default function App() {
           st.timer += dt;
           if (st.kind === 'extractor' && st.timer >= 14) {
             st.timer = 0;
-            const isl = islandsRef.current.find((x) => x.id === st.islandId);
+            const isl = getIslandByIdFast(st.islandId);
             const resKey: ResourceKey =
               isl?.biome === 'volcanica' || isl?.biome === 'minera'
                 ? Math.random() < 0.45
@@ -11006,9 +12989,18 @@ export default function App() {
             enemiesRef.current.length > 0
           ) {
             const towerRange = st.kind === 'watchtower' ? 450 : 390;
-            const target = enemiesRef.current.find(
-              (e) => !e.isLeviathan && Math.hypot(e.x - st.x, e.y - st.y) < towerRange
-            );
+            const towerRangeSq = towerRange * towerRange;
+            let target: EnemyEntity | undefined;
+            for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+              const e = enemiesRef.current[ei];
+              if (e.isLeviathan || e.hp <= 0) continue;
+              const edx = e.x - st.x;
+              const edy = e.y - st.y;
+              if (edx * edx + edy * edy < towerRangeSq) {
+                target = e;
+                break;
+              }
+            }
             if (target) {
               st.timer = 0;
               const ang = Math.atan2(target.y - st.y, target.x - st.x);
@@ -11029,16 +13021,24 @@ export default function App() {
         }
 
         // Finite Minerals + Slow Botanical Renewal: mineral veins are finite; only trees slowly regrow on non-barren islands
+        treeRegenAccRef.current += dt;
         const isBotLeaderForRegrow =
           !multiplayerClientRef.current?.isConnectedToRoom() ||
           multiplayerClientRef.current.isRoomBotLeader() !== false;
-        if (isBotLeaderForRegrow) {
+        if (isBotLeaderForRegrow && simTick % 15 === 0) {
+          const regenDt = treeRegenAccRef.current;
+          treeRegenAccRef.current = 0;
           for (const isl of islandsRef.current) {
             if (isl.biome === 'desierto' || isl.biome === 'volcanica' || isl.biome === 'chatarra') continue;
-            isl.regenTimer = (isl.regenTimer || 0) + dt;
+            isl.regenTimer = (isl.regenTimer || 0) + regenDt;
             if (isl.regenTimer >= 135) {
               isl.regenTimer = 0;
-              const renewable = isl.nodes.filter((n) => n.depleted && n.kind === 'tree');
+              const renewable = renewableNodesScratchRef.current;
+              renewable.length = 0;
+              for (let ni = 0; ni < isl.nodes.length; ni++) {
+                const n = isl.nodes[ni];
+                if (n.depleted && n.kind === 'tree') renewable.push(n);
+              }
               if (renewable.length > 0) {
                 const pickNode = renewable[Math.floor(Math.random() * renewable.length)];
                 pickNode.depleted = false;
@@ -11057,7 +13057,9 @@ export default function App() {
                     updatedBy: s.playerProfile.name || 'Capitán',
                   });
                 }
-                if (Math.hypot(pickNode.x - pl.x, pickNode.y - pl.y) < 900) {
+                const pdx = pickNode.x - pl.x;
+                const pdy = pickNode.y - pl.y;
+                if (pdx * pdx + pdy * pdy < 810000) {
                   pushPop(pickNode.x, pickNode.y - 18, '🌱 +1 Brote de Madera', '#34d399');
                 }
               }
@@ -11070,59 +13072,89 @@ export default function App() {
           (s.aoeUpgrades?.includes('forja_hierro') ? 1.3 : 1) *
           ((s.ageTier || 1) >= 3 ? 1.3 : 1);
         const patrolBoost = s.aoeUpgrades?.includes('tactica_patrulla') ? 1.35 : 1;
+        const farmPlotsByIsland = farmPlotsByIslandRef.current;
+        for (const existingList of farmPlotsByIsland.values()) {
+          existingList.length = 0;
+        }
+        if (s.islandUnits.length > 0 && s.farmPlots.length > 0) {
+          for (let pi = 0; pi < s.farmPlots.length; pi++) {
+            const p = s.farmPlots[pi];
+            if (p.location !== 'island' || !p.islandId) continue;
+            let list = farmPlotsByIsland.get(p.islandId);
+            if (!list) {
+              list = [];
+              farmPlotsByIsland.set(p.islandId, list);
+            }
+            list.push(p);
+          }
+        }
+        const unitOffscreenStride = lowOverheadActive ? 3 : 2;
         for (let ui = s.islandUnits.length - 1; ui >= 0; ui--) {
           const u = s.islandUnits[ui];
-          const isl = islandsRef.current.find((x) => x.id === u.islandId);
+          const isl = getIslandByIdFast(u.islandId);
           if (!isl) continue;
-          u.cd = Math.max(0, u.cd - dt);
+          const isDistantUnit = Math.abs(u.x - pl.x) > 1350 || Math.abs(u.y - pl.y) > 1350;
+          if (isDistantUnit && (simTick + ui) % unitOffscreenStride !== 0) {
+            continue;
+          }
+          const unitDt = isDistantUnit ? dt * unitOffscreenStride : dt;
+          u.cd = Math.max(0, u.cd - unitDt);
 
           if (u.kind === 'patrol_ship') {
             // Detect approaching pirates/raiders within 580px of protected island or 520px of patrol boat
-            const threats = enemiesRef.current
-              .filter(
-                (en) =>
-                  !en.isLeviathan &&
-                  (Math.hypot(en.x - isl.x, en.y - isl.y) <= 580 ||
-                    Math.hypot(en.x - u.x, en.y - u.y) <= 520)
-              )
-              .sort((a, b) => {
-                const pa = a.isBandit || a.isThief || a.isHacker ? 0 : 1;
-                const pb = b.isBandit || b.isThief || b.isHacker ? 0 : 1;
-                if (pa !== pb) return pa - pb;
-                return Math.hypot(a.x - isl.x, a.y - isl.y) - Math.hypot(b.x - isl.x, b.y - isl.y);
-              });
-            const interceptTarget = threats[0];
+            let interceptTarget: EnemyEntity | undefined;
+            let bestPriority = 2;
+            let bestIslDistSq = Infinity;
+            for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+              const en = enemiesRef.current[ei];
+              if (en.isLeviathan || en.hp <= 0) continue;
+              const dIslDx = en.x - isl.x;
+              const dIslDy = en.y - isl.y;
+              const dIslSq = dIslDx * dIslDx + dIslDy * dIslDy;
+              const dUDx = en.x - u.x;
+              const dUDy = en.y - u.y;
+              const dUSq = dUDx * dUDx + dUDy * dUDy;
+              if (dIslSq > 336400 && dUSq > 270400) continue;
+              const pri = en.isBandit || en.isThief || en.isHacker ? 0 : 1;
+              if (pri < bestPriority || (pri === bestPriority && dIslSq < bestIslDistSq)) {
+                bestPriority = pri;
+                bestIslDistSq = dIslSq;
+                interceptTarget = en;
+              }
+            }
 
             if (interceptTarget) {
               // Steer actively to intercept raider outside the island shoreline, holding optimal broadside range (185-250px)
               const dxT = interceptTarget.x - u.x;
               const dyT = interceptTarget.y - u.y;
-              const distT = Math.hypot(dxT, dyT) || 1;
+              const distTSq = dxT * dxT + dyT * dyT;
               let desiredX = interceptTarget.x;
               let desiredY = interceptTarget.y;
-              if (distT < 175) {
+              if (distTSq < 30625) {
                 const strafeAng = Math.atan2(dyT, dxT) + Math.PI * 0.65;
                 desiredX = u.x + Math.cos(strafeAng) * 90;
                 desiredY = u.y + Math.sin(strafeAng) * 90;
               }
               const toIslX = desiredX - isl.x;
               const toIslY = desiredY - isl.y;
-              const dIsl = Math.hypot(toIslX, toIslY) || 1;
-              if (dIsl < isl.radius + 20) {
+              const dIslSq = toIslX * toIslX + toIslY * toIslY;
+              const safeIslR = isl.radius + 20;
+              if (dIslSq < safeIslR * safeIslR) {
+                const dIsl = Math.sqrt(dIslSq) || 1;
                 desiredX = isl.x + (toIslX / dIsl) * (isl.radius + 24);
                 desiredY = isl.y + (toIslY / dIsl) * (isl.radius + 24);
               }
               const mx = desiredX - u.x;
               const my = desiredY - u.y;
-              const md = Math.hypot(mx, my) || 1;
+              const md = Math.sqrt(mx * mx + my * my) || 1;
               const spd = 138 * patrolBoost;
               u.vx = (mx / md) * spd;
               u.vy = (my / md) * spd;
-              u.x += u.vx * dt;
-              u.y += u.vy * dt;
-              u.gaitPhase += dt * 9;
+              u.x += u.vx * unitDt;
+              u.y += u.vy * unitDt;
+              u.gaitPhase += unitDt * 9;
 
-              if (u.cd <= 0 && distT <= 385) {
+              if (u.cd <= 0 && distTSq <= 148225) {
                 u.cd = Math.max(0.5, 1.15 / patrolBoost);
                 const ang = Math.atan2(interceptTarget.y - u.y, interceptTarget.x - u.x);
                 projectilesRef.current.push({
@@ -11145,33 +13177,43 @@ export default function App() {
               const targetOrbitY = isl.y + Math.sin(orbitAng) * (isl.radius + 54);
               u.vx = (targetOrbitX - u.x) * 2.2;
               u.vy = (targetOrbitY - u.y) * 2.2;
-              u.x += u.vx * dt;
-              u.y += u.vy * dt;
-              u.gaitPhase += dt * 7;
+              u.x += u.vx * unitDt;
+              u.y += u.vy * unitDt;
+              u.gaitPhase += unitDt * 7;
             }
           } else if (u.kind === 'guard') {
-            const nearEnemy = enemiesRef.current.find(
-              (en) => !en.isLeviathan && Math.hypot(en.x - u.x, en.y - u.y) <= 300
-            );
+            let nearEnemy: EnemyEntity | undefined;
+            let nearEnemyIdx = -1;
+            for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+              const en = enemiesRef.current[ei];
+              if (en.isLeviathan || en.hp <= 0) continue;
+              const edx = en.x - u.x;
+              const edy = en.y - u.y;
+              if (edx * edx + edy * edy <= 90000) {
+                nearEnemy = en;
+                nearEnemyIdx = ei;
+                break;
+              }
+            }
             if (nearEnemy) {
               const dxU = nearEnemy.x - u.x;
               const dyU = nearEnemy.y - u.y;
-              const dU = Math.hypot(dxU, dyU) || 1;
-              if (dU > 38) {
+              const dUSq = dxU * dxU + dyU * dyU;
+              if (dUSq > 1444) {
+                const dU = Math.sqrt(dUSq) || 1;
                 u.vx = (dxU / dU) * 98;
                 u.vy = (dyU / dU) * 98;
-                u.x += u.vx * dt;
-                u.y += u.vy * dt;
-                u.gaitPhase += dt * 10;
+                u.x += u.vx * unitDt;
+                u.y += u.vy * unitDt;
+                u.gaitPhase += unitDt * 10;
               } else if (u.cd <= 0) {
                 u.cd = 1.0;
-                const eIdx = enemiesRef.current.indexOf(nearEnemy);
                 const dmg = Math.round(16 * guardDmgBoost);
                 nearEnemy.hp -= dmg;
                 syncRoomEnemyDamage(nearEnemy, dmg);
                 nearEnemy.hitT = 0.12;
                 pushPop(nearEnemy.x, nearEnemy.y - 16, `-${dmg} Guardia`, '#60a5fa');
-                if (nearEnemy.hp <= 0 && eIdx >= 0) handleEnemyDefeated(eIdx);
+                if (nearEnemy.hp <= 0 && nearEnemyIdx >= 0) handleEnemyDefeated(nearEnemyIdx);
               }
             } else {
               const patAng = t.world * 0.5 + ui * 2.1;
@@ -11179,31 +13221,43 @@ export default function App() {
               const py = isl.y + Math.sin(patAng) * isl.radius * 0.48;
               const dxP = px - u.x;
               const dyP = py - u.y;
-              const dP = Math.hypot(dxP, dyP) || 1;
-              if (dP > 12) {
-                u.x += (dxP / dP) * 60 * dt;
-                u.y += (dyP / dP) * 60 * dt;
-                u.gaitPhase += dt * 7;
+              const dPSq = dxP * dxP + dyP * dyP;
+              if (dPSq > 144) {
+                const dP = Math.sqrt(dPSq) || 1;
+                u.x += (dxP / dP) * 60 * unitDt;
+                u.y += (dyP / dP) * 60 * unitDt;
+                u.gaitPhase += unitDt * 7;
               }
             }
           } else if (u.kind === 'farmer') {
             // Farmer unit tends island farmPlots: auto-waters, auto-plants, and yields fresh crops
-            const islPlots = s.farmPlots.filter((p) => p.location === 'island' && p.islandId === u.islandId);
+            const islPlots = farmPlotsByIsland.get(u.islandId) || EMPTY_FARM_PLOTS;
+            let unwateredPlot: PersistentState['farmPlots'][number] | undefined;
+            let emptyPlot: PersistentState['farmPlots'][number] | undefined;
+            for (let pi = 0; pi < islPlots.length; pi++) {
+              const p = islPlots[pi];
+              if (p.crop && !p.watered && !unwateredPlot) {
+                unwateredPlot = p;
+                break;
+              }
+              if (!p.crop && !emptyPlot) emptyPlot = p;
+            }
             const targetPlot =
-              islPlots.find((p) => p.crop && !p.watered) ||
-              islPlots.find((p) => !p.crop) ||
-              islPlots[ui % Math.max(1, islPlots.length)];
+              unwateredPlot ||
+              emptyPlot ||
+              (islPlots.length > 0 ? islPlots[ui % islPlots.length] : undefined);
             const destX = targetPlot ? targetPlot.x : isl.x + Math.cos(t.world * 0.3 + ui * 1.6) * isl.radius * 0.38;
             const destY = targetPlot ? targetPlot.y : isl.y + Math.sin(t.world * 0.3 + ui * 1.6) * isl.radius * 0.38;
             const dxF = destX - u.x;
             const dyF = destY - u.y;
-            const dF = Math.hypot(dxF, dyF) || 1;
-            if (dF > 18) {
+            const dFSq = dxF * dxF + dyF * dyF;
+            if (dFSq > 324) {
+              const dF = Math.sqrt(dFSq) || 1;
               u.vx = (dxF / dF) * 62;
               u.vy = (dyF / dF) * 62;
-              u.x += u.vx * dt;
-              u.y += u.vy * dt;
-              u.gaitPhase += dt * 8;
+              u.x += u.vx * unitDt;
+              u.y += u.vy * unitDt;
+              u.gaitPhase += unitDt * 8;
             } else {
               u.vx = 0;
               u.vy = 0;
@@ -11233,18 +13287,19 @@ export default function App() {
             const gy = isl.y + Math.sin(gAng) * isl.radius * 0.42;
             const dxG = gx - u.x;
             const dyG = gy - u.y;
-            const dG = Math.hypot(dxG, dyG) || 1;
-            if (dG > 14) {
-              u.x += (dxG / dG) * 52 * dt;
-              u.y += (dyG / dG) * 52 * dt;
-              u.gaitPhase += dt * 7;
+            const dGSq = dxG * dxG + dyG * dyG;
+            if (dGSq > 196) {
+              const dG = Math.sqrt(dGSq) || 1;
+              u.x += (dxG / dG) * 52 * unitDt;
+              u.y += (dyG / dG) * 52 * unitDt;
+              u.gaitPhase += unitDt * 7;
             }
             if (u.cd <= 0) {
               u.cd = Math.max(5.5, 10 / harvestBonusMult);
-              const pool: ResourceKey[] =
+              const pool =
                 isl.biome === 'minera' || isl.biome === 'volcanica'
-                  ? ['hie', 'car', 'cht']
-                  : ['mad', 'cht', 'veg'];
+                  ? MINER_VILLAGER_POOL
+                  : FOREST_VILLAGER_POOL;
               const rk = pool[ui % pool.length];
               s.resources[rk] += 1;
               pushPop(u.x, u.y - 14, `+1 ${rk.toUpperCase()}`, '#34d399');
@@ -11284,15 +13339,37 @@ export default function App() {
         }
 
         // Island Wildlife & Monster AI (pack wolves, charging boars, skittish farm fauna)
-        const isRoomAnimalSyncActive = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+        const isRoomAnimalSyncActive = isRoomConnectedFrame;
         const localAnimalAuthId =
           multiplayerClientRef.current?.getLocalPlayerId() || s.playerProfile.id;
-        const remotePlsForAnimalAuth = isRoomAnimalSyncActive
-          ? multiplayerClientRef.current!.getRemotePlayersForRender(0)
-          : [];
-        for (const a of animalsRef.current) {
-          a.hitT = Math.max(0, a.hitT - dt);
-          a.cd = Math.max(0, a.cd - dt);
+        const remotePlsForAnimalAuth = frameRemotePlayers;
+        const playerOnSafeZoneIsl = Boolean(isPointInSafeZoneIslandFast(pl.x, pl.y));
+        for (let ai = 0; ai < animalsRef.current.length; ai++) {
+          const a = animalsRef.current[ai];
+          const adxPl = pl.x - a.x;
+          const adyPl = pl.y - a.y;
+          const aDistSq = adxPl * adxPl + adyPl * adyPl;
+          const camDx = camRef.current.x - a.x;
+          const camDy = camRef.current.y - a.y;
+          const aCamDistSq = camDx * camDx + camDy * camDy;
+          if (aDistSq > 6760000 && aCamDistSq > 6760000) {
+            if ((simTick + ai) % 4 !== 0) continue;
+            a.hitT = Math.max(0, a.hitT - dt * 4);
+            a.cd = Math.max(0, a.cd - dt * 4);
+            continue;
+          }
+          if (Math.abs(adxPl) > 1200 || Math.abs(adyPl) > 1200) {
+            a.hitT = Math.max(0, a.hitT - dt);
+            a.cd = Math.max(0, a.cd - dt);
+            continue;
+          }
+          const staggeredAnimal = lowOverheadActive && aDistSq > 722500;
+          if (staggeredAnimal && (simTick + ai) % 2 === 1) {
+            continue;
+          }
+          const anDt = staggeredAnimal ? dt * 2 : dt;
+          a.hitT = Math.max(0, a.hitT - anDt);
+          a.cd = Math.max(0, a.cd - anDt);
           if (
             isRoomAnimalSyncActive &&
             a.syncId &&
@@ -11300,10 +13377,10 @@ export default function App() {
           ) {
             continue;
           }
-          const isl = islandsRef.current.find((x) => x.id === a.islandId);
-          if (!isl || Math.abs(a.x - pl.x) > 1200 || Math.abs(a.y - pl.y) > 1200) continue;
+          const isl = getIslandByIdFast(a.islandId);
+          if (!isl) continue;
 
-          const steer = computeWildlifeMonsterAi(a, isl, dt, {
+          const steer = computeWildlifeMonsterAi(a, isl, anDt, {
             pl,
             allAnimals: animalsRef.current,
             stealthActive: s.stealthTimer > 0,
@@ -11311,15 +13388,15 @@ export default function App() {
           a.vx = steer.vx;
           a.vy = steer.vy;
 
-          const distPl = Math.hypot(pl.x - a.x, pl.y - a.y);
+          const hitRad = a.radius + 14;
           if (
             a.isWild &&
-            distPl <= a.radius + 14 &&
+            aDistSq <= hitRad * hitRad &&
             !pl.inShelter &&
             s.stealthTimer <= 0 &&
             a.cd <= 0 &&
             pl.invT <= 0 &&
-            !isPointInSafeZoneIsland(pl.x, pl.y, islandsRef.current)
+            !playerOnSafeZoneIsl
           ) {
             if (barrierActiveRef.current) {
               a.cd = 1.05;
@@ -11344,14 +13421,15 @@ export default function App() {
             }
           }
 
-          a.x += a.vx * dt;
-          a.y += a.vy * dt;
-          if (Math.hypot(a.vx, a.vy) > 5) a.gaitPhase += dt * 8 * steer.gaitMult;
+          a.x += a.vx * anDt;
+          a.y += a.vy * anDt;
+          if (a.vx * a.vx + a.vy * a.vy > 25) a.gaitPhase += anDt * 8 * steer.gaitMult;
           const dxI = a.x - isl.x;
           const dyI = a.y - isl.y;
-          const dI = Math.hypot(dxI, dyI);
           const maxR = isl.radius * 0.8;
-          if (dI > maxR) {
+          const dISq = dxI * dxI + dyI * dyI;
+          if (dISq > maxR * maxR) {
+            const dI = Math.sqrt(dISq) || 1;
             a.x = isl.x + (dxI / dI) * maxR;
             a.y = isl.y + (dyI / dI) * maxR;
             a.vx *= -1;
@@ -11378,7 +13456,7 @@ export default function App() {
             multiplayerClientRef.current?.sendRoomAnimalPositions(animalPosUpdates);
           }
           const nowAnMs = performance.now();
-          if (nowAnMs - lastRoomAnimalSyncCheckAtRef.current >= 950) {
+          if (nowAnMs - lastRoomAnimalSyncCheckAtRef.current >= 250) {
             lastRoomAnimalSyncCheckAtRef.current = nowAnMs;
             const toRegAnimals = roomWorldSyncRef.current.collectUnsyncedNearbyAnimals(
               animalsRef.current,
@@ -11392,40 +13470,114 @@ export default function App() {
           }
         }
 
+        // Strict per-island ecology & respawn limit director (gated at 1.35s to avoid per-frame context/closure churn)
+        ecologyDtAccRef.current += dt;
+        if (ecologyDtAccRef.current >= 1.35) {
+          const ecologyDt = ecologyDtAccRef.current;
+          ecologyDtAccRef.current = 0;
+          const ecologyRoomPlayers = isRoomAnimalSyncActive
+            ? multiplayerClientRef.current?.getSnapshot().players || []
+            : [];
+          islandEcologyRef.current.stepIslandRespawns(ecologyDt, {
+            nowMs: Date.now(),
+            playerX: pl.x,
+            playerY: pl.y,
+            worldSeed: activeWorldSeedRef.current,
+            elapsedSeconds: s.elapsedSeconds,
+            dayCount: s.dayCount,
+            islands: islandsRef.current,
+            animals: animalsRef.current,
+            enemies: enemiesRef.current,
+            swallowedIslands: s.swallowedIslands,
+            adapter: gameAdapterRef.current,
+            nextEntityId: () => eid++,
+            isSpawnOwner: (sx, sy) =>
+              !isRoomAnimalSyncActive ||
+              isLocalRandomSpawnOwner(
+                sx,
+                sy,
+                localAnimalAuthId,
+                ecologyRoomPlayers
+              ),
+            onSpawnAnimal: (newAnimal) => {
+              animalsRef.current.push(newAnimal);
+              if (isRoomAnimalSyncActive && newAnimal.syncId) {
+                multiplayerClientRef.current?.syncRoomAnimals([
+                  buildAnimalSyncSnapshot(newAnimal, localAnimalAuthId),
+                ]);
+                roomWorldSyncRef.current.markAnimalsConfirmed([newAnimal.syncId]);
+              }
+            },
+            onSpawnMonster: ({ kind, x: mx, y: my, island, syncId, rankMult }) => {
+              spawnEnemyNear(kind, mx, my, undefined, rankMult, {
+                homeX: island.x,
+                homeY: island.y,
+                homeIslandId: island.id,
+                dnaBiome: island.biome,
+                territoryRadius: Math.max(290, island.radius * 0.84),
+                syncId,
+              });
+            },
+          });
+        }
+
         // Human Crew AI (progressive level scale, mood-driven cadence, island personalities, rescue & strict no-swim)
-        const dockIsl =
-          islandsRef.current.find(
-            (isl) => Math.hypot(raft.x - isl.x, raft.y - isl.y) < isl.radius + 130
-          ) || null;
-        const enemyNearTeam = enemiesRef.current.some(
-          (e) =>
-            !e.isLeviathan &&
-            (Math.hypot(e.x - raft.x, e.y - raft.y) < 380 ||
-              Math.hypot(e.x - pl.x, e.y - pl.y) < 340)
+        const nearbyRaftIslands = collectNearbyChunkIslandsInto(
+          raft.x,
+          raft.y,
+          1,
+          raftNearbyIslandsScratchRef.current
         );
+        let dockIsl: IslandEntity | null = null;
+        for (let ii = 0; ii < nearbyRaftIslands.length; ii++) {
+          const isl = nearbyRaftIslands[ii];
+          const dx = raft.x - isl.x;
+          const dy = raft.y - isl.y;
+          const dockR = isl.radius + 130;
+          if (dx * dx + dy * dy < dockR * dockR) {
+            dockIsl = isl;
+            break;
+          }
+        }
+        let enemyNearTeam = false;
+        for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+          const e = enemiesRef.current[ei];
+          if (e.isLeviathan || e.hp <= 0) continue;
+          const rx = e.x - raft.x;
+          const ry = e.y - raft.y;
+          const px = e.x - pl.x;
+          const py = e.y - pl.y;
+          if (rx * rx + ry * ry < 144400 || px * px + py * py < 115600) {
+            enemyNearTeam = true;
+            break;
+          }
+        }
         const needsRescue = pl.swimming && (s.devilFruitCurseTimer || 0) > 0 && s.hp > 0;
         let rescuerSvId: SurvivorId | null = null;
         if (needsRescue) {
-          let bestDist = Infinity;
+          let bestDistSq = Infinity;
           for (const sv of s.survivors) {
             if (!sv.unlocked) continue;
-            const cDef = SURVIVORS_CATALOG.find((c) => c.id === sv.id);
+            const cDef = SURVIVOR_BY_ID.get(sv.id);
             if (!cDef || cDef.hasDevilFruit) continue;
             const prevLive = npcLiveStatesRef.current[sv.id];
             const lx = prevLive ? prevLive.x : raft.x;
             const ly = prevLive ? prevLive.y : raft.y;
-            const d = Math.hypot(pl.x - lx, pl.y - ly);
-            if (d < bestDist) {
-              bestDist = d;
+            const d2 = (pl.x - lx) * (pl.x - lx) + (pl.y - ly) * (pl.y - ly);
+            if (d2 < bestDistSq) {
+              bestDistSq = d2;
               rescuerSvId = sv.id;
             }
           }
         }
 
-        const unlockedForVisual = s.survivors.filter((sv) => sv.unlocked);
-        unlockedForVisual.forEach((sv, idx) => {
-          const def = SURVIVORS_CATALOG.find((c) => c.id === sv.id);
-          if (!def) return;
+        let visualCrewIdx = 0;
+        for (let svi = 0; svi < s.survivors.length; svi++) {
+          const sv = s.survivors[svi];
+          if (!sv.unlocked) continue;
+          const idx = visualCrewIdx++;
+          const def = SURVIVOR_BY_ID.get(sv.id);
+          if (!def) continue;
 
           const npcMood = getNpcMoodState(s, sv.id);
           const existing = npcLiveStatesRef.current[sv.id];
@@ -11514,8 +13666,9 @@ export default function App() {
             live.activityLabel = 'Rescatando';
             const rdx = pl.x - live.x;
             const rdy = pl.y - live.y;
-            const rDist = Math.hypot(rdx, rdy);
-            if (rDist > 26) {
+            const rDistSq = rdx * rdx + rdy * rdy;
+            if (rDistSq > 676) {
+              const rDist = Math.sqrt(rDistSq) || 1;
               live.x += (rdx / rDist) * 230 * dt;
               live.y += (rdy / rDist) * 230 * dt;
             } else {
@@ -11562,7 +13715,10 @@ export default function App() {
             !pl.piloting &&
             !enemyNearTeam &&
             (crewCooldownsRef.current[sv.id] || 0) <= 0.05 &&
-            (pl.onIsland || Math.hypot(raft.x - dockIsl.x, raft.y - dockIsl.y) < dockIsl.radius + 95)
+            (pl.onIsland ||
+              (raft.x - dockIsl.x) * (raft.x - dockIsl.x) +
+                (raft.y - dockIsl.y) * (raft.y - dockIsl.y) <
+                (dockIsl.radius + 95) * (dockIsl.radius + 95))
           ) {
             const angToRaft = Math.atan2(raft.y - dockIsl.y, raft.x - dockIsl.x);
             const shoreAng = angToRaft + (idx - 2) * 0.42;
@@ -11602,10 +13758,9 @@ export default function App() {
           }
 
           npcLiveStatesRef.current[sv.id] = live;
-        });
+        }
 
-        const playerIslandForStories =
-          islandsRef.current.find((x) => pointInIsland(pl.x, pl.y, x)) || dockIsl;
+        const playerIslandForStories = findIslandContainingPoint(pl.x, pl.y) || dockIsl;
         const campfireStory = stepCrewCampfireStories({
           state: s,
           island: playerIslandForStories,
@@ -11642,10 +13797,8 @@ export default function App() {
           const cd = Math.max(0.24, 1.35 / (solarBoost * navalBoost));
           if (t.turret >= cd) {
             t.turret = 0;
-            const inRange = enemiesRef.current
-              .filter((e) => !e.isLeviathan && Math.hypot(e.x - raft.x, e.y - raft.y) <= 500)
-              .sort((a, b) => Math.hypot(a.x - raft.x, a.y - raft.y) - Math.hypot(b.x - raft.x, b.y - raft.y));
             const turCap = Math.min(8, s.raft.turretLevel);
+            const inRange = selectClosestTargetsSq(enemiesRef.current, raft.x, raft.y, 500, turCap);
             const shotsCount = inRange.length > 0 ? Math.min(turCap, Math.max(inRange.length, Math.ceil(turCap / 2))) : 0;
             for (let k = 0; k < shotsCount; k++) {
               const target = inRange[k % inRange.length];
@@ -11673,11 +13826,9 @@ export default function App() {
           t.missileCd -= dt;
           if (t.missileCd <= 0) {
             t.missileCd = Math.max(1.7, (4.8 - missileLv * 0.72) / solarBoost);
-            const targets = enemiesRef.current
-              .filter((e) => !e.isLeviathan && Math.hypot(e.x - raft.x, e.y - raft.y) <= 600)
-              .sort((a, b) => Math.hypot(a.x - raft.x, a.y - raft.y) - Math.hypot(b.x - raft.x, b.y - raft.y));
+            const salvoCount = Math.min(missileLv, 4);
+            const targets = selectClosestTargetsSq(enemiesRef.current, raft.x, raft.y, 600, salvoCount);
             if (targets.length > 0) {
-              const salvoCount = Math.min(missileLv, 4);
               for (let m = 0; m < salvoCount; m++) {
                 const target = targets[m % targets.length];
                 const ang = Math.atan2(target.y - raft.y, target.x - raft.x) + (m - (salvoCount - 1) / 2) * 0.08;
@@ -11706,11 +13857,10 @@ export default function App() {
           t.droneCd -= dt;
           if (t.droneCd <= 0) {
             t.droneCd = Math.max(0.4, (1.3 - droneLv * 0.25) / solarBoost);
-            const nearDrones = enemiesRef.current
-              .filter((e) => !e.isLeviathan && Math.hypot(e.x - raft.x, e.y - raft.y) <= 460)
-              .sort((a, b) => Math.hypot(a.x - raft.x, a.y - raft.y) - Math.hypot(b.x - raft.x, b.y - raft.y));
+            const droneCap = Math.min(3, droneLv);
+            const nearDrones = selectClosestTargetsSq(enemiesRef.current, raft.x, raft.y, 460, droneCap);
             if (nearDrones.length > 0) {
-              for (let d = 0; d < Math.min(3, droneLv); d++) {
+              for (let d = 0; d < droneCap; d++) {
                 const target = nearDrones[d % nearDrones.length];
                 const da = t.world * 2.1 + (d * Math.PI * 2) / droneLv;
                 const orbitR = halfRaft + (s.raft.level >= 7 ? 48 : 30);
@@ -11747,19 +13897,38 @@ export default function App() {
           t.comic = 18 + Math.random() * 10;
           const aiLine = aiBanterQueueRef.current.shift();
           if (aiLine) {
-            const matched = SURVIVORS_CATALOG.find(
-              (c) => c.name.toLowerCase().includes(aiLine.speaker.toLowerCase()) ||
-                aiLine.speaker.toLowerCase().includes(c.id)
-            );
-            pushComic(aiLine.speaker, aiLine.text, raft.x, raft.y, matched?.color || '#38bdf8');
+            const lowerSpeaker = aiLine.speaker.toLowerCase();
+            let matchedColor = '#38bdf8';
+            for (let ci = 0; ci < SURVIVORS_CATALOG.length; ci++) {
+              const c = SURVIVORS_CATALOG[ci];
+              if (c.name.toLowerCase().includes(lowerSpeaker) || lowerSpeaker.includes(c.id)) {
+                matchedColor = c.color;
+                break;
+              }
+            }
+            pushComic(aiLine.speaker, aiLine.text, raft.x, raft.y, matchedColor);
           } else if (s.family.children.length > 0 && Math.random() < 0.2) {
             const c = s.family.children[Math.floor(Math.random() * s.family.children.length)];
             const q = CHILD_QUOTES[Math.floor(Math.random() * CHILD_QUOTES.length)];
             pushComic(c.name, q, raft.x, raft.y, '#f472b6');
           } else {
-            const unlockedCrew = s.survivors.filter((sv) => sv.unlocked);
-            const pickCrew = unlockedCrew[Math.floor(Math.random() * unlockedCrew.length)];
-            const crewDef = SURVIVORS_CATALOG.find((c) => c.id === pickCrew?.id);
+            let unlockedCount = 0;
+            for (let svi = 0; svi < s.survivors.length; svi++) {
+              if (s.survivors[svi].unlocked) unlockedCount += 1;
+            }
+            let pickCrew: PersistentState['survivors'][number] | undefined;
+            if (unlockedCount > 0) {
+              let targetRank = Math.floor(Math.random() * unlockedCount);
+              for (let svi = 0; svi < s.survivors.length; svi++) {
+                if (!s.survivors[svi].unlocked) continue;
+                if (targetRank === 0) {
+                  pickCrew = s.survivors[svi];
+                  break;
+                }
+                targetRank -= 1;
+              }
+            }
+            const crewDef = pickCrew ? SURVIVOR_BY_ID.get(pickCrew.id) : undefined;
             if (Math.random() < 0.28) {
               const fact = OLD_WORLD_FACTS[Math.floor(Math.random() * OLD_WORLD_FACTS.length)];
               pushComic(crewDef?.name || 'Tripulación', fact, raft.x, raft.y, crewDef?.color || '#fbbf24');
@@ -11785,16 +13954,24 @@ export default function App() {
         t.playerThought -= dt;
         if (t.playerThought <= 0) {
           t.playerThought = 24 + Math.random() * 12;
-          const nearLeviathan = enemiesRef.current.some(
-            (e) => e.isLeviathan && Math.hypot(e.x - pl.x, e.y - pl.y) < 900
-          );
-          const standingIsland = islandsRef.current.find((x) => pointInIsland(pl.x, pl.y, x));
+          let nearLeviathanNow = false;
+          for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+            const e = enemiesRef.current[ei];
+            if (!e.isLeviathan) continue;
+            const ldx = e.x - pl.x;
+            const ldy = e.y - pl.y;
+            if (ldx * ldx + ldy * ldy < 810000) {
+              nearLeviathanNow = true;
+              break;
+            }
+          }
+          const standingIsland = findIslandContainingPoint(pl.x, pl.y);
           const thought = getPlayerSituationalThought({
             state: s,
             pl,
             weather: weatherRef.current,
             dangerousWater: inDangerousWater,
-            nearLeviathan,
+            nearLeviathan: nearLeviathanNow,
             pirateIslandRank: standingIsland?.pirateRank,
           });
           pushComic(s.playerProfile.name, thought.text, pl.x, pl.y - 12, thought.color);
@@ -11802,8 +13979,14 @@ export default function App() {
 
         // Onboarding Tutorial Step Auto-Progression
         if (!s.tutorialDismissed && s.tutorialStep < 3) {
-          const m1 = s.storyMissions.find((m) => m.id === 'boya_nombres');
-          if (s.tutorialStep === 0 && (pl.piloting || Math.hypot(pl.x, pl.y) > 130)) {
+          let m1: PersistentState['storyMissions'][number] | undefined;
+          for (let mi = 0; mi < s.storyMissions.length; mi++) {
+            if (s.storyMissions[mi].id === 'boya_nombres') {
+              m1 = s.storyMissions[mi];
+              break;
+            }
+          }
+          if (s.tutorialStep === 0 && (pl.piloting || pl.x * pl.x + pl.y * pl.y > 16900)) {
             s.tutorialStep = 1;
           } else if (
             s.tutorialStep === 1 &&
@@ -11867,9 +14050,16 @@ export default function App() {
           }
         }
 
-        // Scarce ambient ocean drops
+        const isRoomConnSpawns = isRoomConnectedFrame;
+        const remotePlSpawns = frameRemotePlayers;
+        const localRoomCapId = multiplayerClientRef.current?.getLocalPlayerId() || s.playerProfile.id;
+        const canSpawnSharedRandomHere =
+          !isRoomConnSpawns ||
+          isLocalRandomSpawnOwner(pl.x, pl.y, localRoomCapId, remotePlSpawns);
+
+        // Scarce ambient ocean drops (single proximity owner in room so peers share exact spawns)
         t.drop += dt;
-        if (t.drop >= 14.5 && dropsRef.current.length < 5) {
+        if (t.drop >= 14.5 && dropsRef.current.length < 5 && canSpawnSharedRandomHere) {
           t.drop = 0;
           const ang = Math.random() * Math.PI * 2;
           const dist = 170 + Math.random() * 220;
@@ -11887,8 +14077,8 @@ export default function App() {
         for (let i = dropsRef.current.length - 1; i >= 0; i--) {
           const d = dropsRef.current[i];
           if (d.kind !== 'devil_fruit') {
-            const maxAge = d.maxAge ?? 52;
-            const ageStep = barrierActiveRef.current ? rawDt * 11 : dt;
+            const maxAge = d.maxAge ?? (d.kind === 'pvp_chest' ? 95 : 52);
+            const ageStep = barrierActiveRef.current && !isRoomConnSpawns ? rawDt * 11 : dt;
             d.age = (d.age || 0) + ageStep;
             d.maxAge = maxAge;
             if (d.age >= maxAge) {
@@ -11899,8 +14089,9 @@ export default function App() {
           if (d.kind === 'devil_fruit') {
             const dxP = pl.x - d.x;
             const dyP = pl.y - d.y;
-            const distP = Math.hypot(dxP, dyP);
-            if (distP > 8 && distP < 145) {
+            const distPSq = dxP * dxP + dyP * dyP;
+            if (distPSq > 64 && distPSq < 21025) {
+              const distP = Math.sqrt(distPSq);
               d.x += (dxP / distP) * 235 * dt;
               d.y += (dyP / distP) * 235 * dt;
             }
@@ -11909,13 +14100,20 @@ export default function App() {
           d.y += d.vy * dt;
           d.vx *= 0.96;
           d.vy *= 0.96;
-          if (Math.hypot(d.x - pl.x, d.y - pl.y) < 34) {
-            if (d.syncId && multiplayerClientRef.current?.isConnectedToRoom()) {
-              roomWorldSyncRef.current.requestDropClaim(
-                d,
-                multiplayerClientRef.current,
-                dropsRef.current
-              );
+          const collectDx = d.x - pl.x;
+          const collectDy = d.y - pl.y;
+          if (collectDx * collectDx + collectDy * collectDy < 1156) {
+            if (isRoomConnSpawns) {
+              if (d.syncId) {
+                roomWorldSyncRef.current.requestDropClaim(
+                  d,
+                  multiplayerClientRef.current,
+                  dropsRef.current
+                );
+              } else {
+                // Remove unverified local-only drop without granting duplicate reward
+                dropsRef.current.splice(i, 1);
+              }
             } else {
               applyFloatingDropReward(d);
               dropsRef.current.splice(i, 1);
@@ -11931,17 +14129,21 @@ export default function App() {
         const playerInSafeZone = isPointInSanctuaryOrSafeZone(pl.x, pl.y);
         const protectedNow = s.stealthTimer > 0 || pl.inShelter || playerInSafeZone;
         const earlyGracePhase = s.dayCount <= diffMod.graceDays && s.elapsedSeconds < Math.max(70, diffMod.graceDays * 55);
-        const anyKingdomOrClanWar =
-          s.kingdoms.some((k) => k.atWar) || s.clan.rivals.some((c) => c.atWar);
-
-        const isRoomConnSpawns = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
-        const remotePlSpawns = isRoomConnSpawns
-          ? multiplayerClientRef.current!.getRemotePlayersForRender(0)
-          : [];
-        const localRoomCapId = multiplayerClientRef.current?.getLocalPlayerId() || s.playerProfile.id;
-        const canSpawnSharedRandomHere =
-          !isRoomConnSpawns ||
-          isLocalRandomSpawnOwner(pl.x, pl.y, localRoomCapId, remotePlSpawns);
+        let anyKingdomOrClanWar = false;
+        for (let ki = 0; ki < s.kingdoms.length; ki++) {
+          if (s.kingdoms[ki].atWar) {
+            anyKingdomOrClanWar = true;
+            break;
+          }
+        }
+        if (!anyKingdomOrClanWar) {
+          for (let ci = 0; ci < s.clan.rivals.length; ci++) {
+            if (s.clan.rivals[ci].atWar) {
+              anyKingdomOrClanWar = true;
+              break;
+            }
+          }
+        }
 
         if (!warRef.current.active && !protectedNow && !earlyGracePhase) {
           if (inDangerousWater || anyKingdomOrClanWar || distTierInfo.tier >= 3) {
@@ -11963,7 +14165,13 @@ export default function App() {
             if (t.enemy <= 0 && enemiesRef.current.length < maxConcurrent && canSpawnSharedRandomHere) {
               t.enemy = spawnInterval;
               if (inDangerousWater || distTierInfo.tier >= 2) {
-                const hasLeviathan = enemiesRef.current.some((e) => e.isLeviathan);
+                let hasLeviathan = false;
+                for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+                  if (enemiesRef.current[ei].isLeviathan) {
+                    hasLeviathan = true;
+                    break;
+                  }
+                }
                 const roll = Math.random();
                 let kind: EnemyKind = 'shark';
                 if (!hasLeviathan && roll > 0.82) {
@@ -12020,24 +14228,60 @@ export default function App() {
         t.baseGarrisonCd -= dt;
         t.marinePatrolCd -= dt;
         const wanted = getMarineWantedLevel(s);
-        const marinaRelGlobal = s.kingdoms.find((k) => k.id === 'marina')?.relation ?? 0;
-        const marinaWar = Boolean(s.kingdoms.find((k) => k.id === 'marina')?.atWar);
-        const govWar = Boolean(s.kingdoms.find((k) => k.id === 'gobierno_mundial')?.atWar);
+        let marinaRelGlobal = 0;
+        let marinaWar = false;
+        let govWar = false;
+        for (let ki = 0; ki < s.kingdoms.length; ki++) {
+          const k = s.kingdoms[ki];
+          if (k.id === 'marina') {
+            marinaRelGlobal = k.relation;
+            marinaWar = Boolean(k.atWar);
+          } else if (k.id === 'gobierno_mundial') {
+            govWar = Boolean(k.atWar);
+          }
+        }
         const marinaHostileToPlayer = wanted.stars >= 1 || marinaWar || govWar || marinaRelGlobal < 0;
 
         if (t.baseGarrisonCd <= 0) {
           t.baseGarrisonCd = 4.2;
-          for (const isl of islandsRef.current) {
-            if (Math.hypot(isl.x - pl.x, isl.y - pl.y) > 1250) continue;
-            const hqNode = isl.nodes.find((n) => n.kind === 'marine_hq' && !n.depleted);
-            const cpNode = isl.nodes.find((n) => n.kind === 'marine_checkpoint' && !n.depleted);
+          for (let ii = 0; ii < islandsRef.current.length; ii++) {
+            const isl = islandsRef.current[ii];
+            const idxPl = isl.x - pl.x;
+            const idyPl = isl.y - pl.y;
+            if (idxPl * idxPl + idyPl * idyPl > 1562500) continue;
+            let hqNode: IslandNode | undefined;
+            let cpNode: IslandNode | undefined;
+            let pCamp: IslandNode | undefined;
+            for (let ni = 0; ni < isl.nodes.length; ni++) {
+              const n = isl.nodes[ni];
+              if (n.depleted) continue;
+              if (n.kind === 'marine_hq' && !hqNode) hqNode = n;
+              else if (n.kind === 'marine_checkpoint' && !cpNode) cpNode = n;
+              else if (n.kind === 'pirate_camp' && !pCamp) pCamp = n;
+            }
             const activeMarinaNode = hqNode || cpNode;
             if (activeMarinaNode) {
-              const nearDefenders = enemiesRef.current.filter(
-                (en) =>
-                  getEnemyFaction(en) === 'marina_gov' &&
-                  Math.hypot(en.x - activeMarinaNode.x, en.y - activeMarinaNode.y) < 380
-              ).length;
+              let nearDefenders = 0;
+              let cannonTarget: EnemyEntity | undefined;
+              const cannonRangeSq = hqNode ? 193600 : 115600;
+              for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+                const en = enemiesRef.current[ei];
+                const edx = en.x - activeMarinaNode.x;
+                const edy = en.y - activeMarinaNode.y;
+                const edSq = edx * edx + edy * edy;
+                const f = getEnemyFaction(en);
+                if (f === 'marina_gov' && edSq < 144400) {
+                  nearDefenders += 1;
+                } else if (
+                  !cannonTarget &&
+                  en.hp > 0 &&
+                  !en.isLeviathan &&
+                  edSq <= cannonRangeSq &&
+                  areFactionsHostile('marina_gov', f, undefined, en.kind)
+                ) {
+                  cannonTarget = en;
+                }
+              }
               const desiredCap = hqNode ? 3 : 2;
               if (
                 nearDefenders < desiredCap &&
@@ -12069,12 +14313,6 @@ export default function App() {
                   }
                 );
               }
-              const cannonTarget = enemiesRef.current.find((en) => {
-                if (en.hp <= 0 || en.isLeviathan) return false;
-                const f = getEnemyFaction(en);
-                if (!areFactionsHostile('marina_gov', f, undefined, en.kind)) return false;
-                return Math.hypot(en.x - activeMarinaNode.x, en.y - activeMarinaNode.y) <= (hqNode ? 440 : 340);
-              });
               if (cannonTarget) {
                 const angC = Math.atan2(cannonTarget.y - activeMarinaNode.y, cannonTarget.x - activeMarinaNode.x);
                 projectilesRef.current.push({
@@ -12094,13 +14332,15 @@ export default function App() {
               }
             }
 
-            const pCamp = isl.nodes.find((n) => n.kind === 'pirate_camp' && !n.depleted);
             if (pCamp && isl.pirateRank && enemiesRef.current.length < 18) {
-              const nearPirates = enemiesRef.current.filter(
-                (en) =>
-                  getEnemyFaction(en) === 'pirate' &&
-                  Math.hypot(en.x - pCamp.x, en.y - pCamp.y) < 360
-              ).length;
+              let nearPirates = 0;
+              for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+                const en = enemiesRef.current[ei];
+                if (getEnemyFaction(en) !== 'pirate') continue;
+                const pdx = en.x - pCamp.x;
+                const pdy = en.y - pCamp.y;
+                if (pdx * pdx + pdy * pdy < 129600) nearPirates += 1;
+              }
               if (
                 nearPirates < 2 &&
                 (!isRoomConnSpawns ||
@@ -12126,8 +14366,15 @@ export default function App() {
             }
           }
         }
-        const activeGovAgents = enemiesRef.current.filter((e) => e.kind === 'gov_agent').length;
         const gw = govWaveRef.current;
+        if (simTick % 4 === 0 || (gw.active && gw.spawnedInWave >= gw.waveCap) || t.marinePatrolCd <= 0) {
+          let govCnt = 0;
+          for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+            if (enemiesRef.current[ei].kind === 'gov_agent') govCnt += 1;
+          }
+          lastGovAgentsCountRef.current = govCnt;
+        }
+        const activeGovAgents = lastGovAgentsCountRef.current;
 
         if (gw.active && gw.spawnedInWave >= gw.waveCap && activeGovAgents === 0) {
           gw.active = false;
@@ -12165,6 +14412,7 @@ export default function App() {
               (wanted.agentsActive || govWar)
             ) {
               gw.spawnedInWave += 1;
+              lastGovAgentsCountRef.current += 1;
               spawnEnemyNear('gov_agent', undefined, undefined, undefined, 1, { noTerritory: true });
               showToast(`🕶️ ¡Agente del Gobierno Mundial (${gw.spawnedInWave}/${gw.waveCap}) en intercepción!`);
             } else if (wanted.pursuitActive || marinaWar) {
@@ -12216,7 +14464,10 @@ export default function App() {
         t.revPatrolCd -= dt;
         if (t.revPatrolCd <= 0) {
           t.revPatrolCd = 36 + Math.random() * 14;
-          const activeRev = enemiesRef.current.filter((e) => getEnemyFaction(e) === 'revolutionary').length;
+          let activeRev = 0;
+          for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+            if (getEnemyFaction(enemiesRef.current[ei]) === 'revolutionary') activeRev += 1;
+          }
           if (!earlyGracePhase && activeRev < 3 && enemiesRef.current.length < 11 && canSpawnSharedRandomHere) {
             const angRev = Math.random() * Math.PI * 2;
             const revX = pl.x + Math.cos(angRev) * (520 + Math.random() * 240);
@@ -12232,26 +14483,39 @@ export default function App() {
         t.leviathanSwallowCd -= dt;
         if (t.leviathanSwallowCd <= 0) {
           t.leviathanSwallowCd = 90 + Math.random() * 45;
-          const hungryLev = enemiesRef.current.find(
-            (e) => e.isLeviathan && !e.provoked && !e.swallowTargetIslandId
-          );
+          let hungryLev: EnemyEntity | undefined;
+          for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+            const e = enemiesRef.current[ei];
+            if (e.isLeviathan && !e.provoked && !e.swallowTargetIslandId) {
+              hungryLev = e;
+              break;
+            }
+          }
           if (hungryLev) {
-            const candidate = islandsRef.current
-              .filter((isl) => {
-                if (isl.chunkKey === '0,0' || isl.id === s.hqIslandId || isl.isSafeZone || getIslandFactionControl(isl) === 'neutral_safe') return false;
-                const hasShield = s.islandStructures.some(
-                  (st) =>
-                    st.islandId === isl.id &&
-                    (st.kind === 'nuclear_bunker' || (st.kind === 'settlement' && st.level >= 3))
-                );
-                if (hasShield) return false;
-                return Math.hypot(isl.x - hungryLev.x, isl.y - hungryLev.y) < 1950;
-              })
-              .sort(
-                (a, b) =>
-                  Math.hypot(a.x - hungryLev.x, a.y - hungryLev.y) -
-                  Math.hypot(b.x - hungryLev.x, b.y - hungryLev.y)
-              )[0];
+            let candidate: IslandEntity | undefined;
+            let bestCandDistSq = 3802500;
+            for (let ii = 0; ii < islandsRef.current.length; ii++) {
+              const isl = islandsRef.current[ii];
+              if (isl.chunkKey === '0,0' || isl.id === s.hqIslandId || isl.isSafeZone || getIslandFactionControl(isl) === 'neutral_safe') continue;
+              const ldx = isl.x - hungryLev.x;
+              const ldy = isl.y - hungryLev.y;
+              const ldSq = ldx * ldx + ldy * ldy;
+              if (ldSq >= bestCandDistSq) continue;
+              let hasShield = false;
+              for (let si = 0; si < s.islandStructures.length; si++) {
+                const st = s.islandStructures[si];
+                if (
+                  st.islandId === isl.id &&
+                  (st.kind === 'nuclear_bunker' || (st.kind === 'settlement' && st.level >= 3))
+                ) {
+                  hasShield = true;
+                  break;
+                }
+              }
+              if (hasShield) continue;
+              bestCandDistSq = ldSq;
+              candidate = isl;
+            }
             if (candidate) {
               hungryLev.swallowTargetIslandId = candidate.id;
               hungryLev.swallowTimer = 15;
@@ -12322,47 +14586,149 @@ export default function App() {
           setAntennaAlert(antennaTick.snapshot);
         }
 
-        // Precompute islands where at least one living hostile enemy has visual spot inside its observation circle
-        const visuallySpottedIslands = new Set<string>();
-        for (let si = 0; si < enemiesRef.current.length; si++) {
-          const se = enemiesRef.current[si];
-          if (se.hp <= 0 || se.isLeviathan) continue;
-          const sf = getEnemyFaction(se);
-          if (sf === 'revolutionary') continue;
-          if (sf === 'marina_gov' && !marinaHostileToPlayer && !se.provoked && !se.storyMissionId) {
-            continue;
-          }
-          const obsRad = getEnemyObservationRadius(se, {
-            weather: weatherRef.current,
-            stealthActive: s.stealthTimer > 0,
-            inShelter: pl.inShelter,
+        // Scalable spatial chunk lookup around camera/player for sector awareness & hybrid cache warming
+        const sectorChunkKey = `sector:${Math.floor(pl.x / CHUNK_SIZE)}:${Math.floor(pl.y / CHUNK_SIZE)}`;
+        const cachedMirror = sectorCacheMirrorRef.current;
+        let nearbyIslandsForVis: IslandEntity[];
+        if (
+          cachedMirror &&
+          cachedMirror.chunkKey === sectorChunkKey &&
+          simTick - cachedMirror.updatedTick < (lowOverheadActive ? 24 : 12)
+        ) {
+          nearbyIslandsForVis = cachedMirror.nearbyIslands;
+        } else {
+          nearbyIslandsForVis = collectNearbyChunkIslands(pl.x, pl.y, 1);
+          sectorCacheMirrorRef.current = {
+            chunkKey: sectorChunkKey,
+            updatedTick: simTick,
+            nearbyIslands: nearbyIslandsForVis,
+          };
+        }
+        if (lowOverheadActive && simTick % 60 === 1) {
+          const cacheKey = `world:${sectorChunkKey}`;
+          const rt = hybridRuntimeRef.current;
+          void rt.cacheAndFallback.getCached(cacheKey).then((hit) => {
+            if (!hit) {
+              void rt.cacheAndFallback.setCached(
+                cacheKey,
+                { islands: nearbyIslandsForVis.length, enemies: enemiesRef.current.length },
+                { ttlMs: 12000 }
+              );
+            }
           });
-          if (!se.provoked && Math.hypot(pl.x - se.x, pl.y - se.y) > obsRad) continue;
-          for (let ii = 0; ii < islandsRef.current.length; ii++) {
-            const isl = islandsRef.current[ii];
-            if (Math.hypot(se.x - isl.x, se.y - isl.y) <= isl.radius + 160) {
-              visuallySpottedIslands.add(isl.id);
+        }
+
+        // Precompute islands where at least one living hostile enemy has visual spot inside its observation circle (staggered every 2 ticks)
+        const visuallySpottedIslands = visuallySpottedIslandsRef.current;
+        if (simTick % 2 === 0) {
+          visuallySpottedIslands.clear();
+          for (let si = 0; si < enemiesRef.current.length; si++) {
+            const se = enemiesRef.current[si];
+            if (se.hp <= 0 || se.isLeviathan) continue;
+            const sf = getEnemyFaction(se);
+            if (sf === 'revolutionary') continue;
+            if (sf === 'marina_gov' && !marinaHostileToPlayer && !se.provoked && !se.storyMissionId) {
+              continue;
+            }
+            const seDx = pl.x - se.x;
+            const seDy = pl.y - se.y;
+            if (!se.provoked && (Math.abs(seDx) > 450 || Math.abs(seDy) > 450)) continue;
+            const obsRad = getEnemyObservationRadius(se, {
+              weather: weatherRef.current,
+              stealthActive: s.stealthTimer > 0,
+              inShelter: pl.inShelter,
+            });
+            if (!se.provoked && seDx * seDx + seDy * seDy > obsRad * obsRad) continue;
+            for (let ii = 0; ii < nearbyIslandsForVis.length; ii++) {
+              const isl = nearbyIslandsForVis[ii];
+              const idDx = se.x - isl.x;
+              const idDy = se.y - isl.y;
+              const spotR = isl.radius + 160;
+              if (idDx * idDx + idDy * idDy <= spotR * spotR) {
+                visuallySpottedIslands.add(isl.id);
+              }
             }
           }
         }
 
-        const isRoomEnemySyncActive = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+        const isRoomEnemySyncActive = isRoomConnectedFrame;
         const localEnemyAuthId = multiplayerClientRef.current?.getLocalPlayerId() || s.playerProfile.id;
-        const remotePlsForEnemyAuth = isRoomEnemySyncActive
-          ? multiplayerClientRef.current!.getRemotePlayersForRender(0)
-          : [];
+        const remotePlsForEnemyAuth = frameRemotePlayers;
+        const friendlySafeDomes = friendlySafeDomesRef.current;
+        friendlySafeDomes.length = 0;
+        for (let si = 0; si < s.islandStructures.length; si++) {
+          const st = s.islandStructures[si];
+          if (st.hp !== undefined && st.hp <= 0) continue;
+          if (st.kind !== 'shelter' && st.kind !== 'hq' && st.kind !== 'nuclear_bunker') continue;
+          if (isBotStructureFriendly(st, s)) friendlySafeDomes.push(st);
+        }
+        const enemiesById = enemiesByIdScratchRef.current;
+        enemiesById.clear();
+        for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+          const en = enemiesRef.current[ei];
+          if (en.hp > 0) enemiesById.set(en.id, en);
+        }
+        if (!combatWorkerRef.current) {
+          combatWorkerRef.current = new CombatWorkerCoordinator();
+        }
+        combatWorkerRef.current.dispatchIfDue({
+          nowMs: frameStartMs,
+          intervalMs: adaptiveProfile.workerIntervalMs,
+          enemies: enemiesRef.current,
+          islands: islandsRef.current,
+          friendlySafeDomes,
+          botShips: worldBotShipsRef.current.getShips(),
+          state: s,
+        });
+        const workerFresh = combatWorkerRef.current.hasFreshResult(frameStartMs);
+        const isInSanctuaryOrSafeDomeFast = (wx: number, wy: number): boolean => {
+          if (isPointInSafeZoneIslandFast(wx, wy)) return true;
+          for (let fi = 0; fi < friendlySafeDomes.length; fi++) {
+            const st = friendlySafeDomes[fi];
+            if (st.hp !== undefined && st.hp <= 0) continue;
+            const sdx = st.x - wx;
+            const sdy = st.y - wy;
+            if (sdx * sdx + sdy * sdy <= 8464) return true;
+          }
+          return false;
+        };
 
         for (let i = enemiesRef.current.length - 1; i >= 0; i--) {
           const e = enemiesRef.current[i];
           if (e.hp <= 0) continue;
-          e.freezeTimer = Math.max(0, (e.freezeTimer || 0) - dt);
-          e.stunTimer = Math.max(0, (e.stunTimer || 0) - dt);
-          e.slowTimer = Math.max(0, (e.slowTimer || 0) - dt);
-          e.cd = Math.max(0, e.cd - dt);
-          e.hitT = Math.max(0, e.hitT - dt);
+          const distToPlSq = (pl.x - e.x) * (pl.x - e.x) + (pl.y - e.y) * (pl.y - e.y);
+          const camDx = camRef.current.x - e.x;
+          const camDy = camRef.current.y - e.y;
+          const distToCamSq = camDx * camDx + camDy * camDy;
+          const canDeepStagger =
+            !e.isBoss &&
+            !e.isLeviathan &&
+            !e.alerted &&
+            !e.provoked &&
+            !e.storyMissionId &&
+            !e.bountyId &&
+            !e.swallowTargetIslandId;
+          const farOffCamera = canDeepStagger && distToPlSq > 6760000 && distToCamSq > 6760000;
+          if (farOffCamera && (simTick + i) % 4 !== 0) {
+            continue;
+          }
+          const offScreenStagger =
+            !farOffCamera &&
+            canDeepStagger &&
+            ((distToPlSq > 2560000 && distToCamSq > 2560000) ||
+              (lowOverheadActive && distToPlSq > 518400));
+          if (offScreenStagger && (simTick + i) % 2 === 1) {
+            continue;
+          }
+          const enemyDt = farOffCamera ? dt * 4 : offScreenStagger ? dt * 2 : dt;
+          e.freezeTimer = Math.max(0, (e.freezeTimer || 0) - enemyDt);
+          e.stunTimer = Math.max(0, (e.stunTimer || 0) - enemyDt);
+          e.slowTimer = Math.max(0, (e.slowTimer || 0) - enemyDt);
+          e.cd = Math.max(0, e.cd - enemyDt);
+          e.hitT = Math.max(0, e.hitT - enemyDt);
           const ccLocked = (e.freezeTimer || 0) > 0 || (e.stunTimer || 0) > 0;
           if (!ccLocked) {
-            e.gaitPhase += dt * 9 * ((e.slowTimer || 0) > 0 ? 0.45 : 1);
+            e.gaitPhase += enemyDt * 9 * ((e.slowTimer || 0) > 0 ? 0.45 : 1);
           }
 
           if (
@@ -12373,28 +14739,52 @@ export default function App() {
             continue;
           }
 
+          const enemyNearbyIslands = collectNearbyChunkIslandsInto(
+            e.x,
+            e.y,
+            1,
+            enemyNearbyIslandsScratchRef.current
+          );
           const myFaction = getEnemyFaction(e);
           const marinaPassiveToPlayer =
             myFaction === 'marina_gov' &&
             !marinaHostileToPlayer &&
             !e.provoked &&
             !e.storyMissionId;
-          const enemyInSafeZone = isPointInSanctuaryOrSafeZone(e.x, e.y);
-          const rivalTarget = enemyInSafeZone
-            ? null
-            : findHostileFactionEnemyTarget(
+          const enemyInSafeZone = isInSanctuaryOrSafeDomeFast(e.x, e.y);
+          const skipRivalScanThisTick =
+            distToPlSq > 1000000 && !e.alerted && !e.provoked && (simTick + i) % 2 === 1;
+          let rivalTarget: EnemyEntity | null = null;
+          if (!enemyInSafeZone && !skipRivalScanThisTick) {
+            const workerRivalId =
+              workerFresh && enemiesRef.current.length >= 4
+                ? combatWorkerRef.current.getRivalTargetId(e.id)
+                : undefined;
+            if (workerRivalId !== undefined) {
+              const cand = enemiesById.get(workerRivalId);
+              if (cand && cand.hp > 0) rivalTarget = cand;
+            } else if (!workerFresh || enemiesRef.current.length < 4) {
+              rivalTarget = findHostileFactionEnemyTarget(
                 e,
                 enemiesRef.current,
-                islandsRef.current,
+                enemyNearbyIslands,
                 myFaction === 'marina_gov' ? 540 : 430
               );
-          const distToPlNow = Math.hypot(pl.x - e.x, pl.y - e.y);
-          const distToRival = rivalTarget ? Math.hypot(rivalTarget.x - e.x, rivalTarget.y - e.y) : Infinity;
-          const combatTargetEnemy =
-            rivalTarget &&
-            (marinaPassiveToPlayer || factionEffectiveProtected || distToRival < Math.min(310, distToPlNow * 1.18))
-              ? rivalTarget
-              : null;
+            }
+          }
+          let combatTargetEnemy: EnemyEntity | null = null;
+          if (rivalTarget) {
+            if (marinaPassiveToPlayer || factionEffectiveProtected) {
+              combatTargetEnemy = rivalTarget;
+            } else {
+              const rDx = rivalTarget.x - e.x;
+              const rDy = rivalTarget.y - e.y;
+              const rivalLimit = Math.min(310, Math.sqrt(distToPlSq) * 1.18);
+              if (rDx * rDx + rDy * rDy < rivalLimit * rivalLimit) {
+                combatTargetEnemy = rivalTarget;
+              }
+            }
+          }
 
           let targetX = combatTargetEnemy ? combatTargetEnemy.x : pl.x;
           let targetY = combatTargetEnemy ? combatTargetEnemy.y : pl.y;
@@ -12402,16 +14792,23 @@ export default function App() {
 
           // Vision & Enemy Antenna Awareness Check (No global blind auto-chase!)
           const wasAlerted = Boolean(e.alerted);
-          const hasVisualSectorSpot =
-            visuallySpottedIslands.size > 0 &&
-            islandsRef.current.some(
-              (isl) =>
-                visuallySpottedIslands.has(isl.id) &&
-                Math.hypot(e.x - isl.x, e.y - isl.y) <= isl.radius + 200
-            );
+          let hasVisualSectorSpot = false;
+          if (visuallySpottedIslands.size > 0) {
+            for (let ii = 0; ii < enemyNearbyIslands.length; ii++) {
+              const isl = enemyNearbyIslands[ii];
+              if (!visuallySpottedIslands.has(isl.id)) continue;
+              const vdx = e.x - isl.x;
+              const vdy = e.y - isl.y;
+              const vr = isl.radius + 200;
+              if (vdx * vdx + vdy * vdy <= vr * vr) {
+                hasVisualSectorSpot = true;
+                break;
+              }
+            }
+          }
           const awareness = marinaPassiveToPlayer
             ? { detected: Boolean(combatTargetEnemy), viaAntenna: false }
-            : evaluateEnemyAwareness(e, pl, islandsRef.current, dt, {
+            : evaluateEnemyAwareness(e, pl, enemyNearbyIslands, enemyDt, {
                 weather: weatherRef.current,
                 stealthActive: s.stealthTimer > 0,
                 warActive: warRef.current.active,
@@ -12420,6 +14817,13 @@ export default function App() {
               });
           if (!wasAlerted && awareness.detected && awareness.viaAntenna && !e.isLeviathan) {
             pushPop(e.x, e.y - 22, '📡 ¡Rastreado por Antena!', '#fb7185');
+          }
+          if (isRoomEnemySyncActive) {
+            e.targetPlayerId = combatTargetEnemy
+              ? undefined
+              : awareness.detected || e.provoked
+                ? localEnemyAuthId
+                : undefined;
           }
 
           // Dual AI Steering: IA Humana (Piratas/Bandidos/Marina/Gob) vs IA de Monstruos (Depredadores y Leviatanes)
@@ -12436,7 +14840,7 @@ export default function App() {
               targetX = e.homeX + Math.cos(patAng) * patR;
               targetY = e.homeY + Math.sin(patAng) * patR;
             } else {
-              e.patrolAngle = (e.patrolAngle ?? e.id * 1.17) + dt * 0.36 * (e.id % 2 === 0 ? 1 : -1);
+              e.patrolAngle = (e.patrolAngle ?? e.id * 1.17) + enemyDt * 0.36 * (e.id % 2 === 0 ? 1 : -1);
               targetX = e.x + Math.cos(e.patrolAngle) * 120;
               targetY = e.y + Math.sin(e.patrolAngle) * 120;
             }
@@ -12444,66 +14848,96 @@ export default function App() {
           } else if (e.isLeviathan && !e.provoked) {
             // Leviathan patrols deep waters away from islands unless swallowing an unshielded one
             if (e.swallowTargetIslandId) {
-              const targetIsl = islandsRef.current.find((x) => x.id === e.swallowTargetIslandId);
-              const shielded = targetIsl
-                ? s.islandStructures.some(
-                    (st) =>
-                      st.islandId === targetIsl.id &&
-                      (st.kind === 'nuclear_bunker' || (st.kind === 'settlement' && st.level >= 3))
-                  )
-                : true;
+              const targetIsl = getIslandByIdFast(e.swallowTargetIslandId);
+              let shielded = true;
+              if (targetIsl) {
+                shielded = false;
+                for (let si = 0; si < s.islandStructures.length; si++) {
+                  const st = s.islandStructures[si];
+                  if (
+                    st.islandId === targetIsl.id &&
+                    (st.kind === 'nuclear_bunker' || (st.kind === 'settlement' && st.level >= 3))
+                  ) {
+                    shielded = true;
+                    break;
+                  }
+                }
+              }
               if (!targetIsl || shielded) {
                 e.swallowTargetIslandId = null;
               } else {
                 e.aiState = 'swallow';
                 targetX = targetIsl.x;
                 targetY = targetIsl.y;
-                e.swallowTimer = Math.max(0, (e.swallowTimer || 0) - dt);
-                const distToIsl = Math.hypot(targetIsl.x - e.x, targetIsl.y - e.y);
-                if (distToIsl <= Math.max(85, targetIsl.radius * 0.45) || e.swallowTimer <= 0) {
+                e.swallowTimer = Math.max(0, (e.swallowTimer || 0) - enemyDt);
+                const sdx = targetIsl.x - e.x;
+                const sdy = targetIsl.y - e.y;
+                const swallowR = Math.max(85, targetIsl.radius * 0.45);
+                if (sdx * sdx + sdy * sdy <= swallowR * swallowR || e.swallowTimer <= 0) {
                   swallowedNow = true;
                   e.swallowTargetIslandId = null;
                   if (!s.swallowedIslands.includes(targetIsl.id)) {
                     s.swallowedIslands.push(targetIsl.id);
                   }
-                  const strandedNpcs = worldNpcsRef.current.filter(
-                    (wn) => wn.islandId === targetIsl.id
-                  );
-                  if (strandedNpcs.length > 0) {
-                    worldNpcsRef.current = worldNpcsRef.current.filter(
-                      (wn) => wn.islandId !== targetIsl.id
-                    );
+                  const strandedNpcs = strandedNpcsScratchRef.current;
+                  strandedNpcs.length = 0;
+                  for (let wni = worldNpcsRef.current.length - 1; wni >= 0; wni--) {
+                    const wn = worldNpcsRef.current[wni];
+                    if (wn.islandId === targetIsl.id) {
+                      strandedNpcs.push(wn);
+                      worldNpcsRef.current.splice(wni, 1);
+                    }
                   }
-                  const hadVillage = targetIsl.nodes.some(
-                    (n) => n.kind === 'village' || n.kind === 'fishing_post'
-                  );
-                  islandsRef.current = islandsRef.current.filter((x) => x.id !== targetIsl.id);
-                  s.islandStructures = s.islandStructures.filter(
-                    (st) => st.islandId !== targetIsl.id
-                  );
-                  s.farmPlots = s.farmPlots.filter((fp) => fp.islandId !== targetIsl.id);
-                  animalsRef.current = animalsRef.current.filter(
-                    (an) => an.islandId !== targetIsl.id
-                  );
+                  let hadVillage = false;
+                  for (let ni = 0; ni < targetIsl.nodes.length; ni++) {
+                    const nk = targetIsl.nodes[ni].kind;
+                    if (nk === 'village' || nk === 'fishing_post') {
+                      hadVillage = true;
+                      break;
+                    }
+                  }
+                  for (let ii = islandsRef.current.length - 1; ii >= 0; ii--) {
+                    if (islandsRef.current[ii].id === targetIsl.id) islandsRef.current.splice(ii, 1);
+                  }
+                  for (let si = s.islandStructures.length - 1; si >= 0; si--) {
+                    if (s.islandStructures[si].islandId === targetIsl.id) s.islandStructures.splice(si, 1);
+                  }
+                  for (let fpi = s.farmPlots.length - 1; fpi >= 0; fpi--) {
+                    if (s.farmPlots[fpi].islandId === targetIsl.id) s.farmPlots.splice(fpi, 1);
+                  }
+                  for (let ani = animalsRef.current.length - 1; ani >= 0; ani--) {
+                    if (animalsRef.current[ani].islandId === targetIsl.id) animalsRef.current.splice(ani, 1);
+                  }
 
                   // Spawn Rescue Lifeboat (Barco Salvavidas) carrying NPCs & villagers to nearest intact island
-                  const destIsl = [...islandsRef.current].sort(
-                    (a, b) =>
-                      Math.hypot(a.x - targetIsl.x, a.y - targetIsl.y) -
-                      Math.hypot(b.x - targetIsl.x, b.y - targetIsl.y)
-                  )[0];
+                  let destIsl: IslandEntity | undefined;
+                  let bestDestSq = Infinity;
+                  for (let ii = 0; ii < islandsRef.current.length; ii++) {
+                    const cand = islandsRef.current[ii];
+                    const ddx = cand.x - targetIsl.x;
+                    const ddy = cand.y - targetIsl.y;
+                    const dSq = ddx * ddx + ddy * ddy;
+                    if (dSq < bestDestSq) {
+                      bestDestSq = dSq;
+                      destIsl = cand;
+                    }
+                  }
                   let rescueLine = '';
                   if (destIsl) {
-                    const passengers: RescueBoatEntity['passengers'] = strandedNpcs.map((wn) => ({
-                      id: wn.id,
-                      name: wn.name,
-                      color: wn.color,
-                      hatColor: wn.hatColor,
-                      role: wn.role,
-                      title: wn.title,
-                      specialty: wn.specialty,
-                      greeting: wn.greeting,
-                    }));
+                    const passengers: RescueBoatEntity['passengers'] = [];
+                    for (let spi = 0; spi < strandedNpcs.length; spi++) {
+                      const wn = strandedNpcs[spi];
+                      passengers.push({
+                        id: wn.id,
+                        name: wn.name,
+                        color: wn.color,
+                        hatColor: wn.hatColor,
+                        role: wn.role,
+                        title: wn.title,
+                        specialty: wn.specialty,
+                        greeting: wn.greeting,
+                      });
+                    }
                     if (hadVillage || passengers.length === 0) {
                       passengers.push({
                         name: `Colono de ${targetIsl.name}`,
@@ -12582,7 +15016,7 @@ export default function App() {
                   s.newspaper.unread = true;
                   pushRoomNewsArticleIfConnected(swallowArticle);
                   saveState(s);
-                  syncUi();
+                  uiDirtyRef.current = true;
                 }
               }
             }
@@ -12591,12 +15025,14 @@ export default function App() {
               const orbitAng = t.world * 0.25 + e.id;
               let avoidX = 0;
               let avoidY = 0;
-              for (const isl of islandsRef.current) {
+              for (let ii = 0; ii < enemyNearbyIslands.length; ii++) {
+                const isl = enemyNearbyIslands[ii];
                 const dxI = e.x - isl.x;
                 const dyI = e.y - isl.y;
-                const dI = Math.hypot(dxI, dyI) || 1;
                 const safeR = isl.radius + e.radius + 115;
-                if (dI < safeR) {
+                const dISq = dxI * dxI + dyI * dyI;
+                if (dISq < safeR * safeR) {
+                  const dI = Math.sqrt(dISq) || 1;
                   const strength = (safeR - dI) / safeR;
                   avoidX += (dxI / dI) * 260 * strength;
                   avoidY += (dyI / dI) * 260 * strength;
@@ -12607,17 +15043,25 @@ export default function App() {
             }
           } else if (e.isBandit) {
             if (!combatTargetEnemy && e.isThief && !e.stolenBag && !factionEffectiveProtected) {
-              const distToRaft = Math.hypot(raft.x - e.x, raft.y - e.y);
-              if (distToRaft <= halfRaft + e.radius + 16) {
+              const rDx = raft.x - e.x;
+              const rDy = raft.y - e.y;
+              const stealLimit = halfRaft + e.radius + 16;
+              if (rDx * rDx + rDy * rDy <= stealLimit * stealLimit) {
                 if (e.stealProgress === 0) {
                   sfx.stealAlert(s.sound);
                   pushPop(e.x, e.y - 24, '¡Intentando robar!', '#fde047');
                 }
-                e.stealProgress += dt;
+                e.stealProgress += enemyDt;
                 if (e.stealProgress >= 3.0) {
                   e.stealProgress = 0;
-                  const stealOptions: ResourceKey[] = ['mad', 'cht', 'oro'];
-                  const chosen = stealOptions.find((k) => s.resources[k] >= 2) || 'mad';
+                  let chosen: ResourceKey = 'mad';
+                  for (let si = 0; si < STEAL_RESOURCE_OPTIONS.length; si++) {
+                    const rk = STEAL_RESOURCE_OPTIONS[si];
+                    if (s.resources[rk] >= 2) {
+                      chosen = rk;
+                      break;
+                    }
+                  }
                   const amt = Math.min(3, Math.max(1, s.resources[chosen]));
                   s.resources[chosen] = Math.max(0, s.resources[chosen] - amt);
                   e.stolenBag = { key: chosen, amount: amt };
@@ -12626,17 +15070,21 @@ export default function App() {
                   showToast(`¡Un bandido robó ${amt} ${chosen.toUpperCase()} de tu navío!`);
                 }
               } else {
-                e.stealProgress = Math.max(0, e.stealProgress - dt * 1.5);
+                e.stealProgress = Math.max(0, e.stealProgress - enemyDt * 1.5);
               }
             }
 
-            const pirateSteer = computePirateHumanAi(e, dt, {
+            const workerNearbyAllies = workerFresh
+              ? combatWorkerRef.current?.getNearbyAlliesCount(e.id)
+              : undefined;
+            const pirateSteer = computePirateHumanAi(e, enemyDt, {
               pl,
               targetPos: combatTargetEnemy ? { x: combatTargetEnemy.x, y: combatTargetEnemy.y } : null,
               raft,
               halfRaft,
               protectedNow: factionEffectiveProtected,
               allEnemies: enemiesRef.current,
+              nearbyAlliesHint: workerNearbyAllies,
               state: s,
               worldTime: t.world,
             });
@@ -12647,7 +15095,7 @@ export default function App() {
               pushComic(e.name, pirateSteer.barkText, e.x, e.y - 10, pirateSteer.barkColor || '#fca5a5');
             }
           } else {
-            const monsterSteer = computeSeaMonsterAi(e, dt, {
+            const monsterSteer = computeSeaMonsterAi(e, enemyDt, {
               pl,
               targetPos: combatTargetEnemy ? { x: combatTargetEnemy.x, y: combatTargetEnemy.y } : null,
               raft,
@@ -12664,7 +15112,7 @@ export default function App() {
 
           const dxE = targetX - e.x;
           const dyE = targetY - e.y;
-          const dist = Math.hypot(dxE, dyE) || 1;
+          const distSq = dxE * dxE + dyE * dyE;
           const stopDist =
             e.kind === 'bandit_gunner' && !factionEffectiveProtected && e.aiState !== 'flank' && e.aiState !== 'flee'
               ? 185
@@ -12673,27 +15121,31 @@ export default function App() {
           if (ccLocked) {
             e.vx = 0;
             e.vy = 0;
-          } else if (dist > stopDist) {
+          } else if (distSq > stopDist * stopDist) {
+            const dist = Math.sqrt(distSq) || 1;
             const leviSpd = e.swallowTargetIslandId ? 76 : 42;
             const spd = (e.isLeviathan && !e.provoked ? leviSpd : e.speed) * aiSpeedMult;
             e.vx = (dxE / dist) * spd;
             e.vy = (dyE / dist) * spd;
-            e.x += e.vx * dt;
-            e.y += e.vy * dt;
+            e.x += e.vx * enemyDt;
+            e.y += e.vy * enemyDt;
           }
 
           if (e.bountyId) {
-            const pb = s.pirateBounties.find((b) => b.id === e.bountyId);
-            if (pb) {
-              pb.targetX = e.x;
-              pb.targetY = e.y;
+            for (let bi = 0; bi < s.pirateBounties.length; bi++) {
+              const pb = s.pirateBounties[bi];
+              if (pb.id === e.bountyId) {
+                pb.targetX = e.x;
+                pb.targetY = e.y;
+                break;
+              }
             }
           }
 
           if (e.isAquatic) {
             if (!(e.isLeviathan && e.swallowTargetIslandId)) {
               const pad = e.isLeviathan && !e.provoked ? e.radius + 65 : e.radius + 4;
-              const boundedMonster = resolveIslandBoundary(e.x, e.y, pad, islandsRef.current);
+              const boundedMonster = resolveNearbyIslandBoundary(e.x, e.y, pad);
               e.x = boundedMonster.x;
               e.y = boundedMonster.y;
             }
@@ -12750,7 +15202,7 @@ export default function App() {
             }
           } else {
             // Island Faction Access Enforcement for AI units (Marina/Gov cannot enter Pirate islands; Pirates cannot enter Marina/Gov islands; Nobody fights inside Neutral Safe Zones)
-            const accessRes = resolveIslandFactionAccessForEnemy(e, islandsRef.current);
+            const accessRes = resolveIslandFactionAccessForEnemy(e, enemyNearbyIslands);
             if (accessRes.blocked && accessRes.island && e.cd <= 0) {
               if (accessRes.blockedByControl === 'marina_gov' && myFaction === 'pirate') {
                 e.cd = 1.6;
@@ -12775,11 +15227,13 @@ export default function App() {
               }
             }
 
-            e.onLand = islandsRef.current.some((isl) => pointInIsland(e.x, e.y, isl));
+            e.onLand = Boolean(findIslandContainingPoint(e.x, e.y));
             if (e.isBandit && !combatTargetEnemy) {
               if (!e.onLand && !e.boardedRaft) {
-                const distToHull = Math.hypot(e.x - raft.x, e.y - raft.y);
-                if (distToHull <= halfRaft + e.radius + 14 && !s.raft.damagedMode && !playerInSafeZone) {
+                const hDx = e.x - raft.x;
+                const hDy = e.y - raft.y;
+                const boardR = halfRaft + e.radius + 14;
+                if (hDx * hDx + hDy * hDy <= boardR * boardR && !s.raft.damagedMode && !playerInSafeZone) {
                   // Realistic Pirate Boarding: Anchor boat alongside hull and step onto deck!
                   const ang = Math.atan2(raft.y - e.y, raft.x - e.x);
                   e.parkedBoat = { x: e.x, y: e.y, angle: ang };
@@ -12801,7 +15255,10 @@ export default function App() {
                 }
               } else if (e.boardedRaft) {
                 // If player moves far off the raft onto land, unboard cleanly
-                if (Math.hypot(e.x - raft.x, e.y - raft.y) > halfRaft + 70) {
+                const uDx = e.x - raft.x;
+                const uDy = e.y - raft.y;
+                const unboardR = halfRaft + 70;
+                if (uDx * uDx + uDy * uDy > unboardR * unboardR) {
                   e.boardedRaft = false;
                   e.parkedBoat = null;
                 }
@@ -12834,7 +15291,7 @@ export default function App() {
               e.y,
               e.radius,
               compoundWallsRef.current,
-              islandsRef.current,
+              enemyNearbyIslands,
               s
             );
             if (eWallHit.collided) {
@@ -12844,15 +15301,14 @@ export default function App() {
           }
 
           // Repel enemies gently outside 94px of any standing friendly Santuario/Cuartel/Bunker safe dome
-          for (const st of s.islandStructures) {
-            if (!isBotStructureFriendly(st, s)) continue;
-            if (st.hp !== undefined && st.hp <= 0) continue;
-            if (st.kind !== 'shelter' && st.kind !== 'hq' && st.kind !== 'nuclear_bunker') continue;
+          for (let fi = 0; fi < friendlySafeDomes.length; fi++) {
+            const st = friendlySafeDomes[fi];
             const sdx = e.x - st.x;
             const sdy = e.y - st.y;
-            const sd = Math.hypot(sdx, sdy) || 1;
             const domeR = 94 + e.radius;
-            if (sd < domeR) {
+            const sdSq = sdx * sdx + sdy * sdy;
+            if (sdSq < domeR * domeR) {
+              const sd = Math.sqrt(sdSq) || 1;
               e.x = st.x + (sdx / sd) * domeR;
               e.y = st.y + (sdy / sd) * domeR;
             }
@@ -12869,16 +15325,20 @@ export default function App() {
           ) {
             const dxHome = e.x - e.homeX;
             const dyHome = e.y - e.homeY;
-            const dHome = Math.hypot(dxHome, dyHome);
-            if (dHome > e.territoryRadius) {
+            const dHomeSq = dxHome * dxHome + dyHome * dyHome;
+            const terrSq = e.territoryRadius * e.territoryRadius;
+            if (dHomeSq > terrSq) {
+              const dHome = Math.sqrt(dHomeSq) || 1;
               e.x = e.homeX + (dxHome / dHome) * e.territoryRadius;
               e.y = e.homeY + (dyHome / dHome) * e.territoryRadius;
             }
-            playerInsideBossTerritory =
-              Math.hypot(pl.x - e.homeX, pl.y - e.homeY) <= e.territoryRadius;
+            const plHomeDx = pl.x - e.homeX;
+            const plHomeDy = pl.y - e.homeY;
+            playerInsideBossTerritory = plHomeDx * plHomeDx + plHomeDy * plHomeDy <= terrSq;
           }
 
-          const stillInSafe = enemyInSafeZone || isPointInSanctuaryOrSafeZone(e.x, e.y);
+          const stillInSafe =
+            enemyInSafeZone || (!ccLocked && e.cd <= 0 && isInSanctuaryOrSafeDomeFast(e.x, e.y));
 
           // Ranged Attacks & Marina Rank / Gov Agent Specials (vs hostile faction enemy OR vs player)
           const hasMarinaOrGovSpecial =
@@ -12891,7 +15351,7 @@ export default function App() {
             !stillInSafe &&
             (combatTargetEnemy || (myFaction !== 'revolutionary' && !marinaPassiveToPlayer && !factionEffectiveProtected && playerInsideBossTerritory)) &&
             (e.kind === 'bandit_gunner' || e.rangedShotKind || hasMarinaOrGovSpecial) &&
-            dist < 340 &&
+            distSq < 115600 &&
             e.cd <= 0
           ) {
             const tx = combatTargetEnemy ? combatTargetEnemy.x : pl.x;
@@ -12900,8 +15360,8 @@ export default function App() {
 
             if (e.kind === 'marine_admiral') {
               e.cd = 1.9;
-              const colors = ['#38bdf8', '#f97316', '#fde047'];
-              [-0.17, 0, 0.17].forEach((offset, bIdx) => {
+              for (let bIdx = 0; bIdx < ADMIRAL_SHOT_OFFSETS.length; bIdx++) {
+                const offset = ADMIRAL_SHOT_OFFSETS[bIdx];
                 projectilesRef.current.push({
                   id: eid++,
                   fromPlayer: false,
@@ -12914,13 +15374,14 @@ export default function App() {
                   vy: Math.sin(ang + offset) * 320,
                   dmg: Math.round(e.dmg * 0.9),
                   life: 1.55,
-                  color: colors[bIdx],
+                  color: ADMIRAL_SHOT_COLORS[bIdx],
                 });
-              });
+              }
               pushPop(e.x, e.y - 24, '❄️🌋✨ ¡Justicia Elemental!', '#fde047');
             } else if (e.kind === 'marine_fleet_admiral') {
               e.cd = 1.75;
-              [-0.22, -0.07, 0.07, 0.22].forEach((offset) => {
+              for (let bIdx = 0; bIdx < FLEET_ADMIRAL_OFFSETS.length; bIdx++) {
+                const offset = FLEET_ADMIRAL_OFFSETS[bIdx];
                 projectilesRef.current.push({
                   id: eid++,
                   fromPlayer: false,
@@ -12935,11 +15396,12 @@ export default function App() {
                   life: 1.6,
                   color: '#facc15',
                 });
-              });
+              }
               pushPop(e.x, e.y - 24, '⚓ ¡Salva Absoluta!', '#facc15');
             } else if (e.kind === 'marine_vice_admiral') {
               e.cd = 1.85;
-              [-0.08, 0.08].forEach((offset) => {
+              for (let bIdx = 0; bIdx < VICE_ADMIRAL_OFFSETS.length; bIdx++) {
+                const offset = VICE_ADMIRAL_OFFSETS[bIdx];
                 projectilesRef.current.push({
                   id: eid++,
                   fromPlayer: false,
@@ -12954,10 +15416,10 @@ export default function App() {
                   life: 1.45,
                   color: '#38bdf8',
                 });
-              });
+              }
             } else if (e.kind === 'gov_agent') {
               e.cd = 1.5;
-              if (dist > 95) {
+              if (distSq > 9025) {
                 e.x += Math.cos(ang) * 44;
                 e.y += Math.sin(ang) * 44;
                 pushPop(e.x, e.y - 20, '🕶️ ¡Soru!', '#fbbf24');
@@ -13011,34 +15473,40 @@ export default function App() {
             !stillInSafe &&
             combatTargetEnemy &&
             combatTargetEnemy.hp > 0 &&
-            Math.hypot(combatTargetEnemy.x - e.x, combatTargetEnemy.y - e.y) <= e.radius + combatTargetEnemy.radius + 16 &&
             e.cd <= 0
           ) {
-            e.cd = 1.05;
-            combatTargetEnemy.hp -= e.dmg;
-            syncRoomEnemyDamage(combatTargetEnemy, e.dmg);
-            combatTargetEnemy.hitT = 0.14;
-            combatTargetEnemy.provoked = true;
-            pushPop(
-              combatTargetEnemy.x,
-              combatTargetEnemy.y - 18,
-              `-${e.dmg}`,
-              myFaction === 'marina_gov' ? '#60a5fa' : myFaction === 'pirate' ? '#fb7185' : '#a855f7'
-            );
-            if (Math.hypot(e.x - pl.x, e.y - pl.y) < 520) sfx.hit(s.sound);
-            if (t.factionSkirmishLogCd <= 0) {
-              t.factionSkirmishLogCd = 24;
-              logWorldEvent(
-                s,
-                myFaction === 'marina_gov' || getEnemyFaction(combatTargetEnemy) === 'marina_gov' ? 'marina' : 'combat',
-                `Choque entre facciones: ${e.name} combatió contra ${combatTargetEnemy.name}`
+            const cDx = combatTargetEnemy.x - e.x;
+            const cDy = combatTargetEnemy.y - e.y;
+            const cReach = e.radius + combatTargetEnemy.radius + 16;
+            if (cDx * cDx + cDy * cDy <= cReach * cReach) {
+              e.cd = 1.05;
+              combatTargetEnemy.hp -= e.dmg;
+              syncRoomEnemyDamage(combatTargetEnemy, e.dmg);
+              combatTargetEnemy.hitT = 0.14;
+              combatTargetEnemy.provoked = true;
+              pushPop(
+                combatTargetEnemy.x,
+                combatTargetEnemy.y - 18,
+                `-${e.dmg}`,
+                myFaction === 'marina_gov' ? '#60a5fa' : myFaction === 'pirate' ? '#fb7185' : '#a855f7'
               );
+              if (distToPlSq < 270400) sfx.hit(s.sound);
+              if (t.factionSkirmishLogCd <= 0) {
+                t.factionSkirmishLogCd = 24;
+                logWorldEvent(
+                  s,
+                  myFaction === 'marina_gov' || getEnemyFaction(combatTargetEnemy) === 'marina_gov' ? 'marina' : 'combat',
+                  `Choque entre facciones: ${e.name} combatió contra ${combatTargetEnemy.name}`
+                );
+              }
             }
           }
 
           // Small monsters CANNOT hurt player while player is standing aboard the raft!
           const blockedByRaftDeck = e.isAquatic && !e.isLargeMonster && pl.onRaft;
-          const distToPl = Math.hypot(pl.x - e.x, pl.y - e.y);
+          const meleeReach = e.radius + 15;
+          const currPlDx = pl.x - e.x;
+          const currPlDy = pl.y - e.y;
           if (
             !ccLocked &&
             !stillInSafe &&
@@ -13048,7 +15516,7 @@ export default function App() {
             !factionEffectiveProtected &&
             !blockedByRaftDeck &&
             (!e.isLeviathan || e.provoked) &&
-            distToPl <= e.radius + 15 &&
+            currPlDx * currPlDx + currPlDy * currPlDy <= meleeReach * meleeReach &&
             e.cd <= 0 &&
             pl.invT <= 0
           ) {
@@ -13090,7 +15558,7 @@ export default function App() {
                   );
                   break;
                 }
-                syncUi();
+                uiDirtyRef.current = true;
               }
             }
           }
@@ -13115,7 +15583,7 @@ export default function App() {
             multiplayerClientRef.current?.sendRoomEnemyPositions(posUpdates);
           }
           const nowMs = performance.now();
-          if (nowMs - lastRoomEnemySyncCheckAtRef.current >= 900) {
+          if (nowMs - lastRoomEnemySyncCheckAtRef.current >= 250) {
             lastRoomEnemySyncCheckAtRef.current = nowMs;
             const toRegister = roomEnemiesCoordRef.current.collectUnsyncedNearbyEnemies(
               enemiesRef.current,
@@ -13129,6 +15597,40 @@ export default function App() {
           }
         }
 
+        // Throttled background AI cache step for nearest active threat (3.2s cadence, zero render cost)
+        const nowAiMs = performance.now();
+        if (
+          enemiesRef.current.length > 0 &&
+          nowAiMs - lastBgAiCacheAtRef.current >= 3200
+        ) {
+          lastBgAiCacheAtRef.current = nowAiMs;
+          let nearestThreat: EnemyEntity | null = null;
+          let nearestD2 = 950 * 950;
+          for (const en of enemiesRef.current) {
+            if (en.hp <= 0) continue;
+            const d2 = (en.x - pl.x) * (en.x - pl.x) + (en.y - pl.y) * (en.y - pl.y);
+            if (d2 < nearestD2) {
+              nearestD2 = d2;
+              nearestThreat = en;
+            }
+          }
+          if (nearestThreat && gameAdapterRef.current) {
+            const c = getChunkCoords(pl.x, pl.y);
+            void gameAdapterRef.current.stepEntityAiHybrid(
+              nearestThreat.syncId || nearestThreat.kind,
+              {
+                day: s.dayCount,
+                weather: weatherRef.current,
+                x: nearestThreat.x,
+                y: nearestThreat.y,
+                kind: nearestThreat.kind,
+              },
+              16,
+              { priority: 'high', sectorKey: `${c.cx},${c.cy}` }
+            );
+          }
+        }
+
         // Physical World Pirate Bot Ships & Sabo (Alba Libre) simulation
         safeSubsystemRun(undefined, () => {
           const isRoomBotSync = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
@@ -13136,21 +15638,85 @@ export default function App() {
             !isRoomBotSync || multiplayerClientRef.current?.isRoomBotLeader() !== false;
 
           if (!isBotLeader) {
+            botShipsDtAccRef.current = 0;
             roomWorldSyncRef.current.interpolateNonLeaderBots(
               worldBotShipsRef.current.getShips(),
               dt
             );
           } else {
-            const botStep = worldBotShipsRef.current.step(
-              dt,
-              s,
-              pl.x,
-              pl.y,
-              enemiesRef.current,
-              islandsRef.current,
-              raftRef.current,
-              weatherRef.current
-            );
+            botShipsDtAccRef.current += dt;
+            const botShipsList = worldBotShipsRef.current.getShips();
+            let hasNearOrActiveBotShip = botShipsList.length === 0;
+            const botNearSq = 1960000; // 1400^2
+            const camBotX = camRef.current.x;
+            const camBotY = camRef.current.y;
+            for (let bsi = 0; bsi < botShipsList.length; bsi++) {
+              const bs = botShipsList[bsi];
+              if (bs.combatTargetPlayer || bs.hitT > 0) {
+                hasNearOrActiveBotShip = true;
+                break;
+              }
+              const bx =
+                (bs.onLand || bs.garrisoned) && bs.landAnchorX !== undefined ? bs.landAnchorX : bs.x;
+              const by =
+                (bs.onLand || bs.garrisoned) && bs.landAnchorY !== undefined ? bs.landAnchorY : bs.y;
+              const plDx = bx - pl.x;
+              const plDy = by - pl.y;
+              if (plDx * plDx + plDy * plDy <= botNearSq) {
+                hasNearOrActiveBotShip = true;
+                break;
+              }
+              const cmDx = bx - camBotX;
+              const cmDy = by - camBotY;
+              if (cmDx * cmDx + cmDy * cmDy <= botNearSq) {
+                hasNearOrActiveBotShip = true;
+                break;
+              }
+            }
+            const botStride = adaptiveProfile.botTickStride;
+            const shouldStepBotShips = hasNearOrActiveBotShip
+              ? !lowOverheadActive || simTick % Math.max(2, botStride) === 0
+              : simTick % Math.max(2, botStride) === 0;
+            if (shouldStepBotShips) {
+              const botDt = botShipsDtAccRef.current;
+              botShipsDtAccRef.current = 0;
+              const botStep = worldBotShipsRef.current.step(
+                botDt,
+                s,
+                pl.x,
+                pl.y,
+                enemiesRef.current,
+                islandsRef.current,
+                raftRef.current,
+                weatherRef.current,
+                () => eid++,
+                playerInSafeZone,
+                workerFresh ? combatWorkerRef.current?.getBotTargetsMap() : undefined,
+                enemiesById
+              );
+            if (botStep.projectiles && botStep.projectiles.length > 0) {
+              for (const bProj of botStep.projectiles) {
+                projectilesRef.current.push(bProj);
+                explosionsRef.current.push({
+                  x: bProj.x,
+                  y: bProj.y,
+                  radius: 14,
+                  life: 0.22,
+                  maxLife: 0.22,
+                  color: 'rgba(251, 146, 60, 0.55)',
+                });
+              }
+            }
+            if (botStep.cannonAlerts && botStep.cannonAlerts.length > 0) {
+              const nowMs = performance.now();
+              for (const cAl of botStep.cannonAlerts) {
+                pushPop(cAl.x, cAl.y - 26, '💣 ¡Fuego Hostil!', '#fb7185');
+              }
+              if (nowMs - lastBotCannonWarnAtRef.current >= 5500) {
+                lastBotCannonWarnAtRef.current = nowMs;
+                showToast(`⚔️ ${botStep.cannonAlerts[0].botName} abrió fuego contra tu navío`);
+              }
+            }
             if (botStep.clanJoinedEvents.length > 0 || botStep.clanLeftEvents.length > 0) {
               for (const ev of botStep.clanJoinedEvents) {
                 showToast(`🤝 [${ev.clanTag}] ${ev.botName} decidió unirse a tu clan por voluntad propia`);
@@ -13191,7 +15757,7 @@ export default function App() {
             }
             if (botStep.playerHitEvents && botStep.playerHitEvents.length > 0) {
               for (const pHit of botStep.playerHitEvents) {
-                if (pl.invT > 0 || pl.inShelter || isPointInSanctuaryOrSafeZone(pl.x, pl.y)) continue;
+                if (pl.invT > 0 || pl.inShelter || playerInSafeZone) continue;
                 if (barrierActiveRef.current) {
                   emitBarrierBlockFeedback(pl.x, pl.y);
                   continue;
@@ -13232,6 +15798,28 @@ export default function App() {
                     : `⚔️ ${sEv.botName.split(' ')[0]} ataca base`,
                   sEv.destroyed ? '#f43f5e' : '#fb923c'
                 );
+                if (isRoomBotSync) {
+                  let matchedSt: IslandStructure | undefined;
+                  for (let si = 0; si < s.islandStructures.length; si++) {
+                    if (s.islandStructures[si].id === sEv.structureId) {
+                      matchedSt = s.islandStructures[si];
+                      break;
+                    }
+                  }
+                  roomTeamAgentRef.current.publishWorldDelta(multiplayerClientRef.current, {
+                    id: sEv.structureId,
+                    kind: 'structure',
+                    islandId: sEv.islandId,
+                    x: sEv.x,
+                    y: sEv.y,
+                    hp: sEv.destroyed ? 0 : Math.round(matchedSt?.hp ?? 180),
+                    maxHp: Math.round(matchedSt?.maxHp ?? 220),
+                    depleted: sEv.destroyed,
+                    structureKind: sEv.structureKind,
+                    structureLevel: matchedSt?.level ?? 1,
+                    updatedBy: sEv.botName,
+                  });
+                }
                 if (sEv.destroyed) {
                   showToast(`🏴‍☠️ ${sEv.botName} destruyó tu ${sEv.structureKind} en ${sEv.islandName}!`);
                   uiDirtyRef.current = true;
@@ -13279,26 +15867,41 @@ export default function App() {
                 if (rEv.destroyed) uiDirtyRef.current = true;
               }
             }
-            if (isRoomBotSync && roomWorldSyncRef.current.shouldPublishBotSync()) {
-              multiplayerClientRef.current?.syncRoomBots(worldBotShipsRef.current.getSyncRecords());
+            const botStateChanged =
+              botStep.builtStructures.length > 0 ||
+              botStep.structureDamageEvents.length > 0 ||
+              botStep.combatKillEvents.length > 0 ||
+              botStep.clanJoinedEvents.length > 0 ||
+              botStep.clanLeftEvents.length > 0 ||
+              botStep.marinaIncidentEvents.length > 0 ||
+              botStep.marinaNodeRaidEvents.length > 0;
+            if (isRoomBotSync && roomWorldSyncRef.current.shouldPublishBotSync(200, botStateChanged)) {
+              const botRecs = worldBotShipsRef.current.getSyncRecords();
+              multiplayerClientRef.current?.syncRoomBots(botRecs, botStateChanged);
+            }
             }
           }
-          const hostileDefOut = stepHostileStructureDefenses(
-            dt,
-            s,
-            pl.x,
-            pl.y,
-            raftRef.current.x,
-            raftRef.current.y,
-            getRaftHalfSize(raftRef.current.level),
-            worldBotShipsRef.current.getActiveGarrisonedBotIds(),
-            () => eid++
-          );
-          for (const proj of hostileDefOut.projectiles) {
-            projectilesRef.current.push(proj);
-          }
-          for (const popEv of hostileDefOut.pops) {
-            pushPop(popEv.x, popEv.y, popEv.text, popEv.color);
+          hostileDefDtAccRef.current += dt;
+          if (simTick % 4 === 0 && s.islandStructures.length > 0) {
+            const hostileDefDt = hostileDefDtAccRef.current;
+            hostileDefDtAccRef.current = 0;
+            const hostileDefOut = stepHostileStructureDefenses(
+              hostileDefDt,
+              s,
+              pl.x,
+              pl.y,
+              raftRef.current.x,
+              raftRef.current.y,
+              getRaftHalfSize(raftRef.current.level),
+              worldBotShipsRef.current.getActiveGarrisonedBotIds(),
+              () => eid++
+            );
+            for (const proj of hostileDefOut.projectiles) {
+              projectilesRef.current.push(proj);
+            }
+            for (const popEv of hostileDefOut.pops) {
+              pushPop(popEv.x, popEv.y, popEv.text, popEv.color);
+            }
           }
         });
 
@@ -13317,13 +15920,25 @@ export default function App() {
         for (let bi = rescueBoatsRef.current.length - 1; bi >= 0; bi--) {
           const boat = rescueBoatsRef.current[bi];
           boat.life -= dt;
-          let destIsl = islandsRef.current.find((x) => x.id === boat.targetIslandId);
+          let destIsl: IslandEntity | undefined;
+          for (let ii = 0; ii < islandsRef.current.length; ii++) {
+            if (islandsRef.current[ii].id === boat.targetIslandId) {
+              destIsl = islandsRef.current[ii];
+              break;
+            }
+          }
           if (!destIsl && islandsRef.current.length > 0) {
-            destIsl = [...islandsRef.current].sort(
-              (a, b) =>
-                Math.hypot(a.x - boat.x, a.y - boat.y) -
-                Math.hypot(b.x - boat.x, b.y - boat.y)
-            )[0];
+            let bestDistSq = Infinity;
+            for (let ii = 0; ii < islandsRef.current.length; ii++) {
+              const cand = islandsRef.current[ii];
+              const ddx = cand.x - boat.x;
+              const ddy = cand.y - boat.y;
+              const dSq = ddx * ddx + ddy * ddy;
+              if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                destIsl = cand;
+              }
+            }
             if (destIsl) {
               boat.targetIslandId = destIsl.id;
               boat.targetIslandName = destIsl.name;
@@ -13336,27 +15951,36 @@ export default function App() {
           }
           const dxB = boat.targetX - boat.x;
           const dyB = boat.targetY - boat.y;
-          const distB = Math.hypot(dxB, dyB);
-          if (distB > 24 && boat.life > 0) {
+          const distBSq = dxB * dxB + dyB * dyB;
+          if (distBSq > 576 && boat.life > 0) {
+            const distB = Math.sqrt(distBSq) || 1;
             boat.angle = Math.atan2(dyB, dxB);
             const boatSpd = 98;
             boat.x += (dxB / distB) * boatSpd * dt;
             boat.y += (dyB / distB) * boatSpd * dt;
           } else {
             if (destIsl) {
-              boat.passengers.forEach((p, idx) => {
-                if (!p.role) return;
+              for (let idx = 0; idx < boat.passengers.length; idx++) {
+                const p = boat.passengers[idx];
+                if (!p.role) continue;
                 const offsetAng = (idx * 1.3) % (Math.PI * 2);
                 const nx = boat.targetX + Math.cos(offsetAng) * 26;
                 const ny = boat.targetY + Math.sin(offsetAng) * 26;
                 const npcId = p.id || `rescued_${boat.id}_${idx}`;
+                let discEntry: PersistentState['discoveredWorldNpcs'][number] | undefined;
+                for (let di = 0; di < s.discoveredWorldNpcs.length; di++) {
+                  if (s.discoveredWorldNpcs[di].id === npcId) {
+                    discEntry = s.discoveredWorldNpcs[di];
+                    break;
+                  }
+                }
                 worldNpcsRef.current.push({
                   id: npcId,
                   role: p.role,
                   name: p.name,
                   title: p.title || 'Sobreviviente Rescatado',
-                  islandId: destIsl!.id,
-                  islandName: destIsl!.name,
+                  islandId: destIsl.id,
+                  islandName: destIsl.name,
                   x: nx,
                   y: ny,
                   color: p.color,
@@ -13365,15 +15989,14 @@ export default function App() {
                   greeting:
                     p.greeting ||
                     `¡Gracias al cielo por el barco salvavidas! Apenas escapamos de ${boat.sourceIslandName}.`,
-                  discovered: s.discoveredWorldNpcs.some((d) => d.id === npcId),
+                  discovered: Boolean(discEntry),
                 });
-                const discEntry = s.discoveredWorldNpcs.find((d) => d.id === npcId);
                 if (discEntry) {
-                  discEntry.islandName = destIsl!.name;
+                  discEntry.islandName = destIsl.name;
                   discEntry.x = nx;
                   discEntry.y = ny;
                 }
-              });
+              }
               pushPop(
                 boat.targetX,
                 boat.targetY - 24,
@@ -13388,23 +16011,65 @@ export default function App() {
           }
         }
 
-        // Soft separation between enemies
-        for (let i = 0; i < enemiesRef.current.length; i++) {
-          for (let j = i + 1; j < enemiesRef.current.length; j++) {
-            const a = enemiesRef.current[i];
-            const b = enemiesRef.current[j];
-            const dx = b.x - a.x;
-            const dy = b.y - a.y;
-            const d = Math.hypot(dx, dy);
-            const minD = a.radius + b.radius + 6;
-            if (d > 0.001 && d < minD) {
-              const push = (minD - d) * 0.5;
-              const nx = (dx / d) * push;
-              const ny = (dy / d) * push;
-              a.x -= nx;
-              a.y -= ny;
-              b.x += nx;
-              b.y += ny;
+        // Soft separation between enemies (use Web Worker O(N) spatial-grid deltas when fresh; fallback to culled pair scan)
+        const enemySepList = enemiesRef.current;
+        const enemySepCount = enemySepList.length;
+        if (enemySepCount > 1) {
+          if (workerFresh && enemySepCount >= 6 && combatWorkerRef.current) {
+            for (let i = 0; i < enemySepCount; i++) {
+              const a = enemySepList[i];
+              if (a.hp <= 0) continue;
+              const sep = combatWorkerRef.current.getSeparationDelta(a.id);
+              if (sep) {
+                a.x += sep[0];
+                a.y += sep[1];
+              }
+            }
+          } else {
+            const camSepX = camRef.current.x;
+            const camSepY = camRef.current.y;
+            const farSepSq = 2560000; // 1600^2
+            for (let i = 0; i < enemySepCount; i++) {
+              const a = enemySepList[i];
+              if (a.hp <= 0) continue;
+              const aPlDx = a.x - pl.x;
+              const aPlDy = a.y - pl.y;
+              const aCamDx = a.x - camSepX;
+              const aCamDy = a.y - camSepY;
+              const aFar =
+                aPlDx * aPlDx + aPlDy * aPlDy > farSepSq &&
+                aCamDx * aCamDx + aCamDy * aCamDy > farSepSq;
+              if (aFar && (simTick + i) % 2 === 1) continue;
+              for (let j = i + 1; j < enemySepCount; j++) {
+                const b = enemySepList[j];
+                if (b.hp <= 0) continue;
+                const dx = b.x - a.x;
+                const dy = b.y - a.y;
+                const minD = a.radius + b.radius + 6;
+                if (dx > minD || dx < -minD || dy > minD || dy < -minD) continue;
+                if (aFar) {
+                  const bPlDx = b.x - pl.x;
+                  const bPlDy = b.y - pl.y;
+                  const bCamDx = b.x - camSepX;
+                  const bCamDy = b.y - camSepY;
+                  if (
+                    bPlDx * bPlDx + bPlDy * bPlDy > farSepSq &&
+                    bCamDx * bCamDx + bCamDy * bCamDy > farSepSq
+                  ) {
+                    continue;
+                  }
+                }
+                const dSq = dx * dx + dy * dy;
+                if (dSq >= minD * minD || dSq <= 0.000001) continue;
+                const d = Math.sqrt(dSq);
+                const push = (minD - d) * 0.5;
+                const nx = (dx / d) * push;
+                const ny = (dy / d) * push;
+                a.x -= nx;
+                a.y -= ny;
+                b.x += nx;
+                b.y += ny;
+              }
             }
           }
         }
@@ -13417,13 +16082,15 @@ export default function App() {
           p.life -= dt;
 
           let consumed = false;
-          if (isPointInSanctuaryOrSafeZone(p.x, p.y)) {
+          if (isInSanctuaryOrSafeDomeFast(p.x, p.y)) {
             consumed = true;
           } else if (p.fromPlayer) {
-            const remoteProjTargets = multiplayerClientRef.current?.getRemotePlayersForRender(0) || [];
+            const remoteProjTargets = frameRemotePlayers;
             for (const rp of remoteProjTargets) {
-              if (Math.hypot(rp.x - p.x, rp.y - p.y) <= 18) {
-                if (isPointInSanctuaryOrSafeZone(rp.x, rp.y)) {
+              const rpDx = rp.x - p.x;
+              const rpDy = rp.y - p.y;
+              if (rpDx * rpDx + rpDy * rpDy <= 324) {
+                if (isInSanctuaryOrSafeDomeFast(rp.x, rp.y)) {
                   consumed = true;
                   break;
                 }
@@ -13460,8 +16127,11 @@ export default function App() {
             if (!consumed) {
               for (let j = enemiesRef.current.length - 1; j >= 0; j--) {
               const e = enemiesRef.current[j];
-              if (Math.hypot(e.x - p.x, e.y - p.y) <= e.radius + 10) {
-                if (isPointInSanctuaryOrSafeZone(e.x, e.y)) {
+              const hitR = e.radius + 10;
+              const pDx = e.x - p.x;
+              const pDy = e.y - p.y;
+              if (pDx * pDx + pDy * pDy <= hitR * hitR) {
+                if (isInSanctuaryOrSafeDomeFast(e.x, e.y)) {
                   consumed = true;
                   break;
                 }
@@ -13516,8 +16186,10 @@ export default function App() {
                   bShip.onLand || bShip.garrisoned
                     ? 20
                     : getRaftHalfSize(bShip.raftLevel) * 0.68 + 10;
-                if (Math.hypot(bx - p.x, by - p.y) <= bRadius) {
-                  if (isPointInSanctuaryOrSafeZone(bx, by)) {
+                const bDx = bx - p.x;
+                const bDy = by - p.y;
+                if (bDx * bDx + bDy * bDy <= bRadius * bRadius) {
+                  if (isInSanctuaryOrSafeDomeFast(bx, by)) {
                     consumed = true;
                     break;
                   }
@@ -13574,7 +16246,7 @@ export default function App() {
                 }
               }
             }
-            if (!consumed && !isPointInSanctuaryOrSafeZone(p.x, p.y)) {
+            if (!consumed) {
               const botStructHit = damageEnemyBotStructure(s, p.x, p.y, 14, p.dmg);
               if (botStructHit.blockedFriendly && botStructHit.structure) {
                 pushPop(botStructHit.structure.x, botStructHit.structure.y - 20, '🤝 Aliado', '#34d399');
@@ -13607,11 +16279,22 @@ export default function App() {
               }
             }
             if (!consumed) {
-              for (const isl of islandsRef.current) {
-                if (Math.hypot(isl.x - p.x, isl.y - p.y) > isl.radius + 45) continue;
+              const projIslands = collectNearbyChunkIslandsInto(
+                p.x,
+                p.y,
+                1,
+                projNearbyIslandsScratchRef.current
+              );
+              for (const isl of projIslands) {
+                const prR = isl.radius + 45;
+                const prDx = isl.x - p.x;
+                const prDy = isl.y - p.y;
+                if (prDx * prDx + prDy * prDy > prR * prR) continue;
                 for (const node of isl.nodes) {
                   if (node.depleted || node.kind !== 'radio_tower' || !node.isEnemyAntenna) continue;
-                  if (Math.hypot(node.x - p.x, node.y - p.y) <= 26) {
+                  const nDx = node.x - p.x;
+                  const nDy = node.y - p.y;
+                  if (nDx * nDx + nDy * nDy <= 676) {
                     const inRoomAntProj = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
                     const nextAntProjHp = node.hp - p.dmg;
                     node.hp = inRoomAntProj ? Math.max(1, nextAntProjHp) : nextAntProjHp;
@@ -13637,8 +16320,12 @@ export default function App() {
                         maxLife: 0.38,
                         color: 'rgba(244, 63, 94, 0.58)',
                       });
-                      for (const en of enemiesRef.current) {
-                        if (!en.provoked && Math.hypot(en.x - node.x, en.y - node.y) <= 1450) {
+                      for (let ei = 0; ei < enemiesRef.current.length; ei++) {
+                        const en = enemiesRef.current[ei];
+                        if (en.provoked) continue;
+                        const adx = en.x - node.x;
+                        const ady = en.y - node.y;
+                        if (adx * adx + ady * ady <= 2102500) {
                           en.alerted = false;
                           en.alertTimer = 0;
                         }
@@ -13704,7 +16391,10 @@ export default function App() {
             if (!consumed) {
               for (let j = animalsRef.current.length - 1; j >= 0; j--) {
                 const a = animalsRef.current[j];
-                if (Math.hypot(a.x - p.x, a.y - p.y) <= a.radius + 7) {
+                const aHitR = a.radius + 7;
+                const aDx = a.x - p.x;
+                const aDy = a.y - p.y;
+                if (aDx * aDx + aDy * aDy <= aHitR * aHitR) {
                   a.hitT = 0.12;
                   sfx.hit(s.sound);
                   pushPop(a.x, a.y - 14, `-${p.dmg}`, '#fca5a5');
@@ -13738,8 +16428,11 @@ export default function App() {
               const e = enemiesRef.current[j];
               if (e.id === p.sourceEnemyId || e.hp <= 0) continue;
               if (!areFactionsHostile(p.faction || 'pirate', getEnemyFaction(e), undefined, e.kind)) continue;
-              if (isPointInSanctuaryOrSafeZone(e.x, e.y)) continue;
-              if (Math.hypot(e.x - p.x, e.y - p.y) <= e.radius + 10) {
+              if (isInSanctuaryOrSafeDomeFast(e.x, e.y)) continue;
+              const eHitR = e.radius + 10;
+              const eDx = e.x - p.x;
+              const eDy = e.y - p.y;
+              if (eDx * eDx + eDy * eDy <= eHitR * eHitR) {
                 e.hp -= p.dmg;
                 syncRoomEnemyDamage(e, p.dmg);
                 e.hitT = 0.12;
@@ -13750,18 +16443,51 @@ export default function App() {
                 break;
               }
             }
+            const plProjDx = pl.x - p.x;
+            const plProjDy = pl.y - p.y;
+            const hitPlayerBody = plProjDx * plProjDx + plProjDy * plProjDy <= 256;
+            const raftHullHitR = Math.max(20, getRaftHalfSize(raft.level) * 0.65);
+            const rProjDx = raft.x - p.x;
+            const rProjDy = raft.y - p.y;
+            const hitRaftHull =
+              !hitPlayerBody &&
+              p.kind === 'enemy_shot' &&
+              (pl.onRaft || pl.piloting) &&
+              !(s.raft.damagedMode && s.raft.level < 7) &&
+              rProjDx * rProjDx + rProjDy * rProjDy <= raftHullHitR * raftHullHitR;
+
             if (
               !consumed &&
               p.sourceEnemyId !== -99 &&
               p.faction !== 'revolutionary' &&
               !protectedNow &&
               !playerInSafeZone &&
-              Math.hypot(pl.x - p.x, pl.y - p.y) <= 16 &&
-              pl.invT <= 0
+              ((hitPlayerBody && pl.invT <= 0) || hitRaftHull)
             ) {
               if (barrierActiveRef.current) {
                 consumed = true;
-                emitBarrierBlockFeedback(pl.x, pl.y);
+                emitBarrierBlockFeedback(hitRaftHull ? raft.x : pl.x, hitRaftHull ? raft.y : pl.y);
+              } else if (hitRaftHull) {
+                const shieldMult =
+                  (s.craftedTech.includes('tech_escudo') ? 0.6 : 1) *
+                  (hasWarshipPassive(s, 'wp_blindaje_titanio') ? 0.8 : 1) *
+                  (1 - Math.min(0.48, (s.raft.shieldLevel || 0) * 0.12));
+                const hullDmg = Math.max(2, Math.round(p.dmg * shieldMult * perf.defenseMult));
+                s.raft.hp = Math.max(0, s.raft.hp - hullDmg);
+                raft.hp = s.raft.hp;
+                t.shake = Math.max(t.shake, 0.45);
+                sfx.hurt(s.sound);
+                pushPop(raft.x, raft.y - 24, `-${hullDmg} Casco`, '#fb923c');
+                if (s.raft.hp <= 0) {
+                  s.raft.damagedMode = true;
+                  raft.damagedMode = true;
+                  showToast(
+                    s.raft.level >= 7
+                      ? '¡Buque de Guerra averiado por fuego enemigo! Repara el casco'
+                      : '¡Fuego enemigo dañó tu navío! Repara el casco'
+                  );
+                }
+                consumed = true;
               } else {
                 const hakiDef = getHakiBonuses(s);
                 if (hakiDef.dodgeChance > 0 && Math.random() < hakiDef.dodgeChance) {
@@ -13805,23 +16531,67 @@ export default function App() {
           }
         }
 
+        const maxSlashFx = Math.min(
+          adaptiveProfile.maxSlashes,
+          lowOverheadActive || s.settings?.graphicsQuality === 'bajo' ? 10 : 16
+        );
+        const maxExpFx = Math.min(
+          adaptiveProfile.maxExplosions,
+          lowOverheadActive || s.settings?.graphicsQuality === 'bajo' ? 10 : 14
+        );
+        const maxSplashFx = Math.min(
+          adaptiveProfile.maxSplashes,
+          lowOverheadActive || s.settings?.graphicsQuality === 'bajo' ? 12 : 18
+        );
         for (let i = slashesRef.current.length - 1; i >= 0; i--) {
           slashesRef.current[i].life -= dt;
           if (slashesRef.current[i].life <= 0) slashesRef.current.splice(i, 1);
+        }
+        if (slashesRef.current.length > maxSlashFx) {
+          slashesRef.current.splice(0, slashesRef.current.length - maxSlashFx);
         }
         for (let i = explosionsRef.current.length - 1; i >= 0; i--) {
           explosionsRef.current[i].life -= dt;
           if (explosionsRef.current[i].life <= 0) explosionsRef.current.splice(i, 1);
         }
-        if (explosionsRef.current.length > 14) {
-          explosionsRef.current.splice(0, explosionsRef.current.length - 14);
+        if (explosionsRef.current.length > maxExpFx) {
+          explosionsRef.current.splice(0, explosionsRef.current.length - maxExpFx);
         }
         for (let i = splashesRef.current.length - 1; i >= 0; i--) {
           splashesRef.current[i].life -= dt;
           if (splashesRef.current[i].life <= 0) splashesRef.current.splice(i, 1);
         }
-        if (splashesRef.current.length > 18) {
-          splashesRef.current.splice(0, splashesRef.current.length - 18);
+        if (splashesRef.current.length > maxSplashFx) {
+          splashesRef.current.splice(0, splashesRef.current.length - maxSplashFx);
+        }
+        const fSess = fishingSessionRef.current;
+        if (fSess) {
+          const fDx = fSess.x - pl.x;
+          const fDy = fSess.y - pl.y;
+          if (fDx * fDx + fDy * fDy > 13225) {
+            fishingSessionRef.current = null;
+            pushPop(pl.x, pl.y - 20, '🎣 Sedal recogido', '#94a3b8');
+            uiDirtyRef.current = true;
+          } else {
+            fSess.timer += dt;
+            if (fSess.phase === 'waiting' && fSess.timer >= fSess.biteAt) {
+              fSess.phase = 'bite';
+              splashesRef.current.push({
+                x: fSess.x + 14,
+                y: fSess.y + 8,
+                maxRadius: 22,
+                life: 0.55,
+                maxLife: 0.55,
+              });
+              sfx.chest(s.sound);
+              pushPop(fSess.x, fSess.y - 28, '🐟 ¡PICÓ! Pulsa [E]', '#fde047');
+              uiDirtyRef.current = true;
+            } else if (fSess.timer >= fSess.expireAt) {
+              fishingSessionRef.current = null;
+              pushPop(fSess.x, fSess.y - 24, '💨 Se soltó el pez', '#94a3b8');
+              uiDirtyRef.current = true;
+            }
+          }
         }
         if (projectilesRef.current.length > 75) {
           projectilesRef.current.splice(0, projectilesRef.current.length - 75);
@@ -13843,28 +16613,60 @@ export default function App() {
         );
 
         t.uiSync += dt;
-        const shouldSyncUi = t.uiSync >= 0.22 || (uiDirtyRef.current && t.uiSync >= 0.08);
+        const shouldSyncUi = t.uiSync >= 0.55 || (uiDirtyRef.current && t.uiSync >= 0.08);
         if (shouldSyncUi) {
+          const wasDirtyUi = uiDirtyRef.current;
           t.uiSync = 0;
           uiDirtyRef.current = false;
-          const isl = islandsRef.current.find((x) => pointInIsland(pl.x, pl.y, x));
-          setCurrentIslandId(isl ? isl.id : null);
-          setCurrentIslandName(isl ? isl.name : null);
-          const vNode =
-            isl?.nodes.find(
-              (n) => n.kind === 'village' && !n.depleted && Math.hypot(n.x - pl.x, n.y - pl.y) <= 105
-            ) || null;
-          setNearbyVillage(vNode);
-          if (performance.now() >= captureAnimUntilRef.current) {
-            const nearAn =
-              animalsRef.current.find((a) => Math.hypot(a.x - pl.x, a.y - pl.y) <= 68) || null;
-            setNearbyAnimal(nearAn);
+          const isl = findIslandContainingPoint(pl.x, pl.y);
+          const nextIslId = isl ? isl.id : null;
+          const nextIslName = isl ? isl.name : null;
+          setCurrentIslandId((prev) => (prev === nextIslId ? prev : nextIslId));
+          setCurrentIslandName((prev) => (prev === nextIslName ? prev : nextIslName));
+          let vNode: IslandNode | null = null;
+          if (isl) {
+            for (let ni = 0; ni < isl.nodes.length; ni++) {
+              const n = isl.nodes[ni];
+              if (
+                n.kind === 'village' &&
+                !n.depleted &&
+                (n.x - pl.x) * (n.x - pl.x) + (n.y - pl.y) * (n.y - pl.y) <= 11025
+              ) {
+                vNode = n;
+                break;
+              }
+            }
           }
-          const nearWnpc =
-            worldNpcsRef.current.find((n) => Math.hypot(n.x - pl.x, n.y - pl.y) <= 78) || null;
+          setNearbyVillage((prev) => ((prev?.id ?? null) === (vNode?.id ?? null) ? prev : vNode));
+          if (performance.now() >= captureAnimUntilRef.current) {
+            let nearAn: AnimalEntity | null = null;
+            for (let ai = 0; ai < animalsRef.current.length; ai++) {
+              const a = animalsRef.current[ai];
+              if ((a.x - pl.x) * (a.x - pl.x) + (a.y - pl.y) * (a.y - pl.y) <= 4624) {
+                nearAn = a;
+                break;
+              }
+            }
+            setNearbyAnimal((prev) => ((prev?.id ?? null) === (nearAn?.id ?? null) ? prev : nearAn));
+          }
+          let nearWnpc: WorldNpcEntity | null = null;
+          for (let wni = 0; wni < worldNpcsRef.current.length; wni++) {
+            const n = worldNpcsRef.current[wni];
+            if ((n.x - pl.x) * (n.x - pl.x) + (n.y - pl.y) * (n.y - pl.y) <= 6084) {
+              nearWnpc = n;
+              break;
+            }
+          }
           if (nearWnpc) {
             nearWnpc.discovered = true;
-            if (!s.discoveredWorldNpcs.some((d) => d.id === nearWnpc.id)) {
+            let alreadyDisc = false;
+            for (let di = 0; di < s.discoveredWorldNpcs.length; di++) {
+              if (s.discoveredWorldNpcs[di].id === nearWnpc.id) {
+                alreadyDisc = true;
+                break;
+              }
+            }
+            if (!alreadyDisc) {
               s.discoveredWorldNpcs.push({
                 id: nearWnpc.id,
                 role: nearWnpc.role,
@@ -13875,9 +16677,9 @@ export default function App() {
               });
             }
           }
-          setNearbyWorldNpc(nearWnpc);
-          setDangerousWater(inDangerousWater);
-          setInShelter(pl.inShelter);
+          setNearbyWorldNpc((prev) => ((prev?.id ?? null) === (nearWnpc?.id ?? null) ? prev : nearWnpc));
+          setDangerousWater((prev) => (prev === inDangerousWater ? prev : inDangerousWater));
+          setInShelter((prev) => (prev === pl.inShelter ? prev : pl.inShelter));
           const nextInteract = computeInteractTarget();
           const stabilized = stabilizeInteractTransition(
             interactStableRef.current,
@@ -13895,12 +16697,14 @@ export default function App() {
           const nextCrewStatuses: Partial<
             Record<SurvivorId, { label: string; tone: CrewStatusTone }>
           > = {};
-          const activeSv = s.survivors.filter((sv) => sv.unlocked);
-          activeSv.forEach((sv, idx) => {
+          let activeIdx = 0;
+          for (let svi = 0; svi < s.survivors.length; svi++) {
+            const sv = s.survivors[svi];
+            if (!sv.unlocked) continue;
             const live = npcLiveStatesRef.current[sv.id];
             if (live?.rescuingPlayer) {
               nextCrewStatuses[sv.id] = { label: 'Rescatando', tone: 'swim' };
-            } else if (raft.damagedMode && idx === 0) {
+            } else if (raft.damagedMode && activeIdx === 0) {
               nextCrewStatuses[sv.id] = { label: 'Nadando', tone: 'swim' };
             } else if ((crewCooldownsRef.current[sv.id] || 0) > 0.12) {
               nextCrewStatuses[sv.id] = { label: 'Combate', tone: 'combat' };
@@ -13925,7 +16729,8 @@ export default function App() {
                             : 'Patrulla';
               nextCrewStatuses[sv.id] = { label: idleLabel, tone: 'patrol' };
             }
-          });
+            activeIdx++;
+          }
           setCrewStatuses((prev) => {
             const keys = Object.keys(nextCrewStatuses) as SurvivorId[];
             if (
@@ -13941,36 +16746,230 @@ export default function App() {
             return nextCrewStatuses;
           });
 
-          if (pl.piloting) setLocationLabel(`Timón · ${getShipClassName(raft.level)}`);
-          else if (pl.inShelter) setLocationLabel(`Refugio · ${isl?.name || 'Isla'}`);
-          else if (pl.onRaft) setLocationLabel(`Sobre ${getShipClassName(raft.level)}`);
-          else if (pl.onIsland)
-            setLocationLabel(
-              isl && getIslandFactionControl(isl) === 'neutral_safe'
-                ? `🕊 Zona Segura · ${isl.name}`
-                : `Isla: ${isl?.name || 'Tierra'}${isl?.cultureName ? ` (${isl.cultureEmblem || ''} ${isl.cultureName})` : ''}`
-            );
-          else setLocationLabel('🥽 Nadando');
+          const nextLocLabel = pl.piloting
+            ? `Timón · ${getShipClassName(raft.level)}`
+            : pl.inShelter
+              ? `Refugio · ${isl?.name || 'Isla'}`
+              : pl.onRaft
+                ? `Sobre ${getShipClassName(raft.level)}`
+                : pl.onIsland
+                  ? isl && getIslandFactionControl(isl) === 'neutral_safe'
+                    ? `🕊 Zona Segura · ${isl.name}`
+                    : `Isla: ${isl?.name || 'Tierra'}${isl?.cultureName ? ` (${isl.cultureEmblem || ''} ${isl.cultureName})` : ''}`
+                  : '🥽 Nadando';
+          setLocationLabel((prev) => (prev === nextLocLabel ? prev : nextLocLabel));
 
-          if (multiplayerClientRef.current?.isConnectedToRoom()) {
+          if (isRoomConnectedFrame) {
             proximityVoiceRef.current?.syncRemotePlayers(
               {
                 x: pl.x,
                 y: pl.y,
                 onSea: Boolean(pl.onRaft || pl.piloting || pl.swimming),
               },
-              multiplayerClientRef.current.getRemotePlayersForRender(0)
+              frameRemotePlayers
             );
           }
 
-          syncUi();
+          if (wasDirtyUi) {
+            syncUi();
+          } else if (!uiOverlayOpenRef.current) {
+            const nextHp = Math.ceil(s.hp);
+            const nextSt = Math.floor(s.st);
+            const nextRaftHp = Math.round(s.raft.hp);
+            const nextFame = Math.round(s.fame);
+            const nextThirst = Math.round(s.vitals.thirst);
+            const nextHunger = Math.round(s.vitals.hunger);
+            const nextSleep = Math.round(s.vitals.sleepiness);
+            const nextFatigue = Math.round(s.vitals.fatigue);
+            const nextMental = Math.round(s.vitals.mentalHealth);
+            const nextRad = Math.round(s.radiationExposure || 0);
+            const nextJam = Math.ceil(s.jammedTimer || 0);
+            const nextCurse = Math.ceil(s.devilFruitCurseTimer || 0);
+            const nextStealth = Math.ceil(s.stealthTimer || 0);
+            const nextReSec = randomEventRef.current.active
+              ? Math.ceil(randomEventRef.current.timer)
+              : 0;
+            const nextTier = distTierInfo.tier;
+            const nextEquippedItemId = s.hotbar[s.equippedSlot] || '';
+            const prevSig = lastPeriodicUiSigRef.current;
+            const r = s.resources;
+            const uiSigChanged =
+              !prevSig ||
+              prevSig.hp !== nextHp ||
+              prevSig.maxHp !== s.maxHp ||
+              prevSig.st !== nextSt ||
+              prevSig.maxSt !== s.maxSt ||
+              prevSig.raftHp !== nextRaftHp ||
+              prevSig.raftMaxHp !== s.raft.maxHp ||
+              prevSig.raftDamaged !== Boolean(s.raft.damagedMode) ||
+              prevSig.dayCount !== s.dayCount ||
+              prevSig.xp !== s.xp ||
+              prevSig.level !== s.level ||
+              prevSig.fame !== nextFame ||
+              prevSig.thirst !== nextThirst ||
+              prevSig.hunger !== nextHunger ||
+              prevSig.sleepiness !== nextSleep ||
+              prevSig.fatigue !== nextFatigue ||
+              prevSig.mentalHealth !== nextMental ||
+              prevSig.mood !== s.vitals.mood ||
+              prevSig.situationalState !== (s.vitals.situationalState || 'normal') ||
+              prevSig.radiation !== nextRad ||
+              prevSig.jammedSec !== nextJam ||
+              prevSig.curseSec !== nextCurse ||
+              prevSig.stealthSec !== nextStealth ||
+              prevSig.mad !== r.mad ||
+              prevSig.veg !== r.veg ||
+              prevSig.agu !== r.agu ||
+              prevSig.gui !== r.gui ||
+              prevSig.pez !== r.pez ||
+              prevSig.hie !== r.hie ||
+              prevSig.oro !== r.oro ||
+              prevSig.cht !== r.cht ||
+              prevSig.tec !== r.tec ||
+              prevSig.car !== r.car ||
+              prevSig.tit !== r.tit ||
+              prevSig.repelente !== s.consumables.repelente ||
+              prevSig.hamaca !== s.consumables.hamaca ||
+              prevSig.warActive !== warRef.current.active ||
+              prevSig.warRemaining !== warRef.current.remaining ||
+              prevSig.reActive !== randomEventRef.current.active ||
+              prevSig.reSec !== nextReSec ||
+              prevSig.unreadNews !== Boolean(s.newspaper.unread) ||
+              prevSig.tutorialStep !== s.tutorialStep ||
+              prevSig.tutorialDismissed !== Boolean(s.tutorialDismissed) ||
+              prevSig.islandsVisited !== s.stats.islandsVisited ||
+              prevSig.structsLen !== s.islandStructures.length ||
+              prevSig.survivorsLen !== s.survivors.length ||
+              prevSig.equippedItemId !== nextEquippedItemId ||
+              prevSig.equippedSlot !== s.equippedSlot ||
+              prevSig.distanceTier !== nextTier;
+            if (uiSigChanged) {
+              if (prevSig) {
+                prevSig.hp = nextHp;
+                prevSig.maxHp = s.maxHp;
+                prevSig.st = nextSt;
+                prevSig.maxSt = s.maxSt;
+                prevSig.raftHp = nextRaftHp;
+                prevSig.raftMaxHp = s.raft.maxHp;
+                prevSig.raftDamaged = Boolean(s.raft.damagedMode);
+                prevSig.dayCount = s.dayCount;
+                prevSig.xp = s.xp;
+                prevSig.level = s.level;
+                prevSig.fame = nextFame;
+                prevSig.thirst = nextThirst;
+                prevSig.hunger = nextHunger;
+                prevSig.sleepiness = nextSleep;
+                prevSig.fatigue = nextFatigue;
+                prevSig.mentalHealth = nextMental;
+                prevSig.mood = s.vitals.mood;
+                prevSig.situationalState = s.vitals.situationalState || 'normal';
+                prevSig.radiation = nextRad;
+                prevSig.jammedSec = nextJam;
+                prevSig.curseSec = nextCurse;
+                prevSig.stealthSec = nextStealth;
+                prevSig.mad = r.mad;
+                prevSig.veg = r.veg;
+                prevSig.agu = r.agu;
+                prevSig.gui = r.gui;
+                prevSig.pez = r.pez;
+                prevSig.hie = r.hie;
+                prevSig.oro = r.oro;
+                prevSig.cht = r.cht;
+                prevSig.tec = r.tec;
+                prevSig.car = r.car;
+                prevSig.tit = r.tit;
+                prevSig.repelente = s.consumables.repelente;
+                prevSig.hamaca = s.consumables.hamaca;
+                prevSig.warActive = warRef.current.active;
+                prevSig.warRemaining = warRef.current.remaining;
+                prevSig.reActive = randomEventRef.current.active;
+                prevSig.reSec = nextReSec;
+                prevSig.unreadNews = Boolean(s.newspaper.unread);
+                prevSig.tutorialStep = s.tutorialStep;
+                prevSig.tutorialDismissed = Boolean(s.tutorialDismissed);
+                prevSig.islandsVisited = s.stats.islandsVisited;
+                prevSig.structsLen = s.islandStructures.length;
+                prevSig.survivorsLen = s.survivors.length;
+                prevSig.equippedItemId = nextEquippedItemId;
+                prevSig.equippedSlot = s.equippedSlot;
+                prevSig.distanceTier = nextTier;
+              } else {
+                lastPeriodicUiSigRef.current = {
+                  hp: nextHp,
+                  maxHp: s.maxHp,
+                  st: nextSt,
+                  maxSt: s.maxSt,
+                  raftHp: nextRaftHp,
+                  raftMaxHp: s.raft.maxHp,
+                  raftDamaged: Boolean(s.raft.damagedMode),
+                  dayCount: s.dayCount,
+                  xp: s.xp,
+                  level: s.level,
+                  fame: nextFame,
+                  thirst: nextThirst,
+                  hunger: nextHunger,
+                  sleepiness: nextSleep,
+                  fatigue: nextFatigue,
+                  mentalHealth: nextMental,
+                  mood: s.vitals.mood,
+                  situationalState: s.vitals.situationalState || 'normal',
+                  radiation: nextRad,
+                  jammedSec: nextJam,
+                  curseSec: nextCurse,
+                  stealthSec: nextStealth,
+                  mad: r.mad,
+                  veg: r.veg,
+                  agu: r.agu,
+                  gui: r.gui,
+                  pez: r.pez,
+                  hie: r.hie,
+                  oro: r.oro,
+                  cht: r.cht,
+                  tec: r.tec,
+                  car: r.car,
+                  tit: r.tit,
+                  repelente: s.consumables.repelente,
+                  hamaca: s.consumables.hamaca,
+                  warActive: warRef.current.active,
+                  warRemaining: warRef.current.remaining,
+                  reActive: randomEventRef.current.active,
+                  reSec: nextReSec,
+                  unreadNews: Boolean(s.newspaper.unread),
+                  tutorialStep: s.tutorialStep,
+                  tutorialDismissed: Boolean(s.tutorialDismissed),
+                  islandsVisited: s.stats.islandsVisited,
+                  structsLen: s.islandStructures.length,
+                  survivorsLen: s.survivors.length,
+                  equippedItemId: nextEquippedItemId,
+                  equippedSlot: s.equippedSlot,
+                  distanceTier: nextTier,
+                };
+              }
+              syncUi();
+            }
+          }
         }
 
         t.save += dt;
         if (t.save >= 4) {
           t.save = 0;
           saveState(s);
-          setHasSave(true);
+          setHasSave((prev) => (prev ? prev : true));
+          titanAutosaveTickRef.current += 1;
+          if (titanBridgeClient.isConfigured()) {
+            const tryFlushNow = titanAutosaveTickRef.current % 8 === 0;
+            void titanBridgeClient.enqueueAndSync(
+              hybridRuntimeRef.current.syncState,
+              'player:autosave',
+              {
+                dayCount: s.dayCount,
+                level: s.level,
+                bounty: s.bounty,
+                updatedAtMs: Date.now(),
+              },
+              { priority: 'bulk', tryFlushNow },
+            );
+          }
         }
 
         t.leaderboardSync += dt;
@@ -13983,19 +16982,70 @@ export default function App() {
       }
 
       if (ctx) {
+        const curTick = simTickCounterRef.current;
+        const islArr = islandsRef.current;
+        const discLen = s.discoveredIslands.length;
+        const cachedLp = logPoseCacheRef.current;
+        const movedSinceLpSq = cachedLp
+          ? (pl.x - cachedLp.x) * (pl.x - cachedLp.x) + (pl.y - cachedLp.y) * (pl.y - cachedLp.y)
+          : Infinity;
+        const cachedStillUndiscovered =
+          cachedLp && cachedLp.targetId
+            ? !s.discoveredIslands.includes(cachedLp.targetId)
+            : true;
         let logPoseTarget: { x: number; y: number; name: string } | null = null;
-        let minLogDist = Infinity;
-        for (const isl of islandsRef.current) {
-          if (isl.discovered || s.discoveredIslands.includes(isl.id)) continue;
-          const dIsl = Math.hypot(isl.x - pl.x, isl.y - pl.y);
-          if (dIsl < minLogDist) {
-            minLogDist = dIsl;
-            logPoseTarget = { x: isl.x, y: isl.y, name: isl.name };
+        if (
+          cachedLp &&
+          cachedStillUndiscovered &&
+          cachedLp.islLen === islArr.length &&
+          cachedLp.discLen === discLen &&
+          movedSinceLpSq < 67600 &&
+          curTick - cachedLp.updatedTick < (lowOverheadActive ? 32 : 18)
+        ) {
+          logPoseTarget = cachedLp.target;
+        } else {
+          let minLogDistSq = Infinity;
+          let targetId: string | null = null;
+          for (let ii = 0; ii < islArr.length; ii++) {
+            const isl = islArr[ii];
+            if (isl.discovered || s.discoveredIslands.includes(isl.id)) continue;
+            const ddx = isl.x - pl.x;
+            const ddy = isl.y - pl.y;
+            const dIslSq = ddx * ddx + ddy * ddy;
+            if (dIslSq < minLogDistSq) {
+              minLogDistSq = dIslSq;
+              targetId = isl.id;
+              logPoseTarget = { x: isl.x, y: isl.y, name: isl.name };
+            }
           }
+          logPoseCacheRef.current = {
+            target: logPoseTarget,
+            targetId,
+            updatedTick: curTick,
+            x: pl.x,
+            y: pl.y,
+            islLen: islArr.length,
+            discLen,
+          };
         }
-        safeSubsystemRun(undefined, () => {
-          multiplayerClientRef.current?.sendPlayerState(buildRoomPlayerSnapshot());
-        });
+        if (multiplayerClientRef.current?.isConnectedToRoom()) {
+          safeSubsystemRun(undefined, () => {
+            multiplayerClientRef.current?.sendPlayerState(buildRoomPlayerSnapshot());
+          });
+        }
+
+        const chunkRenderRadius = Math.max(
+          MIN_CHUNK_RENDER_RADIUS,
+          Math.min(
+            MAX_CHUNK_RENDER_RADIUS,
+            Math.round(s.settings?.chunkRenderRadius ?? DEFAULT_CHUNK_RENDER_RADIUS)
+          )
+        );
+
+        const adaptiveLowOverhead = lowOverheadActive;
+        if (canvas && width > 0 && height > 0) {
+          ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+        }
 
         renderTopDownWorld({
           ctx,
@@ -14005,6 +17055,7 @@ export default function App() {
           camY: camRef.current.y,
           camZoom: camZoomRef.current,
           time: t.world,
+          dayClock: t.dayClock,
           shake: t.shake,
           weather: weatherRef.current,
           lightningAlpha: t.lightning,
@@ -14031,23 +17082,50 @@ export default function App() {
           introCutscene: introRef.current,
           npcLiveStates: npcLiveStatesRef.current as Record<string, NpcLiveVisualState>,
           logPoseTarget,
-          remotePlayers: multiplayerClientRef.current?.getRemotePlayersForRender(dt) || [],
-          sharedEvents: multiplayerClientRef.current?.getSharedEventsForRender() || [],
-          claimedIslands: multiplayerClientRef.current?.getClaimedIslands() || [],
+          remotePlayers: frameRemotePlayers,
+          sharedEvents: frameSharedEvents,
+          claimedIslands: frameClaimedIslands,
           localClanId: s.clan.founded ? s.clan.roomClanId || undefined : undefined,
           localClanTag: s.clan.founded ? s.clan.tag : undefined,
           barrierActive: barrierActiveRef.current,
           worldBotShips: worldBotShipsRef.current.getShips(),
+          turboMode: hybridTurboModeRef.current,
+          lowOverhead: adaptiveLowOverhead,
+          adaptivePerf: adaptiveProfile,
+          chunkRenderRadius,
         });
-        if (s.settings?.showPerfHud) {
-          perfTrackerRef.current.recordSample(performance.now() - frameStartMs);
-          const snap = perfTrackerRef.current.sampleIfDue({
-            enemiesCount: enemiesRef.current.length,
-            projectilesCount: projectilesRef.current.length,
-            botShipsCount: worldBotShipsRef.current.getShips().length,
-            islandsCount: islandsRef.current.length,
-          });
-          if (snap) setPerfSnapshot(snap);
+
+        const frameWorkMs = performance.now() - frameStartMs;
+        perfTrackerRef.current.recordSample(frameWorkMs, rafIntervalMs);
+
+        // Always sample every 500ms so progressive auto-adjust reacts even with HUD closed;
+        // only update React state when Perf HUD or HybridBoardModal is visible.
+        const snap = perfTrackerRef.current.sampleIfDue({
+          enemiesCount: enemiesRef.current.length,
+          projectilesCount: projectilesRef.current.length,
+          botShipsCount: worldBotShipsRef.current.getShips().length,
+          islandsCount: islandsRef.current.length,
+        });
+        if (snap && (s.settings?.showPerfHud || hybridBoardOpenRef.current)) {
+          setPerfSnapshot((prev) =>
+            prev &&
+            prev.fps === snap.fps &&
+            prev.realFps === snap.realFps &&
+            prev.avgFrameMs === snap.avgFrameMs &&
+            Math.round(prev.worstFrameMs) === Math.round(snap.worstFrameMs) &&
+            prev.enemiesCount === snap.enemiesCount &&
+            prev.botShipsCount === snap.botShipsCount &&
+            prev.islandsCount === snap.islandsCount &&
+            prev.tierLabel === snap.tierLabel &&
+            prev.adaptiveLevel === snap.adaptiveLevel &&
+            prev.autoAdaptEnabled === snap.autoAdaptEnabled &&
+            (!hybridBoardOpenRef.current ||
+              (prev.projectilesCount === snap.projectilesCount &&
+                prev.fpsGainPct === snap.fpsGainPct &&
+                prev.frameTimeDeltaMs === snap.frameTimeDeltaMs))
+              ? prev
+              : snap
+          );
         }
       }
 
@@ -14057,34 +17135,42 @@ export default function App() {
     rafId = window.requestAnimationFrame(step);
     return () => window.cancelAnimationFrame(rafId);
   }, [
+    applyCanvasQualityDpr,
     applyFloatingDropReward,
     buildRoomPlayerSnapshot,
     checkTitlesAndAchievements,
+    collectNearbyChunkIslands,
+    collectNearbyChunkIslandsInto,
     computeInteractTarget,
     detonateExplosion,
     doDash,
     doPrimaryAction,
     emitBarrierBlockFeedback,
     ensureChunksAround,
+    findIslandContainingPoint,
     finishIntroCutscene,
+    getIslandByIdFast,
     getOceanDriftAt,
     grantXpAndFame,
     handleAnimalDefeated,
     handleEnemyDefeated,
     handleInteract,
     isIslandShroudedOffline,
+    isPointInSafeZoneIslandFast,
     isPointInSanctuaryOrSafeZone,
     isSameRoomClan,
     publishDailyNewspaper,
     pushComic,
     pushPop,
     pushRoomNewsArticleIfConnected,
+    resolveNearbyIslandBoundary,
     showToast,
     spawnEnemyNear,
     spawnFloatingDrop,
     startWarEvent,
     syncLeaderboard,
     syncUi,
+    titanBridgeClient,
     togglePiloting,
     triggerPlayerDeath,
     triggerRandomEvent,
@@ -14114,7 +17200,8 @@ export default function App() {
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const canvasW = rect.width || sizeRef.current.width;
-    if (sx >= canvasW - 114 && sy <= 114) {
+    const canvasH = rect.height || sizeRef.current.height;
+    if (isPointInsideMinimap(sx, sy, canvasW, canvasH)) {
       setWorldMapOpen(true);
       return;
     }
@@ -14145,135 +17232,173 @@ export default function App() {
   const needsHullRepair = uiState.raft.hp < uiState.raft.maxHp || uiState.raft.damagedMode;
   const equippedWeapon =
     WEAPON_MAP[uiState.hotbar[uiState.equippedSlot] || ''] || WEAPON_MAP.lanza_madera;
-  const discoveredIslandsList = islandsRef.current
-    .filter((isl) => uiState.discoveredIslands.includes(isl.id) || isl.id === currentIslandId)
-    .map((isl) => ({
-      id: isl.id,
-      name: isl.name,
-      biome: isl.biome,
-      cultureName: isl.cultureName,
-      cultureEmblem: isl.cultureEmblem,
-      cultureColor: isl.cultureColor,
-      cultureTradition: isl.cultureTradition,
-    }));
+  const discoveredIslandsList = useMemo(() => {
+    if (!drawerOpen) return [];
+    return islandsRef.current
+      .filter((isl) => uiState.discoveredIslands.includes(isl.id) || isl.id === currentIslandId)
+      .map((isl) => ({
+        id: isl.id,
+        name: isl.name,
+        biome: isl.biome,
+        cultureName: isl.cultureName,
+        cultureEmblem: isl.cultureEmblem,
+        cultureColor: isl.cultureColor,
+        cultureTradition: isl.cultureTradition,
+      }));
+  }, [currentIslandId, drawerOpen, uiState.discoveredIslands]);
 
-  const layoutPlan = useMemo(() => {
-    const isPortrait = viewport.orientation === 'portrait';
-    const isCompactHeight = viewport.height < 520;
-    const hudLayoutMode: HudLayoutMode = isPortrait
-      ? 'portrait'
-      : isCompactHeight || viewport.width < 1180
-        ? 'landscape-compact'
-        : 'landscape-wide';
+  const clanBotRosterSummary = useMemo(
+    () =>
+      drawerOpen && drawerTab === 'clans'
+        ? worldBotShipsRef.current.getClanBotRosterSummary(uiState)
+        : undefined,
+    [drawerOpen, drawerTab, uiState]
+  );
 
-    // Keep top-left consumables clear of the 98x98 top-right minimap (x = width - 108..width - 10)
-    const consumablesHorizontal = !isPortrait && viewport.width >= 540;
-    const consumablesMaxW = Math.max(152, viewport.width - 126);
-
-    // Compact adaptive action cluster prevents overlap with Hotbar, Joystick, and Log Pose
-    const hasConqBtn = Boolean(uiState.haki?.unlocked && uiState.haki.conquerorLv > 0);
-    const hasAegisBtn = Boolean(uiState.ancientWeaponAwakened);
-    const totalActionBtns = 4 + (hasConqBtn ? 1 : 0) + (hasAegisBtn ? 1 : 0);
-    const useHorizontalActions = !isPortrait && viewport.width >= 560;
-    const edgePad = isCompactHeight ? 10 : 12;
-    const joystickW = 86;
-    const leftEdge = edgePad + joystickW + 12;
-    const actionRows = useHorizontalActions
-      ? totalActionBtns > 4 || viewport.width < 1024
-        ? 2
-        : 1
-      : Math.ceil(totalActionBtns / 2);
-    const rightClusterW = useHorizontalActions
-      ? totalActionBtns > 4 && viewport.width >= 1024
-        ? Math.min(430, totalActionBtns * 78)
-        : Math.min(330, Math.max(240, totalActionBtns * 76))
-      : 174;
-    const actionGapY = useHorizontalActions ? 4 : 6;
-    const estimatedRightClusterH =
-      34 + 6 + actionRows * 34 + Math.max(0, actionRows - 1) * actionGapY + 4;
-    const measuredRightClusterH =
-      rightClusterSize.height > 20
-        ? Math.max(estimatedRightClusterH, rightClusterSize.height)
-        : estimatedRightClusterH;
-    const hakiExtraMarginPx = uiState.haki?.unlocked || hasAegisBtn ? 16 : 0;
-    const rightClusterH = measuredRightClusterH + hakiExtraMarginPx;
-    const aimJoystickBottomPx = edgePad + rightClusterH + 10;
-    const aimJoystickSizePx = Math.round(
-      86 * Math.max(0.75, (uiState.settings.joystickScale || 1) * 0.9)
-    );
-    const effectiveRightClusterW =
-      rightClusterSize.width > 40
-        ? Math.max(rightClusterW, rightClusterSize.width)
-        : rightClusterW;
-    const rightEdge = viewport.width - effectiveRightClusterW - edgePad - 12;
-    const freeBottomGap = rightEdge - leftEdge;
-
-    const neededHotbarW = hotbarExpanded ? 336 : 142;
-    const hotbarFitsAtBottom = freeBottomGap >= neededHotbarW;
-    const hotbarTouchesAimJoy =
-      Boolean(uiState.settings.twinStickMobile) &&
-      viewport.width / 2 + neededHotbarW / 2 + 8 > viewport.width - edgePad - aimJoystickSizePx;
-    const hotbarBottomPx = hotbarFitsAtBottom
-      ? edgePad
-      : hotbarTouchesAimJoy
-        ? aimJoystickBottomPx + aimJoystickSizePx + 8
-        : aimJoystickBottomPx;
-    const hotbarLeftPx = hotbarFitsAtBottom
-      ? Math.round(leftEdge + freeBottomGap / 2)
-      : Math.round(viewport.width / 2);
-
-    // Banners (toast / village / animal) automatically clear top-left consumables & minimap
-    const topNeedsClearance = isPortrait || viewport.width < 640;
-    const toastTopPx = topNeedsClearance ? (consumablesCollapsed ? 48 : 116) : 52;
-    const stripTopPx = topNeedsClearance ? (consumablesCollapsed ? 80 : 146) : 84;
-    // Log Pose occupies y=114..156 at top-right; drawer toggle tab always clears below 156px
-    const drawerBtnTopPx = isCompactHeight ? 164 : 168;
-
-    // Left-edge CrewHud sits below consumables panel and safely above the bottom-left joystick
-    const consumablesHeightPx = consumablesCollapsed
-      ? 32
-      : consumablesHorizontal
-        ? 34
-        : warState.active
-          ? 92
-          : 122;
-    const crewHudTopPx = 10 + consumablesHeightPx + 8;
-    const stageApproxH = Math.max(240, viewport.height - (isPortrait ? 86 : 44));
-    const moveJoySizePx = Math.round(86 * Math.max(0.75, uiState.settings.joystickScale || 1));
-    const joystickReservePx = edgePad + moveJoySizePx + 26;
-    const crewHudMaxHeightPx = Math.max(40, stageApproxH - crewHudTopPx - joystickReservePx);
-
+  const { myRank, activePlayersCount } = useMemo(() => {
+    const idx = leaderboard.findIndex((p) => p.id === uiState.playerProfile.id);
+    let activeCount = 0;
+    for (let i = 0; i < leaderboard.length; i++) {
+      if (leaderboard[i].activeNow) activeCount++;
+    }
     return {
-      isPortrait,
-      isCompactHeight,
-      hudLayoutMode,
-      consumablesHorizontal,
-      consumablesMaxW,
-      useHorizontalActions,
-      totalActionBtns,
-      edgePad,
-      rightClusterH,
-      aimJoystickBottomPx,
-      hotbarBottomPx,
-      hotbarLeftPx,
-      toastTopPx,
-      stripTopPx,
-      drawerBtnTopPx,
-      crewHudTopPx,
-      crewHudMaxHeightPx,
+      myRank: idx >= 0 ? idx + 1 : null,
+      activePlayersCount: activeCount,
     };
-  }, [
-    consumablesCollapsed,
-    hotbarExpanded,
-    rightClusterSize,
-    uiState.ancientWeaponAwakened,
-    uiState.haki?.conquerorLv,
-    uiState.haki?.unlocked,
-    uiState.settings.joystickScale,
-    uiState.settings.twinStickMobile,
-    viewport,
-    warState.active,
-  ]);
+  }, [leaderboard, uiState.playerProfile.id]);
+
+  const compactCrewByDefault = useMemo(
+    () =>
+      viewport.height < 460 ||
+      viewport.width < 640 ||
+      (typeof window !== 'undefined' &&
+        ('ontouchstart' in window || navigator.maxTouchPoints > 0)),
+    [viewport.height, viewport.width]
+  );
+
+  const handleToggleDrawer = useCallback(() => setDrawerOpen((o) => !o), []);
+  const handleCloseDrawer = useCallback(() => setDrawerOpen(false), []);
+  const handleOpenDestiny = useCallback(() => setDestinyModalOpen(true), []);
+  const handleCloseDestiny = useCallback(() => setDestinyModalOpen(false), []);
+  const handleOpenProfile = useCallback(() => setProfileOpen(true), []);
+  const handleCloseProfile = useCallback(() => setProfileOpen(false), []);
+  const handleOpenMiniProfile = useCallback(() => setMiniProfileOpen(true), []);
+  const handleOpenDonations = useCallback(() => {
+    setDonationPurpose('donation');
+    setDonationOpen(true);
+  }, []);
+  const handleOpenExtraLifeDonation = useCallback(() => {
+    setDonationPurpose('extra_life');
+    setDonationOpen(true);
+  }, []);
+  const handleOpenStory = useCallback(() => setStoryOpen(true), []);
+  const handleCloseStory = useCallback(() => setStoryOpen(false), []);
+  const handleOpenMap = useCallback(() => setWorldMapOpen(true), []);
+  const handleCloseMap = useCallback(() => setWorldMapOpen(false), []);
+  const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
+  const handleOpenAccount = useCallback(() => setAccountOpen(true), []);
+  const handleOpenHybridBoard = useCallback(() => setHybridBoardOpen(true), []);
+  const handleCloseHybridBoard = useCallback(() => setHybridBoardOpen(false), []);
+  const handleOpenInstall = useCallback(() => setInstallOpen(true), []);
+  const handleCloseInstall = useCallback(() => setInstallOpen(false), []);
+  const handleOpenMultiplayer = useCallback(() => setMultiplayerOpen(true), []);
+  const handleOpenCredits = useCallback(() => setCreditsOpen(true), []);
+  const handleCloseCredits = useCallback(() => setCreditsOpen(false), []);
+  const handleOpenCrewDrawerTab = useCallback(() => {
+    setDrawerTab('crew');
+    setDrawerOpen(true);
+  }, []);
+  const handleOpenDrawerIslands = useCallback(() => {
+    setDrawerTab('islands');
+    setDrawerOpen(true);
+  }, []);
+  const handleDismissTutorial = useCallback(() => {
+    stateRef.current.tutorialDismissed = true;
+    saveState(stateRef.current);
+    syncUi();
+  }, [syncUi]);
+  const handleToggleSoundDirect = useCallback(() => {
+    stateRef.current.sound = !stateRef.current.sound;
+    saveState(stateRef.current);
+    syncUi();
+  }, [syncUi]);
+  const handleTogglePauseDirect = useCallback(
+    () => setMode((p) => (p === 'PLAYING' ? 'PAUSED' : 'PLAYING')),
+    []
+  );
+  const handleResumeGame = useCallback(() => setMode('PLAYING'), []);
+  const handleToggleFullscreenDirect = useCallback(() => {
+    void fullscreen.toggle();
+  }, [fullscreen]);
+  const handleToggleVoiceDirect = useCallback(() => {
+    void proximityVoiceRef.current?.toggleMic();
+  }, []);
+  const handleToggleListenVoiceDirect = useCallback(() => {
+    const enabled = proximityVoiceRef.current?.toggleListenOthers();
+    showToast(
+      enabled ? '🔊 Escuchando voz de otros jugadores' : '🔇 Voz de otros jugadores silenciada'
+    );
+  }, [showToast]);
+  const handleToggleMuteVoicePeerDirect = useCallback(
+    (playerId: string) => {
+      const muted = proximityVoiceRef.current?.toggleMutePeer(playerId);
+      showToast(muted ? '🔇 Jugador silenciado en voz' : '🔊 Audio del jugador activado');
+    },
+    [showToast]
+  );
+  const handleSaveCheckpointZero = useCallback(() => {
+    saveCheckpoint();
+  }, [saveCheckpoint]);
+  const handleOpenWorldNpcInDrawer = useCallback((npc: WorldNpcEntity) => {
+    setDrawerOpen(false);
+    setActiveMerchantNpc(npc);
+  }, []);
+  const handleRefreshLeaderboardTrue = useCallback(
+    () => syncLeaderboard(true),
+    [syncLeaderboard]
+  );
+  const handleGenerateAiNewspaperCurrent = useCallback(() => {
+    void generateAiNewspaperForDay(stateRef.current.dayCount);
+  }, [generateAiNewspaperForDay]);
+  const handleCloseNewspaper = useCallback(() => setNewspaperOpen(false), []);
+  const handleDeferDilemma = useCallback(() => setPendingDilemmaId(null), []);
+
+  const hasActiveCrew = uiState.survivors.some((sv) => sv.unlocked);
+
+  const layoutPlan = useMemo(
+    () =>
+      computeHudLayoutPlan({
+        viewportWidth: viewport.width,
+        viewportHeight: viewport.height,
+        orientation: viewport.orientation,
+        consumablesCollapsed,
+        hotbarExpanded,
+        rightClusterSize,
+        hasConqBtn: Boolean(uiState.haki?.unlocked && uiState.haki.conquerorLv > 0),
+        hasAegisBtn: Boolean(uiState.ancientWeaponAwakened),
+        hasHakiOrAegis: Boolean(uiState.haki?.unlocked || uiState.ancientWeaponAwakened),
+        joystickScale: uiState.settings.joystickScale || 1,
+        twinStickMobile: Boolean(uiState.settings.twinStickMobile),
+        warActive: warState.active,
+        hasActiveCrew,
+      }),
+    [
+      consumablesCollapsed,
+      hasActiveCrew,
+      hotbarExpanded,
+      rightClusterSize,
+      uiState.ancientWeaponAwakened,
+      uiState.haki?.conquerorLv,
+      uiState.haki?.unlocked,
+      uiState.settings.joystickScale,
+      uiState.settings.twinStickMobile,
+      viewport,
+      warState.active,
+    ]
+  );
+
+  const tutorialBottomPx =
+    layoutPlan.hotbarBottomPx + (hotbarExpanded ? 66 : 44) + (needsHullRepair ? 26 : 0);
 
   const currentDistanceTier = getCachedDistanceTierInfo(playerRef.current.x, playerRef.current.y);
 
@@ -14293,51 +17418,33 @@ export default function App() {
         war={warState}
         randomEvent={randomEventState}
         drawerOpen={drawerOpen}
-        onToggleDrawer={() => setDrawerOpen((o) => !o)}
-        onOpenDestiny={() => setDestinyModalOpen(true)}
+        onToggleDrawer={handleToggleDrawer}
+        onOpenDestiny={handleOpenDestiny}
         onOpenNewspaper={openNewspaperModal}
-        onOpenProfile={() => setProfileOpen(true)}
-        onOpenMiniProfile={() => setMiniProfileOpen(true)}
-        onOpenDonations={() => {
-          setDonationPurpose('donation');
-          setDonationOpen(true);
-        }}
-        onOpenStory={() => setStoryOpen(true)}
-        onOpenMap={() => setWorldMapOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenInstall={() => setInstallOpen(true)}
-        onOpenMultiplayer={() => setMultiplayerOpen(true)}
+        onOpenProfile={handleOpenProfile}
+        onOpenMiniProfile={handleOpenMiniProfile}
+        onOpenDonations={handleOpenDonations}
+        onOpenStory={handleOpenStory}
+        onOpenMap={handleOpenMap}
+        onOpenSettings={handleOpenSettings}
+        onOpenHybridBoard={handleOpenHybridBoard}
+        hybridMode={hybridSnapshot?.activeMode}
+        onOpenInstall={handleOpenInstall}
+        onOpenMultiplayer={handleOpenMultiplayer}
         roomSnapshot={roomUi}
         voiceSnapshot={voiceUi}
-        onToggleVoice={() => {
-          void proximityVoiceRef.current?.toggleMic();
-        }}
-        onToggleListenVoice={() => {
-          const enabled = proximityVoiceRef.current?.toggleListenOthers();
-          showToast(
-            enabled ? '🔊 Escuchando voz de otros jugadores' : '🔇 Voz de otros jugadores silenciada'
-          );
-        }}
-        onToggleMuteVoicePeer={(playerId) => {
-          const muted = proximityVoiceRef.current?.toggleMutePeer(playerId);
-          showToast(muted ? '🔇 Jugador silenciado en voz' : '🔊 Audio del jugador activado');
-        }}
+        onToggleVoice={handleToggleVoiceDirect}
+        onToggleListenVoice={handleToggleListenVoiceDirect}
+        onToggleMuteVoicePeer={handleToggleMuteVoicePeerDirect}
         onPanelOpenChange={setHudPanelOpen}
-        onToggleSound={() => {
-          stateRef.current.sound = !stateRef.current.sound;
-          saveState(stateRef.current);
-          syncUi();
-        }}
-        onTogglePause={() => setMode((p) => (p === 'PLAYING' ? 'PAUSED' : 'PLAYING'))}
+        onToggleSound={handleToggleSoundDirect}
+        onTogglePause={handleTogglePauseDirect}
         isFullscreen={fullscreen.isFullscreen}
         fullscreenSupported={fullscreen.supported}
-        onToggleFullscreen={() => void fullscreen.toggle()}
+        onToggleFullscreen={handleToggleFullscreenDirect}
         isOnline={isOnline}
-        myRank={(() => {
-          const idx = leaderboard.findIndex((p) => p.id === uiState.playerProfile.id);
-          return idx >= 0 ? idx + 1 : null;
-        })()}
-        activePlayersCount={leaderboard.filter((p) => p.activeNow).length}
+        myRank={myRank}
+        activePlayersCount={activePlayersCount}
       />
 
       <main ref={stageRef} className="relative flex-1 min-h-0 w-full overflow-hidden">
@@ -14349,7 +17456,11 @@ export default function App() {
         />
 
         {mode === 'PLAYING' && (barrierActive || (uiState.devilFruitCurseTimer || 0) > 0) && (
-          <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5">
+          <div
+            className={`pointer-events-none absolute ${
+              layoutPlan.consumablesAtRight ? 'top-[50px]' : 'top-2.5'
+            } left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5`}
+          >
             {barrierActive && (
               <div className="px-3 py-1 rounded-full bg-emerald-950/85 border border-emerald-400/70 text-emerald-200 text-[11px] font-bold shadow-lg backdrop-blur-sm whitespace-nowrap">
                 🤞 Barrera de Bartolomé Acuña · Daño bloqueado
@@ -14366,179 +17477,179 @@ export default function App() {
           </div>
         )}
 
-        {/* Orientation-Adaptive Consumables Panel (Top-Left, guaranteed clear of Minimap & Bottom Actions) */}
-        {mode === 'PLAYING' && !drawerOpen && !introUi.active && (
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            style={{ maxWidth: `${layoutPlan.consumablesMaxW}px` }}
-            className="absolute top-2.5 left-2.5 z-20 bg-[#061522]/40 hover:bg-[#061522]/80 focus-within:bg-[#061522]/80 backdrop-blur-[2px] border border-[#224766]/50 rounded-lg p-1 shadow-md opacity-60 hover:opacity-100 focus-within:opacity-100 transition-all"
-          >
-            {consumablesCollapsed ? (
-              <button
-                type="button"
-                onClick={() => setConsumablesCollapsed(false)}
-                className="px-2 py-1 rounded bg-[#0c2438]/70 hover:bg-[#12334f]/90 hover:scale-105 transition-all duration-150 text-sky-100 text-[10px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                title="Mostrar menú de consumibles"
-              >
-                <Backpack className="w-3 h-3 text-amber-300 shrink-0" />
-                <span>
-                  Bolsa ({uiState.resources.gui}G · {uiState.resources.veg}V ·{' '}
-                  {uiState.resources.agu}A)
-                </span>
-                <ChevronDown className="w-3 h-3 text-slate-300 shrink-0" />
-              </button>
-            ) : (
-              <div
-                className={`flex gap-1 ${
-                  layoutPlan.consumablesHorizontal ? 'items-center' : 'items-start'
-                }`}
-              >
-                <div
-                  className={
-                    layoutPlan.consumablesHorizontal
-                      ? 'flex items-center gap-1'
-                      : 'grid grid-cols-2 gap-1'
-                  }
-                >
-                  <button
-                    type="button"
-                    disabled={
-                      uiState.resources.gui <= 0 ||
-                      (uiState.hp >= uiState.maxHp &&
-                        uiState.vitals.hunger >= 95 &&
-                        uiState.vitals.mentalHealth >= 95)
-                    }
-                    onClick={doEat}
-                    className="min-w-[74px] px-1.5 py-1 rounded bg-emerald-600/65 hover:bg-emerald-500/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 text-white text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
-                    title="Comer Guiso (+40 HP, +60 Hambre, +14 Mente, Tecla E)"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      <Utensils className="w-3 h-3 shrink-0" />
-                      <span>Guiso</span>
-                    </span>
-                    <span className="font-mono-num text-[9px] px-1 rounded bg-black/25">
-                      {uiState.resources.gui}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={
-                      uiState.resources.veg <= 0 ||
-                      (uiState.hp >= uiState.maxHp &&
-                        uiState.st >= uiState.maxSt &&
-                        uiState.vitals.hunger >= 95)
-                    }
-                    onClick={handleEatVeg}
-                    className="min-w-[74px] px-1.5 py-1 rounded bg-lime-700/65 hover:bg-lime-600/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 text-white text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
-                    title="Comer cultivo (+22 HP, +20 ST, +34 Hambre, +12 Sed)"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      <Leaf className="w-3 h-3 shrink-0" />
-                      <span>Veg</span>
-                    </span>
-                    <span className="font-mono-num text-[9px] px-1 rounded bg-black/25">
-                      {uiState.resources.veg}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={
-                      uiState.resources.agu <= 0 ||
-                      (uiState.vitals.thirst >= 98 && uiState.vitals.fatigue >= 95)
-                    }
-                    onClick={handleDrinkWater}
-                    className="min-w-[74px] px-1.5 py-1 rounded bg-cyan-700/65 hover:bg-cyan-600/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 text-white text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
-                    title="Beber Agua dulce (+52 Sed, +14 Fatiga, +18 ST, +6 Mente)"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      <Droplets className="w-3 h-3 shrink-0" />
-                      <span>Agua</span>
-                    </span>
-                    <span className="font-mono-num text-[9px] px-1 rounded bg-black/25">
-                      {uiState.resources.agu}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={uiState.consumables.repelente <= 0 || uiState.stealthTimer > 0}
-                    onClick={doUseStealth}
-                    className="min-w-[74px] px-1.5 py-1 rounded bg-[#142a42]/65 hover:bg-[#1b3a5c]/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 border border-purple-400/40 text-purple-100 text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
-                    title="Evitar ataques por 45 segundos"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      <EyeOff className="w-3 h-3 shrink-0" />
-                      <span>Sigilo</span>
-                    </span>
-                    <span className="font-mono-num text-[9px] px-1 rounded bg-black/25">
-                      {uiState.consumables.repelente}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={warState.active}
-                    onClick={doSleep}
-                    className="min-w-[74px] px-1.5 py-1 rounded bg-[#142a42]/65 hover:bg-[#1b3a5c]/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 border border-sky-400/40 text-sky-100 text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap"
-                    title="Dormir: restaura 100% Sueño y Cansancio, +28% Mente y guarda Punto de Control"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      <Moon className="w-3 h-3 shrink-0" />
-                      <span>Dormir</span>
-                    </span>
-                    <span className="font-mono-num text-[9px] px-1 rounded bg-black/25">
-                      {uiState.consumables.hamaca}
-                    </span>
-                  </button>
-
-                  {!warState.active && (
-                    <button
-                      type="button"
-                      onClick={() => startWarEvent()}
-                      className="min-w-[74px] px-1.5 py-1 rounded bg-rose-700/65 hover:bg-rose-600/95 hover:scale-105 transition-all duration-150 text-white text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
-                      title="Iniciar evento de guerra"
-                    >
-                      <Flame className="w-3 h-3 shrink-0" />
-                      <span>Guerra</span>
-                    </button>
-                  )}
-                </div>
-
+        {/* Orientation-Adaptive Consumables Panel (Landscape: top-right single horizontal row; Portrait: top-left grid) */}
+        {mode === 'PLAYING' && !drawerOpen && !introUi.active && (() => {
+          const btnSizeClass = layoutPlan.consumablesCompactBtns
+            ? 'shrink-0 px-1.5 py-1'
+            : 'min-w-[74px] px-1.5 py-1';
+          return (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{ maxWidth: `${layoutPlan.consumablesMaxW}px` }}
+              className={`absolute top-2.5 ${
+                layoutPlan.consumablesAtRight ? 'right-2.5' : 'left-2.5'
+              } z-20 bg-[#061522]/40 hover:bg-[#061522]/80 focus-within:bg-[#061522]/80 backdrop-blur-[2px] border border-[#224766]/50 rounded-lg p-1 shadow-md opacity-60 hover:opacity-100 focus-within:opacity-100 transition-all`}
+            >
+              {consumablesCollapsed ? (
                 <button
                   type="button"
-                  onClick={() => setConsumablesCollapsed(true)}
-                  className="p-1 rounded bg-[#0c2438]/60 hover:bg-[#12334f] text-slate-300 cursor-pointer shrink-0 self-stretch flex items-center"
-                  title="Recoger menú de consumibles"
-                  aria-label="Recoger consumibles"
+                  onClick={() => setConsumablesCollapsed(false)}
+                  className="px-2 py-1 rounded bg-[#0c2438]/70 hover:bg-[#12334f]/90 hover:scale-105 transition-all duration-150 text-sky-100 text-[10px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  title="Mostrar menú de consumibles"
                 >
-                  <ChevronUp className="w-3 h-3" />
+                  <Backpack className="w-3 h-3 text-amber-300 shrink-0" />
+                  <span>
+                    Bolsa ({uiState.resources.gui}G · {uiState.resources.veg}V ·{' '}
+                    {uiState.resources.agu}A)
+                  </span>
+                  <ChevronDown className="w-3 h-3 text-slate-300 shrink-0" />
                 </button>
-              </div>
-            )}
-          </div>
-        )}
+              ) : (
+                <div
+                  className={`flex gap-1 ${
+                    layoutPlan.consumablesHorizontal ? 'items-center' : 'items-start'
+                  }`}
+                >
+                  <div
+                    className={
+                      layoutPlan.consumablesHorizontal
+                        ? 'flex items-center gap-1 overflow-x-auto deck-scroll'
+                        : 'grid grid-cols-2 gap-1'
+                    }
+                  >
+                    <button
+                      type="button"
+                      disabled={
+                        uiState.resources.gui <= 0 ||
+                        (uiState.hp >= uiState.maxHp &&
+                          uiState.vitals.hunger >= 95 &&
+                          uiState.vitals.mentalHealth >= 95)
+                      }
+                      onClick={doEat}
+                      className={`${btnSizeClass} rounded bg-emerald-600/65 hover:bg-emerald-500/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 text-white text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap`}
+                      title="Comer Guiso (+40 HP, +60 Hambre, +14 Mente, Tecla E)"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <Utensils className="w-3 h-3 shrink-0" />
+                        <span>Guiso</span>
+                      </span>
+                      <span className="font-mono-num text-[9px] px-1 rounded bg-black/25">
+                        {uiState.resources.gui}
+                      </span>
+                    </button>
 
-        {/* Compact Left-Edge Active Crew HUD (non-blocking, below consumables & above joystick) */}
+                    <button
+                      type="button"
+                      disabled={
+                        uiState.resources.veg <= 0 ||
+                        (uiState.hp >= uiState.maxHp &&
+                          uiState.st >= uiState.maxSt &&
+                          uiState.vitals.hunger >= 95)
+                      }
+                      onClick={handleEatVeg}
+                      className={`${btnSizeClass} rounded bg-lime-700/65 hover:bg-lime-600/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 text-white text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap`}
+                      title="Comer cultivo (+22 HP, +20 ST, +34 Hambre, +12 Sed)"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <Leaf className="w-3 h-3 shrink-0" />
+                        <span>Veg</span>
+                      </span>
+                      <span className="font-mono-num text-[9px] px-1 rounded bg-black/25">
+                        {uiState.resources.veg}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={
+                        uiState.resources.agu <= 0 ||
+                        (uiState.vitals.thirst >= 98 && uiState.vitals.fatigue >= 95)
+                      }
+                      onClick={handleDrinkWater}
+                      className={`${btnSizeClass} rounded bg-cyan-700/65 hover:bg-cyan-600/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 text-white text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap`}
+                      title="Beber Agua dulce (+52 Sed, +14 Fatiga, +18 ST, +6 Mente)"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <Droplets className="w-3 h-3 shrink-0" />
+                        <span>Agua</span>
+                      </span>
+                      <span className="font-mono-num text-[9px] px-1 rounded bg-black/25">
+                        {uiState.resources.agu}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={uiState.consumables.repelente <= 0 || uiState.stealthTimer > 0}
+                      onClick={doUseStealth}
+                      className={`${btnSizeClass} rounded bg-[#142a42]/65 hover:bg-[#1b3a5c]/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 border border-purple-400/40 text-purple-100 text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap`}
+                      title="Evitar ataques por 45 segundos"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <EyeOff className="w-3 h-3 shrink-0" />
+                        <span>Sigilo</span>
+                      </span>
+                      <span className="font-mono-num text-[9px] px-1 rounded bg-black/25">
+                        {uiState.consumables.repelente}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={warState.active}
+                      onClick={doSleep}
+                      className={`${btnSizeClass} rounded bg-[#142a42]/65 hover:bg-[#1b3a5c]/95 hover:scale-105 disabled:opacity-35 disabled:hover:scale-100 transition-all duration-150 border border-sky-400/40 text-sky-100 text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap`}
+                      title="Dormir: restaura 100% Sueño y Cansancio, +28% Mente y guarda Punto de Control"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <Moon className="w-3 h-3 shrink-0" />
+                        <span>Dormir</span>
+                      </span>
+                      <span className="font-mono-num text-[9px] px-1 rounded bg-black/25">
+                        {uiState.consumables.hamaca}
+                      </span>
+                    </button>
+
+                    {!warState.active && (
+                      <button
+                        type="button"
+                        onClick={() => startWarEvent()}
+                        className={`${btnSizeClass} rounded bg-rose-700/65 hover:bg-rose-600/95 hover:scale-105 transition-all duration-150 text-white text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap`}
+                        title="Iniciar evento de guerra"
+                      >
+                        <Flame className="w-3 h-3 shrink-0" />
+                        <span>Guerra</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setConsumablesCollapsed(true)}
+                    className="p-1 rounded bg-[#0c2438]/60 hover:bg-[#12334f] text-slate-300 cursor-pointer shrink-0 self-stretch flex items-center"
+                    title="Recoger menú de consumibles"
+                    aria-label="Recoger consumibles"
+                  >
+                    <ChevronUp className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Compact Active Crew HUD (Landscape: beside top-left Minimap; Portrait: below consumables) */}
         {mode === 'PLAYING' && !drawerOpen && !introUi.active && (
           <CrewHud
             survivors={uiState.survivors}
             npcMoods={uiState.npcMoods}
             crewStatuses={crewStatuses}
             topPx={layoutPlan.crewHudTopPx}
-            leftPx={10}
+            leftPx={layoutPlan.crewHudLeftPx}
+            widthPx={layoutPlan.crewHudWidthPx}
             maxHeightPx={layoutPlan.crewHudMaxHeightPx}
-            compactByDefault={
-              viewport.height < 460 ||
-              viewport.width < 640 ||
-              (typeof window !== 'undefined' &&
-                ('ontouchstart' in window || navigator.maxTouchPoints > 0))
-            }
-            onOpenCrewTab={() => {
-              setDrawerTab('crew');
-              setDrawerOpen(true);
-            }}
+            compactByDefault={compactCrewByDefault}
+            onOpenCrewTab={handleOpenCrewDrawerTab}
             onTalkToNpc={handleOpenNpcChat}
           />
         )}
@@ -14546,19 +17657,10 @@ export default function App() {
         {mode === 'PLAYING' && !drawerOpen && !introUi.active && !uiState.tutorialDismissed && (
           <TutorialGuideCard
             state={uiState}
-            bottomPx={
-              layoutPlan.hotbarBottomPx + (hotbarExpanded ? 66 : 44) + (needsHullRepair ? 26 : 0)
-            }
-            onOpenStory={() => setStoryOpen(true)}
-            onOpenDrawerIslands={() => {
-              setDrawerTab('islands');
-              setDrawerOpen(true);
-            }}
-            onDismiss={() => {
-              stateRef.current.tutorialDismissed = true;
-              saveState(stateRef.current);
-              syncUi();
-            }}
+            bottomPx={tutorialBottomPx}
+            onOpenStory={handleOpenStory}
+            onOpenDrawerIslands={handleOpenDrawerIslands}
+            onDismiss={handleDismissTutorial}
           />
         )}
 
@@ -15086,28 +18188,6 @@ export default function App() {
                 onPointerDown={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  lastActionPointerDownAtRef.current = performance.now();
-                  togglePiloting();
-                }}
-                onClick={() => {
-                  if (performance.now() - lastActionPointerDownAtRef.current < 450) return;
-                  togglePiloting();
-                }}
-                className={`touch-none min-h-[32px] px-2.5 py-1 rounded-lg hover:scale-105 active:scale-95 transition-all duration-150 text-[11px] font-bold shadow-md backdrop-blur-[2px] cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap ${
-                  playerRef.current.piloting
-                    ? 'bg-amber-400/90 text-slate-950'
-                    : 'bg-[#12334f]/60 hover:bg-[#19456b]/95 border border-[#2c5c85]/60 text-sky-100'
-                }`}
-              >
-                <Anchor className="w-3.5 h-3.5" />
-                <span>{playerRef.current.piloting ? 'Soltar' : 'Timón'}</span>
-              </button>
-
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
                   if (uiState.st < 18) return;
                   lastActionPointerDownAtRef.current = performance.now();
                   doDash();
@@ -15121,24 +18201,6 @@ export default function App() {
               >
                 <Compass className="w-3.5 h-3.5" />
                 <span>Esquivar</span>
-              </button>
-
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  lastActionPointerDownAtRef.current = performance.now();
-                  openNewspaperModal();
-                }}
-                onClick={() => {
-                  if (performance.now() - lastActionPointerDownAtRef.current < 450) return;
-                  openNewspaperModal();
-                }}
-                className="touch-none min-h-[32px] px-2.5 py-1 rounded-lg bg-[#12334f]/60 hover:bg-[#19456b]/95 hover:scale-105 border border-[#2c5c85]/60 active:scale-95 transition-all duration-150 text-amber-200 text-[11px] font-bold shadow-md backdrop-blur-[2px] cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
-              >
-                <Newspaper className="w-3.5 h-3.5" />
-                <span>Noticias</span>
               </button>
 
               {uiState.haki?.unlocked && uiState.haki.conquerorLv > 0 && (
@@ -15209,7 +18271,7 @@ export default function App() {
           inShelter={inShelter}
           nearbyVillage={nearbyVillage}
           nearbyWorldNpc={nearbyWorldNpc}
-          onClose={() => setDrawerOpen(false)}
+          onClose={handleCloseDrawer}
           onTabChange={setDrawerTab}
           onEquipWeapon={handleEquipWeapon}
           onCraftWeapon={handleCraftWeapon}
@@ -15232,7 +18294,7 @@ export default function App() {
           onFoundSettlement={handleFoundSettlement}
           onUpgradeSettlement={handleUpgradeSettlement}
           onDesignateHqIsland={handleDesignateHqIsland}
-          onSaveCheckpoint={() => saveCheckpoint()}
+          onSaveCheckpoint={handleSaveCheckpointZero}
           onDeclareIslandWar={handleDeclareIslandWar}
           onKingdomAction={handleKingdomAction}
           onFoundOrUpgradeClan={handleFoundOrUpgradeClan}
@@ -15256,10 +18318,7 @@ export default function App() {
           onFeedCaptiveAnimal={handleFeedCaptiveAnimal}
           onBreedCaptiveAnimal={handleBreedCaptiveAnimal}
           onTalkToNpc={handleOpenNpcChat}
-          onOpenWorldNpc={(npc) => {
-            setDrawerOpen(false);
-            setActiveMerchantNpc(npc);
-          }}
+          onOpenWorldNpc={handleOpenWorldNpcInDrawer}
           onUpgradeHaki={handleUpgradeHaki}
           onToggleArmamentHaki={handleToggleArmamentHaki}
           onActivateConquerorHaki={handleActivateConquerorHaki}
@@ -15267,11 +18326,7 @@ export default function App() {
           onAwakenAncientWeapon={handleAwakenAncientWeapon}
           onFireAncientWeapon={handleFireAncientWeapon}
           roomState={roomUi}
-          clanBotRoster={
-            drawerOpen && drawerTab === 'clans'
-              ? worldBotShipsRef.current.getClanBotRosterSummary(uiState)
-              : undefined
-          }
+          clanBotRoster={clanBotRosterSummary}
           onJoinRoomClan={handleJoinRoomClan}
           onLeaveRoomClan={handleLeaveRoomClan}
           onLeaveAnyClan={handleLeaveAnyClan}
@@ -15295,8 +18350,11 @@ export default function App() {
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            style={{ top: `${layoutPlan.drawerBtnTopPx}px` }}
-            className="absolute right-0 z-20 px-2 py-2.5 rounded-l-lg bg-[#081a2b]/50 hover:bg-[#102d47]/95 border border-r-0 border-[#285175]/60 text-amber-300 text-xs font-bold shadow-md backdrop-blur-[2px] opacity-55 hover:opacity-100 hover:scale-105 transition-all duration-150 cursor-pointer flex items-center gap-1"
+            style={{
+              top: `${layoutPlan.drawerBtnTopPx}px`,
+              right: `${layoutPlan.drawerBtnRightPx}px`,
+            }}
+            className="absolute z-20 p-2 rounded-lg bg-[#081a2b]/65 hover:bg-[#102d47]/95 border border-[#285175]/70 text-amber-300 text-xs font-bold shadow-md backdrop-blur-[2px] opacity-75 hover:opacity-100 hover:scale-105 transition-all duration-150 cursor-pointer flex items-center justify-center"
             title="Desplegar menú lateral (Tab)"
           >
             <Shield className="w-3.5 h-3.5" />
@@ -15310,34 +18368,24 @@ export default function App() {
             hasSave={hasSave}
             onStartNew={startNewGame}
             onContinue={continueGame}
-            onResume={() => setMode('PLAYING')}
+            onResume={handleResumeGame}
             onRestart={startNewGame}
             onSaveGame={handleSaveGame}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onOpenAccount={() => setAccountOpen(true)}
+            onOpenSettings={handleOpenSettings}
+            onOpenAccount={handleOpenAccount}
             onChangeDifficulty={handleChangeDifficulty}
-            onToggleSound={() => {
-              stateRef.current.sound = !stateRef.current.sound;
-              saveState(stateRef.current);
-              syncUi();
-            }}
-            onChangeLanguage={(lang) => handleChangeLanguage(lang)}
+            onToggleSound={handleToggleSoundDirect}
+            onChangeLanguage={handleChangeLanguage}
             onRespawnCheckpoint={handleRespawnAtCheckpoint}
-            onBuyExtraLife={() => {
-              setDonationPurpose('extra_life');
-              setDonationOpen(true);
-            }}
-            onOpenDonations={() => {
-              setDonationPurpose('donation');
-              setDonationOpen(true);
-            }}
-            onOpenCredits={() => setCreditsOpen(true)}
-            onOpenInstall={() => setInstallOpen(true)}
-            onOpenMultiplayer={() => setMultiplayerOpen(true)}
+            onBuyExtraLife={handleOpenExtraLifeDonation}
+            onOpenDonations={handleOpenDonations}
+            onOpenCredits={handleOpenCredits}
+            onOpenInstall={handleOpenInstall}
+            onOpenMultiplayer={handleOpenMultiplayer}
             roomSnapshot={roomUi}
             isFullscreen={fullscreen.isFullscreen}
             fullscreenSupported={fullscreen.supported}
-            onToggleFullscreen={() => void fullscreen.toggle()}
+            onToggleFullscreen={handleToggleFullscreenDirect}
           />
         )}
 
@@ -15348,46 +18396,55 @@ export default function App() {
         />
       </main>
 
-      <DestinyTreeModal
-        open={destinyModalOpen}
-        state={uiState}
-        onClose={() => setDestinyModalOpen(false)}
-        onUnlockNode={handleUnlockDestinyNode}
-      />
+      {destinyModalOpen && (
+        <Suspense fallback={null}>
+          <DestinyTreeModal
+            open={destinyModalOpen}
+            state={uiState}
+            onClose={handleCloseDestiny}
+            onUnlockNode={handleUnlockDestinyNode}
+          />
+        </Suspense>
+      )}
 
-      <NewspaperModal
-        open={newspaperOpen}
-        state={uiState}
-        roomName={roomUi.mode === 'room' && roomUi.status === 'connected' ? roomUi.roomName || roomUi.roomId : null}
-        aiLoading={newsAiLoading}
-        aiError={newsAiError}
-        onGenerateAiEdition={() => void generateAiNewspaperForDay(stateRef.current.dayCount)}
-        onRevealBlackMarketNews={handleRevealBlackMarketNews}
-        onClose={() => setNewspaperOpen(false)}
-        onHuntBounty={handleHuntBounty}
-      />
+      {newspaperOpen && (
+        <Suspense fallback={null}>
+          <NewspaperModal
+            open={newspaperOpen}
+            state={uiState}
+            roomName={roomUi.mode === 'room' && roomUi.status === 'connected' ? roomUi.roomName || roomUi.roomId : null}
+            aiLoading={newsAiLoading}
+            aiError={newsAiError}
+            onGenerateAiEdition={handleGenerateAiNewspaperCurrent}
+            onRevealBlackMarketNews={handleRevealBlackMarketNews}
+            onClose={handleCloseNewspaper}
+            onHuntBounty={handleHuntBounty}
+          />
+        </Suspense>
+      )}
 
-      <ProfileLeaderboardModal
-        open={profileOpen}
-        state={uiState}
-        leaderboard={leaderboard}
-        loading={leaderboardLoading}
-        isOnline={isOnline}
-        lastSyncedAt={lastSyncedAt}
-        pendingSync={pendingSync}
-        onClose={() => setProfileOpen(false)}
-        onSaveProfile={handleSaveProfile}
-        onRefreshLeaderboard={() => syncLeaderboard(true)}
-        onOpenCredits={() => setCreditsOpen(true)}
-      />
+      {profileOpen && (
+        <Suspense fallback={null}>
+          <ProfileLeaderboardModal
+            open={profileOpen}
+            state={uiState}
+            leaderboard={leaderboard}
+            loading={leaderboardLoading}
+            isOnline={isOnline}
+            lastSyncedAt={lastSyncedAt}
+            pendingSync={pendingSync}
+            onClose={handleCloseProfile}
+            onSaveProfile={handleSaveProfile}
+            onRefreshLeaderboard={handleRefreshLeaderboardTrue}
+            onOpenCredits={handleOpenCredits}
+          />
+        </Suspense>
+      )}
 
       <MiniProfileModal
         open={miniProfileOpen}
         state={uiState}
-        myRank={(() => {
-          const idx = leaderboard.findIndex((p) => p.id === uiState.playerProfile.id);
-          return idx >= 0 ? idx + 1 : null;
-        })()}
+        myRank={myRank}
         onClose={() => setMiniProfileOpen(false)}
         onOpenFullLeaderboard={() => {
           setMiniProfileOpen(false);
@@ -15397,11 +18454,8 @@ export default function App() {
 
       <CreditsModal
         open={creditsOpen}
-        onClose={() => setCreditsOpen(false)}
-        onOpenDonations={() => {
-          setDonationPurpose('donation');
-          setDonationOpen(true);
-        }}
+        onClose={handleCloseCredits}
+        onOpenDonations={handleOpenDonations}
       />
 
       <DonationModal
@@ -15476,22 +18530,30 @@ export default function App() {
         }}
       />
 
-      <StoryMissionsModal
-        open={storyOpen}
-        canStartMissions={mode === 'PLAYING' || mode === 'PAUSED'}
-        state={uiState}
-        playerX={playerRef.current.x}
-        playerY={playerRef.current.y}
-        onClose={() => setStoryOpen(false)}
-        onStartMission={handleStartStoryMission}
-        onResolveChoice={handleResolveStoryChoice}
-      />
+      {storyOpen && (
+        <Suspense fallback={null}>
+          <StoryMissionsModal
+            open={storyOpen}
+            canStartMissions={mode === 'PLAYING' || mode === 'PAUSED'}
+            state={uiState}
+            playerX={playerRef.current.x}
+            playerY={playerRef.current.y}
+            onClose={handleCloseStory}
+            onStartMission={handleStartStoryMission}
+            onResolveChoice={handleResolveStoryChoice}
+          />
+        </Suspense>
+      )}
 
-      <StoryDilemmaPopup
-        missionId={pendingDilemmaId}
-        onResolveChoice={handleResolveStoryChoice}
-        onDefer={() => setPendingDilemmaId(null)}
-      />
+      {pendingDilemmaId && (
+        <Suspense fallback={null}>
+          <StoryDilemmaPopup
+            missionId={pendingDilemmaId}
+            onResolveChoice={handleResolveStoryChoice}
+            onDefer={handleDeferDilemma}
+          />
+        </Suspense>
+      )}
 
       <PausedDialogueOverlay
         queue={dialogueQueue}
@@ -15509,30 +18571,31 @@ export default function App() {
         onClose={() => updateNpcChatSession(null)}
       />
 
-      <WorldMapModal
-        open={worldMapOpen}
-        state={uiState}
-        player={playerRef.current}
-        raft={raftRef.current}
-        islands={islandsRef.current}
-        enemies={enemiesRef.current}
-        worldNpcs={worldNpcsRef.current}
-        remotePlayers={roomUi.players}
-        sharedEvents={roomUi.sharedEvents}
-        claimedIslands={roomUi.claimedIslands}
-        voiceSnapshot={voiceUi}
-        onToggleMuteVoicePeer={(playerId) => {
-          const muted = proximityVoiceRef.current?.toggleMutePeer(playerId);
-          showToast(muted ? '🔇 Jugador silenciado en voz' : '🔊 Audio del jugador activado');
-        }}
-        onSetWaypoint={(wp) => {
-          stateRef.current.customWaypoint = wp;
-          saveState(stateRef.current);
-          syncUi();
-          showToast(wp ? `📍 Ruta fijada: ${wp.label}` : 'Marca de ruta eliminada');
-        }}
-        onClose={() => setWorldMapOpen(false)}
-      />
+      {worldMapOpen && (
+        <Suspense fallback={null}>
+          <WorldMapModal
+            open={worldMapOpen}
+            state={uiState}
+            player={playerRef.current}
+            raft={raftRef.current}
+            islands={islandsRef.current}
+            enemies={enemiesRef.current}
+            worldNpcs={worldNpcsRef.current}
+            remotePlayers={roomUi.players}
+            sharedEvents={roomUi.sharedEvents}
+            claimedIslands={roomUi.claimedIslands}
+            voiceSnapshot={voiceUi}
+            onToggleMuteVoicePeer={handleToggleMuteVoicePeerDirect}
+            onSetWaypoint={(wp) => {
+              stateRef.current.customWaypoint = wp;
+              saveState(stateRef.current);
+              syncUi();
+              showToast(wp ? `📍 Ruta fijada: ${wp.label}` : 'Marca de ruta eliminada');
+            }}
+            onClose={handleCloseMap}
+          />
+        </Suspense>
+      )}
 
       <MultiplayerModal
         open={multiplayerOpen}
@@ -15562,6 +18625,7 @@ export default function App() {
         onJoinRoom={(roomId, opts) => {
           proximityVoiceRef.current?.handleRoomDisconnected();
           switchActiveSaveContext(roomId);
+          activeWorldSeedRef.current = -1;
           pendingRoomHqReclaimRef.current = Boolean(stateRef.current.hqIslandId);
           multiplayerClientRef.current?.connect(roomId, buildRoomPlayerSnapshot(), opts);
         }}
@@ -15658,6 +18722,15 @@ export default function App() {
         onTalk={(shipId) => {
           const res = worldBotShipsRef.current.interactWithShip(shipId, 'talk', stateRef.current);
           setBotDialogueText(res.dialogue || res.message);
+          if (
+            multiplayerClientRef.current?.isConnectedToRoom() &&
+            multiplayerClientRef.current.isRoomBotLeader()
+          ) {
+            multiplayerClientRef.current.syncRoomBots(
+              worldBotShipsRef.current.getSyncRecords(),
+              true
+            );
+          }
         }}
         onTrade={(shipId, tradeMode) => {
           const action = tradeMode === 'buy_iron' ? 'trade_buy_iron' : 'trade_sell_wood';
@@ -15665,6 +18738,15 @@ export default function App() {
           setBotDialogueText(res.dialogue || res.message);
           showToast(res.message);
           if (res.ok) {
+            if (
+              multiplayerClientRef.current?.isConnectedToRoom() &&
+              multiplayerClientRef.current.isRoomBotLeader()
+            ) {
+              multiplayerClientRef.current.syncRoomBots(
+                worldBotShipsRef.current.getSyncRecords(),
+                true
+              );
+            }
             sfx.pickup(stateRef.current.sound);
             saveState(stateRef.current);
             syncUi();
@@ -15679,6 +18761,15 @@ export default function App() {
           setBotDialogueText(res.dialogue || res.message);
           showToast(res.message);
           if (res.ok) {
+            if (
+              multiplayerClientRef.current?.isConnectedToRoom() &&
+              multiplayerClientRef.current.isRoomBotLeader()
+            ) {
+              multiplayerClientRef.current.syncRoomBots(
+                worldBotShipsRef.current.getSyncRecords(),
+                true
+              );
+            }
             sfx.levelUp(stateRef.current.sound);
             saveState(stateRef.current);
             syncUi();
@@ -15695,9 +18786,53 @@ export default function App() {
         }}
       />
 
-      <InstallAppModal open={installOpen} onClose={() => setInstallOpen(false)} />
+      {hybridBoardOpen && (
+        <Suspense fallback={null}>
+          <HybridBoardModal
+            open={hybridBoardOpen}
+            onClose={handleCloseHybridBoard}
+            backend={hybridPersistence.backend}
+            deviceRecommendation={deviceRecommendation}
+            profileName={hybridProfileName}
+            onChangeProfile={handleChangeHybridProfile}
+            turboMode={hybridTurboMode}
+            onToggleTurboMode={handleToggleHybridTurboMode}
+            autoAdaptEnabled={hybridAutoAdaptEnabled}
+            onToggleAutoAdapt={handleToggleHybridAutoAdapt}
+            onResetDefaults={handleResetHybridDefaults}
+            lanOnline={hybridLanOnline}
+            onToggleLan={setHybridLanOnline}
+            cloudOnline={hybridCloudOnline}
+            onToggleCloud={setHybridCloudOnline}
+            upsState={hybridUpsState}
+            onChangeUpsState={setHybridUpsState}
+            cpuLoadPct={hybridCpuLoadPct}
+            onChangeCpuLoadPct={setHybridCpuLoadPct}
+            cpuTempC={hybridCpuTempC}
+            onChangeCpuTempC={setHybridCpuTempC}
+            lanUtilPct={hybridLanUtilPct}
+            onChangeLanUtilPct={setHybridLanUtilPct}
+            snapshot={hybridSnapshot}
+            pendingSync={hybridPendingSync}
+            perfSnapshot={perfSnapshot}
+            onRecalibrateBaseline={() => {
+              perfTrackerRef.current.captureBaseline();
+              setPerfSnapshot({ ...perfTrackerRef.current.getLatest() });
+            }}
+            lastDecision={hybridLastDecision}
+            lastOutput={hybridLastOutput}
+            onCommitGameTick={handleCommitHybridGameTick}
+            onFlushOutbox={handleFlushHybridOutbox}
+            titanLinkStatus={titanLinkStatus}
+            titanSyncing={titanSyncing}
+            onProbeAndSyncTitan={handleProbeAndSyncTitan}
+            agentCompany={agentCompanyUi}
+            agentCacheStats={agentCacheStatsUi}
+          />
+        </Suspense>
+      )}
+      <InstallAppModal open={installOpen} onClose={handleCloseInstall} />
       <PerfHudBadge visible={Boolean(uiState.settings?.showPerfHud)} snapshot={perfSnapshot} />
-      <OfflineIndicator />
     </div>
   );
 }

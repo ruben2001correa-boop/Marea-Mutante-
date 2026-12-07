@@ -108,11 +108,19 @@ export function findHostileFactionEnemyTarget(
   if (e.isLeviathan && !e.provoked) return null;
 
   let best: EnemyEntity | null = null;
-  let bestDist = maxRange;
+  let bestDistSq = maxRange * maxRange;
 
-  for (const other of allEnemies) {
+  for (let i = 0; i < allEnemies.length; i++) {
+    const other = allEnemies[i];
     if (other.id === e.id || other.hp <= 0) continue;
     if (other.isLeviathan && !other.provoked) continue;
+
+    // Fast distance-squared bound BEFORE faction/island checks
+    const dx = other.x - e.x;
+    const dy = other.y - e.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 >= bestDistSq) continue;
+
     const otherFaction = getEnemyFaction(other);
     if (!areFactionsHostile(myFaction, otherFaction, e.kind, other.kind)) continue;
 
@@ -120,23 +128,28 @@ export function findHostileFactionEnemyTarget(
     if (
       typeof e.homeX === 'number' &&
       typeof e.homeY === 'number' &&
-      typeof e.territoryRadius === 'number' &&
-      Math.hypot(other.x - e.homeX, other.y - e.homeY) > e.territoryRadius
+      typeof e.territoryRadius === 'number'
     ) {
-      continue;
+      const tdx = other.x - e.homeX;
+      const tdy = other.y - e.homeY;
+      if (tdx * tdx + tdy * tdy > e.territoryRadius * e.territoryRadius) {
+        continue;
+      }
     }
 
     // Never target entities standing inside a neutral safe zone island
-    const otherInSafe = islands.some(
-      (isl) => getIslandFactionControl(isl) === 'neutral_safe' && pointInIsland(other.x, other.y, isl)
-    );
+    let otherInSafe = false;
+    for (let k = 0; k < islands.length; k++) {
+      const isl = islands[k];
+      if (getIslandFactionControl(isl) === 'neutral_safe' && pointInIsland(other.x, other.y, isl)) {
+        otherInSafe = true;
+        break;
+      }
+    }
     if (otherInSafe) continue;
 
-    const d = Math.hypot(other.x - e.x, other.y - e.y);
-    if (d < bestDist) {
-      bestDist = d;
-      best = other;
-    }
+    bestDistSq = d2;
+    best = other;
   }
   return best;
 }
@@ -217,7 +230,9 @@ export function evaluateEnemyAwareness(
   // Decay existing alert memory when out of sight
   e.alertTimer = Math.max(0, (e.alertTimer || 0) - dt);
 
-  const distToPl = Math.hypot(pl.x - e.x, pl.y - e.y);
+  const plDx = pl.x - e.x;
+  const plDy = pl.y - e.y;
+  const distToPlSq = plDx * plDx + plDy * plDy;
   const baseVision = getEnemyObservationRadius(e, {
     weather: options.weather,
     stealthActive: options.stealthActive,
@@ -225,7 +240,7 @@ export function evaluateEnemyAwareness(
   });
 
   // 1. Direct line-of-sight vision detection inside enemy observation circle
-  if (distToPl <= baseVision) {
+  if (distToPlSq <= baseVision * baseVision) {
     e.alerted = true;
     e.alertTimer = 12;
     return { detected: true, viaAntenna: false };
@@ -235,15 +250,26 @@ export function evaluateEnemyAwareness(
   // ONLY relays coordinates if at least one hostile lookout on the island visually spotted the player first!
   let antennaDetect = false;
   if (!options.stealthActive && options.hasVisualSectorSpot) {
-    for (const isl of islands) {
-      if (Math.hypot(isl.x - pl.x, isl.y - pl.y) > isl.radius + 1350) continue;
-      for (const node of isl.nodes) {
+    const plAntMaxSq = 1050 * 1050;
+    const enAntMaxSq = 1450 * 1450;
+    for (let ii = 0; ii < islands.length; ii++) {
+      const isl = islands[ii];
+      const idx = isl.x - pl.x;
+      const idy = isl.y - pl.y;
+      const islMax = isl.radius + 1350;
+      if (idx * idx + idy * idy > islMax * islMax) continue;
+      for (let ni = 0; ni < isl.nodes.length; ni++) {
+        const node = isl.nodes[ni];
         if (node.kind === 'radio_tower' && node.isEnemyAntenna && !node.depleted) {
-          const plDistAnt = Math.hypot(pl.x - node.x, pl.y - node.y);
-          const enDistAnt = Math.hypot(e.x - node.x, e.y - node.y);
-          if (plDistAnt <= 1050 && enDistAnt <= 1450) {
-            antennaDetect = true;
-            break;
+          const pdx = pl.x - node.x;
+          const pdy = pl.y - node.y;
+          if (pdx * pdx + pdy * pdy <= plAntMaxSq) {
+            const edx = e.x - node.x;
+            const edy = e.y - node.y;
+            if (edx * edx + edy * edy <= enAntMaxSq) {
+              antennaDetect = true;
+              break;
+            }
           }
         }
       }
@@ -257,7 +283,8 @@ export function evaluateEnemyAwareness(
     return { detected: true, viaAntenna: true };
   }
 
-  if ((e.alertTimer || 0) > 0 && distToPl < baseVision * 1.45) {
+  const alertVis = baseVision * 1.45;
+  if ((e.alertTimer || 0) > 0 && distToPlSq < alertVis * alertVis) {
     e.alerted = true;
     return { detected: true, viaAntenna: false };
   }
@@ -501,6 +528,7 @@ export function computePirateHumanAi(
     allEnemies: EnemyEntity[];
     state: PersistentState;
     worldTime: number;
+    nearbyAlliesHint?: number;
   }
 ): EnemySteeringOutput {
   e.aiTimer = Math.max(0, (e.aiTimer || 0) - dt);
@@ -516,11 +544,26 @@ export function computePirateHumanAi(
   const { pl, targetPos, raft, halfRaft, protectedNow, allEnemies, state } = ctx;
   const focusX = targetPos ? targetPos.x : pl.x;
   const focusY = targetPos ? targetPos.y : pl.y;
-  const distToPl = Math.hypot(focusX - e.x, focusY - e.y) || 1;
+  const fdx = focusX - e.x;
+  const fdy = focusY - e.y;
+  const distToPlSq = fdx * fdx + fdy * fdy;
+  const distToPl = Math.sqrt(distToPlSq) || 1;
   const hpRatio = e.hp / Math.max(1, e.maxHp);
-  const nearbyAllies = allEnemies.filter(
-    (other) => other.id !== e.id && (other.isBandit || other.isZombie || other.isHacker) && Math.hypot(other.x - e.x, other.y - e.y) < 260
-  ).length;
+  let nearbyAllies = 0;
+  if (typeof ctx.nearbyAlliesHint === 'number') {
+    nearbyAllies = ctx.nearbyAlliesHint;
+  } else {
+    for (let i = 0; i < allEnemies.length; i++) {
+      const other = allEnemies[i];
+      if (other.id === e.id || !(other.isBandit || other.isZombie || other.isHacker)) continue;
+      const adx = other.x - e.x;
+      const ady = other.y - e.y;
+      if (adx * adx + ady * ady < 67600) {
+        nearbyAllies += 1;
+        if (nearbyAllies >= 3) break;
+      }
+    }
+  }
 
   let barkText: string | undefined;
   let barkColor = '#fca5a5';
@@ -533,8 +576,9 @@ export function computePirateHumanAi(
     !e.bountyId &&
     !e.storyMissionId
   ) {
-    const plDistHome = Math.hypot(focusX - e.homeX, focusY - e.homeY);
-    if (plDistHome > e.territoryRadius) {
+    const hdx = focusX - e.homeX;
+    const hdy = focusY - e.homeY;
+    if (hdx * hdx + hdy * hdy > e.territoryRadius * e.territoryRadius) {
       e.aiState = 'patrol';
       const patAng = ctx.worldTime * 0.55 + e.id * 1.1;
       const patR = e.territoryRadius * 0.42;
@@ -1014,6 +1058,36 @@ export function computeSeaMonsterAi(
     };
   }
 
+  // Proyecto N Procedural Island Monsters steering (packs, titans, multi-headed hydras & apex chimeras)
+  if (
+    e.kind === 'island_raptor' ||
+    e.kind === 'magma_golem' ||
+    e.kind === 'frost_yeti' ||
+    e.kind === 'jungle_hydra' ||
+    e.kind === 'sand_basilisk' ||
+    e.kind === 'dna_chimera'
+  ) {
+    if (e.aiTimer <= 0) {
+      e.aiState = e.aiState === 'lunge' ? 'flank' : 'lunge';
+      e.aiTimer = e.aiState === 'lunge' ? 1.55 : 1.75;
+      if (Math.random() < 0.5) e.strafeDir *= -1;
+    }
+    const isAgile = e.kind === 'island_raptor' || e.kind === 'sand_basilisk' || e.kind === 'dna_chimera';
+    if (e.aiState === 'lunge') {
+      return {
+        targetX: focusX + Math.cos(tangent) * (isAgile ? 26 : 10),
+        targetY: focusY + Math.sin(tangent) * (isAgile ? 26 : 10),
+        speedMult: e.kind === 'island_raptor' ? 1.44 : e.kind === 'dna_chimera' ? 1.35 : 1.24,
+      };
+    }
+    const orbitR = isAgile ? 135 : 90;
+    return {
+      targetX: focusX + Math.cos(tangent) * orbitR,
+      targetY: focusY + Math.sin(tangent) * orbitR,
+      speedMult: isAgile ? 1.12 : 0.94,
+    };
+  }
+
   e.aiState = Math.sin(worldTime * 2.4 + e.id) > 0.35 ? 'lunge' : 'stalk';
   const pulseMult = e.aiState === 'lunge' ? 1.24 : 0.84;
   const sway = Math.sin(worldTime * 3.0 + e.id) * 44;
@@ -1066,35 +1140,56 @@ export function computeWildlifeMonsterAi(
     return { vx: a.vx, vy: a.vy, gaitMult: 1 };
   }
 
-  if (distPl < 155 && !pl.inShelter && !stealthActive) {
-    if (a.kind === 'boar') {
+  if (distPl < 170 && !pl.inShelter && !stealthActive) {
+    if (a.kind === 'boar' || a.kind === 'frost_bear') {
       if (a.aiTimer <= 0) {
         a.aiState = a.aiState === 'charge' ? 'stalk' : 'charge';
-        a.aiTimer = a.aiState === 'charge' ? 1.15 : 1.0;
+        a.aiTimer = a.aiState === 'charge' ? 1.25 : 0.95;
       }
-      const spd = a.aiState === 'charge' ? 116 : 48;
+      const spd = a.aiState === 'charge' ? (a.kind === 'frost_bear' ? 108 : 116) : 50;
       return {
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd,
-        gaitMult: a.aiState === 'charge' ? 1.7 : 0.85,
+        gaitMult: a.aiState === 'charge' ? 1.65 : 0.9,
       };
     }
 
-    if (a.kind === 'wolf') {
-      const packMate = allAnimals.some(
-        (other) =>
-          other.id !== a.id &&
-          other.kind === 'wolf' &&
-          Math.hypot(other.x - a.x, other.y - a.y) < 170
-      );
+    if (a.kind === 'wolf' || a.kind === 'jaguar' || a.kind === 'abyss_stalker') {
+      let packMate = false;
+      for (let i = 0; i < allAnimals.length; i++) {
+        const other = allAnimals[i];
+        if (other.id === a.id || other.kind !== a.kind) continue;
+        const odx = other.x - a.x;
+        const ody = other.y - a.y;
+        if (odx * odx + ody * ody < 28900) {
+          packMate = true;
+          break;
+        }
+      }
       const flankSign = a.id % 2 === 0 ? 1 : -1;
-      const flankAng = distPl > 55 ? ang + flankSign * 0.42 : ang;
-      const spd = packMate ? 96 : 80;
+      const flankAng = distPl > 55 ? ang + flankSign * (a.kind === 'jaguar' ? 0.52 : 0.42) : ang;
+      const baseSpd = a.kind === 'jaguar' ? 104 : a.kind === 'abyss_stalker' ? 96 : 82;
+      const spd = packMate ? baseSpd + 16 : baseSpd;
       a.aiState = 'charge';
       return {
         vx: Math.cos(flankAng) * spd,
         vy: Math.sin(flankAng) * spd,
-        gaitMult: 1.4,
+        gaitMult: 1.45,
+      };
+    }
+
+    if (a.kind === 'salamander' || a.kind === 'sand_drake') {
+      if (a.aiTimer <= 0) {
+        a.aiState = a.aiState === 'charge' ? 'stalk' : 'charge';
+        a.aiTimer = 1.2;
+      }
+      const orbitSide = a.id % 2 === 0 ? 1 : -1;
+      const steerAng = a.aiState === 'charge' ? ang : ang + orbitSide * 0.72;
+      const spd = a.aiState === 'charge' ? 112 : 76;
+      return {
+        vx: Math.cos(steerAng) * spd,
+        vy: Math.sin(steerAng) * spd,
+        gaitMult: 1.35,
       };
     }
 

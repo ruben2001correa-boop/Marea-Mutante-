@@ -8,6 +8,7 @@ import {
   Sliders,
   UserCheck,
 } from 'lucide-react';
+import { memo } from 'react';
 import {
   MAX_FREE_DEATHS,
   getRemainingLives,
@@ -44,7 +45,7 @@ interface GameOverlayProps {
   onToggleFullscreen?: () => void;
 }
 
-export function GameOverlay({
+export const GameOverlay = memo(function GameOverlay({
   mode,
   state,
   hasSave,
@@ -76,12 +77,12 @@ export function GameOverlay({
   const livesLeft = getRemainingLives(state);
   const totalLives = MAX_FREE_DEATHS + (state.extraLivesPurchased || 0);
 
-  return (
-    <div
-      onPointerDown={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-40 flex items-center justify-center bg-[#030b14]/88 backdrop-blur-sm p-3 sm:p-5 safe-p-all overflow-y-auto"
-    >
-      {mode === 'TITLE_MENU' && (
+  if (mode === 'TITLE_MENU') {
+    return (
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="fixed inset-0 z-40 overflow-hidden"
+      >
         <TitleMenuView
           state={state}
           hasSave={hasSave}
@@ -101,7 +102,15 @@ export function GameOverlay({
           fullscreenSupported={fullscreenSupported}
           onToggleFullscreen={onToggleFullscreen}
         />
-      )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onPointerDown={(e) => e.stopPropagation()}
+      className="fixed inset-0 z-40 flex items-center justify-center bg-[#030b14]/88 backdrop-blur-sm p-3 sm:p-5 safe-p-all overflow-y-auto"
+    >
 
       {mode === 'PAUSED' && (
         <div className="w-full max-w-md rounded-2xl bg-[#081726] border border-[#264d72] p-5 sm:p-6 shadow-2xl text-center space-y-4">
@@ -331,10 +340,10 @@ export function GameOverlay({
             </button>
           </div>
           <div className="mt-4 pt-2.5 border-t border-[#183750] text-[11px] text-slate-400">
-            Créditos: <span className="text-amber-300 font-semibold">Rubén Darío Correa Cuellar</span>
+            Créditos: <span className="text-amber-300 font-semibold">Ruben Correa</span>
           </div>
         </div>
       )}
     </div>
   );
-}
+});

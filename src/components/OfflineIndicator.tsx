@@ -1,7 +1,8 @@
 import { WifiOff } from 'lucide-react';
+import { memo } from 'react';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
-export function OfflineIndicator() {
+export const OfflineIndicator = memo(function OfflineIndicator() {
   const isOnline = useOnlineStatus();
 
   if (isOnline) return null;
@@ -16,4 +17,4 @@ export function OfflineIndicator() {
       <span>Modo sin conexión · Partida guardada localmente</span>
     </div>
   );
-}
+});

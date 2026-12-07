@@ -1589,16 +1589,160 @@ function mapAiChoices(rawChoices: AiApiChoiceRaw[] | undefined, fallbackChoices:
   });
 }
 
+export interface ExternalAiNpcPayloadData {
+  npcReply?: string;
+  npcNextMood?: string;
+  npcReason?: string;
+  affinityDelta?: number;
+  mentalDelta?: number;
+  outcomeNote?: string;
+  nextChoices?: AiApiChoiceRaw[];
+  triggersVegaMarriage?: boolean;
+}
+
+export function buildNpcDialogueRequestPayload(
+  session: NpcConversationSession,
+  state: PersistentState,
+  worldContext: WorldDialogueContext,
+  playerMessage?: string
+): Record<string, unknown> {
+  const npcMood = getNpcMoodState(state, session.npcId);
+  const manifest = buildLiveInventoryManifest(state);
+  const pressHooks = getPressDialogueHooks(state);
+  const newspaperHeadline = `[${pressHooks.stageBadge} · Marina: ${pressHooks.marinaTier} · Submundo: ${pressHooks.submundoTier}] ${pressHooks.corvusHeadline}`.slice(0, 140);
+  return {
+    npcId: session.npcId,
+    npcName: session.npcName,
+    npcRole: session.npcRole,
+    npcMood: npcMood.mood,
+    npcAffinity: npcMood.affinity,
+    npcReason: npcMood.reason,
+    npcAnimState: worldContext.npcAnimState || session.npcAnimState || 'interacting',
+    npcActivityLabel: worldContext.npcActivityLabel || session.npcActivityLabel || 'Interactuando contigo',
+    playerName: state.playerProfile.name,
+    playerVitals: state.vitals,
+    inventorySummary: manifest.summaryText,
+    newspaperHeadline,
+    worldContext,
+    transcript: session.transcript.slice(-6),
+    turn: session.turn,
+    playerMessage: playerMessage || '',
+    vegaAffinity100: session.npcId === 'vega' && npcMood.affinity >= 100 && !state.vegaMarried,
+    vegaMarried: Boolean(session.npcId === 'vega' && state.vegaMarried),
+  };
+}
+
+export function applyExternalAiNpcPayload(
+  session: NpcConversationSession,
+  state: PersistentState,
+  d: ExternalAiNpcPayloadData,
+  playerMessage?: string,
+  viaTitan = false
+): NpcConversationSession {
+  const npcMood = getNpcMoodState(state, session.npcId);
+  const nextMood = sanitizeMood(d.npcNextMood);
+  const affDelta = Math.max(-18, Math.min(18, Math.round(Number(d.affinityDelta) || 0)));
+  const menDelta = Math.max(-12, Math.min(16, Math.round(Number(d.mentalDelta) || 0)));
+  const mappedChoices = mapAiChoices(d.nextChoices, session.choices);
+  const npcReplyText = String(d.npcReply || '...').trim();
+
+  let marriedJustNow = false;
+  if (
+    session.npcId === 'vega' &&
+    !state.vegaMarried &&
+    npcMood.affinity >= 100 &&
+    Boolean(d.triggersVegaMarriage)
+  ) {
+    state.vegaMarried = true;
+    state.family.married = true;
+    state.family.partnerId = 'vega';
+    state.fame += 60;
+    marriedJustNow = true;
+  }
+
+  const nextChoices = withVegaSecretOption(mappedChoices, session.npcId, state);
+
+  if (playerMessage) {
+    npcMood.affinity = Math.max(-100, Math.min(100, npcMood.affinity + affDelta));
+    npcMood.mood = nextMood;
+    if (marriedJustNow) {
+      npcMood.reason = '¡Esposa del capitán! Llamándote Amorcito Hermoso ❤️';
+    } else if (d.npcReason) {
+      npcMood.reason = String(d.npcReason).slice(0, 140);
+    }
+    shiftPlayerMood(state, state.vitals.mood, menDelta, 55);
+
+    const updatedTranscript: NpcTranscriptEntry[] = [
+      ...session.transcript,
+      {
+        speaker: 'player',
+        name: state.playerProfile.name,
+        text: playerMessage,
+      },
+      {
+        speaker: 'npc',
+        name: session.npcName,
+        text: npcReplyText,
+        moodBadge: MOOD_META[nextMood].shortLabel,
+        viaAi: true,
+      },
+    ];
+    if (marriedJustNow) {
+      updatedTranscript.push({
+        speaker: 'sistema',
+        name: '💍 Matrimonio Secreto con Vega',
+        text: '¡Conquistaste a Vega al 100%! Ahora te llama "Amorcito Hermoso" y desata un golpe protector en todo el mapa cada 10s.',
+      });
+    }
+
+    const milestone = applyThreeTurnMilestoneIfDue(session, state, npcMood);
+    if (milestone.systemEntry) updatedTranscript.push(milestone.systemEntry);
+
+    return {
+      ...session,
+      npcRole: marriedJustNow || state.vegaMarried ? 'Esposa y Navegante ❤️' : session.npcRole,
+      aiLoading: false,
+      aiError: null,
+      stage: 'reading_reply',
+      latestReply: npcReplyText,
+      latestOutcomeNote: marriedJustNow
+        ? '💍 ¡Casados! Vega te llama "Amorcito Hermoso" y activa su protección cada 10s'
+        : `${d.outcomeNote || (viaTitan ? 'Respuesta vía TITÁN HTTP-RPC' : 'Respuesta generada por IA')} · ${session.npcName}: ${MOOD_META[nextMood].shortLabel}`,
+      choices: nextChoices,
+      transcript: updatedTranscript,
+      milestoneClaimed: session.milestoneClaimed || milestone.claimedNow,
+      finalRewardSummary: milestone.rewardSummary || session.finalRewardSummary,
+    };
+  }
+
+  const updatedTranscript: NpcTranscriptEntry[] = [
+    ...session.transcript,
+    {
+      speaker: 'npc',
+      name: session.npcName,
+      text: npcReplyText,
+      moodBadge: MOOD_META[nextMood].shortLabel,
+      viaAi: true,
+    },
+  ];
+
+  return {
+    ...session,
+    aiLoading: false,
+    aiError: null,
+    stage: 'choosing',
+    currentPrompt: npcReplyText,
+    choices: nextChoices,
+    transcript: updatedTranscript,
+  };
+}
+
 export async function requestAiNpcTurn(
   session: NpcConversationSession,
   state: PersistentState,
   worldContext: WorldDialogueContext,
   playerMessage?: string
 ): Promise<{ ok: boolean; session: NpcConversationSession }> {
-  const npcMood = getNpcMoodState(state, session.npcId);
-  const manifest = buildLiveInventoryManifest(state);
-  const pressHooks = getPressDialogueHooks(state);
-  const newspaperHeadline = `[${pressHooks.stageBadge} · Marina: ${pressHooks.marinaTier} · Submundo: ${pressHooks.submundoTier}] ${pressHooks.corvusHeadline}`.slice(0, 140);
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 24000);
   try {
@@ -1606,26 +1750,7 @@ export async function requestAiNpcTurn(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
-      body: JSON.stringify({
-        npcId: session.npcId,
-        npcName: session.npcName,
-        npcRole: session.npcRole,
-        npcMood: npcMood.mood,
-        npcAffinity: npcMood.affinity,
-        npcReason: npcMood.reason,
-        npcAnimState: worldContext.npcAnimState || session.npcAnimState || 'interacting',
-        npcActivityLabel: worldContext.npcActivityLabel || session.npcActivityLabel || 'Interactuando contigo',
-        playerName: state.playerProfile.name,
-        playerVitals: state.vitals,
-        inventorySummary: manifest.summaryText,
-        newspaperHeadline,
-        worldContext,
-        transcript: session.transcript.slice(-6),
-        turn: session.turn,
-        playerMessage: playerMessage || '',
-        vegaAffinity100: session.npcId === 'vega' && npcMood.affinity >= 100 && !state.vegaMarried,
-        vegaMarried: Boolean(session.npcId === 'vega' && state.vegaMarried),
-      }),
+      body: JSON.stringify(buildNpcDialogueRequestPayload(session, state, worldContext, playerMessage)),
     });
 
     const parsed = await readJsonSafe<AiApiResponsePayload>(res);
@@ -1641,108 +1766,9 @@ export async function requestAiNpcTurn(
       };
     }
 
-    const d = payload.data;
-    const nextMood = sanitizeMood(d.npcNextMood);
-    const affDelta = Math.max(-18, Math.min(18, Math.round(Number(d.affinityDelta) || 0)));
-    const menDelta = Math.max(-12, Math.min(16, Math.round(Number(d.mentalDelta) || 0)));
-    const mappedChoices = mapAiChoices(d.nextChoices, session.choices);
-    const npcReplyText = String(d.npcReply || '...').trim();
-
-    let marriedJustNow = false;
-    if (
-      session.npcId === 'vega' &&
-      !state.vegaMarried &&
-      npcMood.affinity >= 100 &&
-      Boolean(d.triggersVegaMarriage)
-    ) {
-      state.vegaMarried = true;
-      state.family.married = true;
-      state.family.partnerId = 'vega';
-      state.fame += 60;
-      marriedJustNow = true;
-    }
-
-    const nextChoices = withVegaSecretOption(mappedChoices, session.npcId, state);
-
-    if (playerMessage) {
-      npcMood.affinity = Math.max(-100, Math.min(100, npcMood.affinity + affDelta));
-      npcMood.mood = nextMood;
-      if (marriedJustNow) {
-        npcMood.reason = '¡Esposa del capitán! Llamándote Amorcito Hermoso ❤️';
-      } else if (d.npcReason) {
-        npcMood.reason = String(d.npcReason).slice(0, 140);
-      }
-      shiftPlayerMood(state, state.vitals.mood, menDelta, 55);
-
-      const updatedTranscript: NpcTranscriptEntry[] = [
-        ...session.transcript,
-        {
-          speaker: 'player',
-          name: state.playerProfile.name,
-          text: playerMessage,
-        },
-        {
-          speaker: 'npc',
-          name: session.npcName,
-          text: npcReplyText,
-          moodBadge: MOOD_META[nextMood].shortLabel,
-          viaAi: true,
-        },
-      ];
-      if (marriedJustNow) {
-        updatedTranscript.push({
-          speaker: 'sistema',
-          name: '💍 Matrimonio Secreto con Vega',
-          text: '¡Conquistaste a Vega al 100%! Ahora te llama "Amorcito Hermoso" y desata un golpe protector en todo el mapa cada 10s.',
-        });
-      }
-
-      const milestone = applyThreeTurnMilestoneIfDue(session, state, npcMood);
-      if (milestone.systemEntry) updatedTranscript.push(milestone.systemEntry);
-
-      return {
-        ok: true,
-        session: {
-          ...session,
-          npcRole: marriedJustNow || state.vegaMarried ? 'Esposa y Navegante ❤️' : session.npcRole,
-          aiLoading: false,
-          aiError: null,
-          stage: 'reading_reply',
-          latestReply: npcReplyText,
-          latestOutcomeNote: marriedJustNow
-            ? '💍 ¡Casados! Vega te llama "Amorcito Hermoso" y activa su protección cada 10s'
-            : `${d.outcomeNote || 'Respuesta generada por IA'} · ${session.npcName}: ${MOOD_META[nextMood].shortLabel}`,
-          choices: nextChoices,
-          transcript: updatedTranscript,
-          milestoneClaimed: session.milestoneClaimed || milestone.claimedNow,
-          finalRewardSummary: milestone.rewardSummary || session.finalRewardSummary,
-        },
-      };
-    }
-
-    // Opening or next-turn AI prompt generation
-    const updatedTranscript: NpcTranscriptEntry[] = [
-      ...session.transcript,
-      {
-        speaker: 'npc',
-        name: session.npcName,
-        text: npcReplyText,
-        moodBadge: MOOD_META[nextMood].shortLabel,
-        viaAi: true,
-      },
-    ];
-
     return {
       ok: true,
-      session: {
-        ...session,
-        aiLoading: false,
-        aiError: null,
-        stage: 'choosing',
-        currentPrompt: npcReplyText,
-        choices: nextChoices,
-        transcript: updatedTranscript,
-      },
+      session: applyExternalAiNpcPayload(session, state, payload.data, playerMessage, false),
     };
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';

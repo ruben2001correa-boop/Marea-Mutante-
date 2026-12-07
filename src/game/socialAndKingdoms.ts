@@ -699,6 +699,12 @@ export const ANIMAL_RANCH_INFO: Record<
   boar: { interval: 24, yieldKey: 'pez', yieldAmt: 3, bonusOroChance: 0.25, role: 'Salvaje domesticado: carne y trufas' },
   scorpion: { interval: 26, yieldKey: 'gui', yieldAmt: 1, bonusOroChance: 0.45, role: 'Extracto medicinal y defensa' },
   wolf: { interval: 24, yieldKey: 'pez', yieldAmt: 3, bonusOroChance: 0.2, role: 'Cazador fiel que trae presas' },
+  jaguar: { interval: 23, yieldKey: 'pez', yieldAmt: 3, bonusOroChance: 0.35, role: 'Depredador ágil que caza presas raras' },
+  salamander: { interval: 25, yieldKey: 'gui', yieldAmt: 2, bonusOroChance: 0.4, role: 'Escamas térmicas y extracto ígneo' },
+  frost_bear: { interval: 28, yieldKey: 'pez', yieldAmt: 4, bonusOroChance: 0.3, role: 'Guardián glacial de carne abundante' },
+  sand_drake: { interval: 26, yieldKey: 'gui', yieldAmt: 2, bonusOroChance: 0.48, role: 'Reptil de duna que exhuma gemas y oro' },
+  abyss_stalker: { interval: 27, yieldKey: 'gui', yieldAmt: 2, bonusOroChance: 0.52, role: 'Especie abisal bioluminiscente rara' },
+  celestial_stag: { interval: 21, yieldKey: 'veg', yieldAmt: 3, bonusOroChance: 0.65, role: 'Ciervo sacro que bendice cosechas y oro' },
 };
 
 export const TECH_PIECES_CATALOG: TechPieceDef[] = [

@@ -30,7 +30,8 @@ import {
   sanitizeVoiceSignalPayload,
   validateCloudSavePayload,
   verifyRoomPassword,
-  writeJsonArrayAtomic,
+  scheduleJsonArrayAtomic,
+  flushScheduledJsonWritesSync,
 } from './server/security.ts';
 import {
   MAX_REPUTATIONS_PER_ROOM,
@@ -39,6 +40,7 @@ import {
   serializeRoomRoleplayState,
 } from './server/roleplayStore.ts';
 import {
+  DAY_CYCLE_SECONDS_SERVER,
   MAX_ANIMALS_PER_ROOM,
   MAX_BOTS_PER_ROOM,
   MAX_CLANS_PER_ROOM,
@@ -47,10 +49,14 @@ import {
   MAX_ENEMIES_PER_ROOM,
   MAX_ENTITY_DELTAS_PER_ROOM,
   MAX_PLAYERS_PER_ROOM,
+  ROOM_WEATHER_INTERVAL_MS,
+  ROOM_WEATHER_OPTIONS_SERVER,
+  WORLD_GOV_DECREES_SERVER,
   type MultiplayerRoom,
   type ServerClaimedIsland,
   type ServerRoomAnimal,
   type ServerRoomAnimalPosUpdate,
+  type ServerRoomAgentCacheEntry,
   type ServerRoomBot,
   type ServerRoomChatMsg,
   type ServerRoomClan,
@@ -61,10 +67,15 @@ import {
   type ServerRoomPlayer,
   type ServerRoomSharedEvent,
   createEmptyRoomNewspaper,
+  createInitialRoomAgentCompany,
+  createInitialRoomClockFields,
   deriveRoomSeed,
+  pruneRoomAgentCache,
   pruneRoomAnimals,
   pruneRoomDropsAndClaims,
   pruneRoomEnemies,
+  recomputeRoomAgentCompany,
+  sanitizeAgentCacheEntry,
   sanitizeNewsArticle,
   sanitizeRoomAnimal,
   sanitizeRoomAnimalPosUpdate,
@@ -337,9 +348,273 @@ async function startServer() {
     60_000,
     'Límite temporal de peticiones IA alcanzado. Espera unos segundos.'
   );
+  const titanProxyLimiter = createIpRateLimitMiddleware(
+    httpLimiter,
+    'titan_proxy',
+    120,
+    60_000,
+    'Demasiadas peticiones al puente TITAN. Espera unos segundos.'
+  );
+
+  interface SafeTitanTarget {
+    origin: string;
+    basePath: string;
+  }
+
+  let cachedTitanRpcTarget: { origin: string; url: string } | null = null;
+
+  function parseSafeTitanTarget(rawUrl?: string): SafeTitanTarget | null {
+    if (typeof rawUrl !== 'string') return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      const host = parsed.hostname.toLowerCase();
+      if (
+        !host ||
+        host === '0.0.0.0' ||
+        host === '[::]' ||
+        host === '169.254.169.254' ||
+        host.startsWith('169.254.') ||
+        host === 'metadata.google.internal' ||
+        host === 'metadata'
+      ) {
+        return null;
+      }
+      parsed.username = '';
+      parsed.password = '';
+      parsed.hash = '';
+      const basePath = parsed.pathname.replace(/\/+$/, '');
+      return {
+        origin: parsed.origin,
+        basePath: basePath === '/' ? '' : basePath,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function resolveSafeTitanRpcUrl(target: SafeTitanTarget, endpointCandidate?: string): string {
+    const fallbackUrl = new URL(`${target.basePath}/api/titan/bridge/rpc`, target.origin).toString();
+    if (typeof endpointCandidate !== 'string') return fallbackUrl;
+    const clean = endpointCandidate.trim();
+    if (!clean) return fallbackUrl;
+    try {
+      if (clean.startsWith('/') && !clean.startsWith('//')) {
+        const resolved = new URL(clean, target.origin);
+        return resolved.origin === target.origin ? resolved.toString() : fallbackUrl;
+      }
+      if (clean.startsWith('http://') || clean.startsWith('https://')) {
+        const resolved = new URL(clean);
+        return resolved.origin === target.origin ? resolved.toString() : fallbackUrl;
+      }
+      return fallbackUrl;
+    } catch {
+      return fallbackUrl;
+    }
+  }
+
+  function resolveServerTitanAuthToken(req: Request): string {
+    const envToken = (process.env.VITE_TITAN_BRIDGE_TOKEN || '').trim();
+    if (envToken) return envToken;
+    return extractBearerToken(req) || '';
+  }
+
+  function sanitizeTitanHeaderValue(raw: unknown, fallback: string, maxLen = 48): string {
+    if (typeof raw !== 'string') return fallback;
+    const cleaned = raw.replace(/[^A-Za-z0-9._-]/g, '').slice(0, maxLen);
+    return cleaned || fallback;
+  }
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, serverTime: Date.now() });
+  });
+
+  app.get('/api/titan-proxy/discovery', titanProxyLimiter, async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const target = parseSafeTitanTarget(process.env.VITE_TITAN_BRIDGE_URL);
+    if (!target) {
+      res.status(404).json({
+        ok: false,
+        configured: false,
+        reason: 'VITE_TITAN_BRIDGE_URL no configurada en el servidor.',
+      });
+      return;
+    }
+
+    const discoveryUrl = new URL(`${target.basePath}/.well-known/titan-bridge`, target.origin).toString();
+    const headers: Record<string, string> = {
+      Accept: 'application/json, application/titan+json',
+      'X-Titan-Client': sanitizeTitanHeaderValue(req.get('x-titan-client'), 'one-pice-game'),
+      'X-Titan-Channel': sanitizeTitanHeaderValue(req.get('x-titan-channel'), 'auto', 16),
+    };
+    const token = resolveServerTitanAuthToken(req);
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2400);
+    try {
+      const upstream = await fetch(discoveryUrl, {
+        method: 'GET',
+        headers,
+        cache: 'no-store',
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (upstream.status >= 300 && upstream.status < 400) {
+        res.status(502).json({
+          ok: false,
+          reason: 'Redirección no permitida desde /.well-known/titan-bridge.',
+        });
+        return;
+      }
+      const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
+      const text = await upstream.text();
+      if (!ctype.includes('json')) {
+        res.status(502).json({
+          ok: false,
+          reason: `Respuesta no-JSON en /.well-known/titan-bridge (HTTP ${upstream.status}).`,
+        });
+        return;
+      }
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+      } catch {
+        res.status(502).json({ ok: false, reason: 'JSON malformado desde TITAN discovery.' });
+        return;
+      }
+      if (parsed && typeof parsed.rpcEndpoint === 'string') {
+        cachedTitanRpcTarget = {
+          origin: target.origin,
+          url: resolveSafeTitanRpcUrl(target, parsed.rpcEndpoint),
+        };
+      }
+      res.status(upstream.status).json(parsed ?? {});
+    } catch (err) {
+      const aborted = err instanceof Error && err.name === 'AbortError';
+      res.status(aborted ? 504 : 502).json({
+        ok: false,
+        reason: aborted ? 'Timeout consultando TITAN discovery (2400 ms).' : 'TITAN no alcanzable desde proxy.',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.post('/api/titan-proxy/rpc', titanProxyLimiter, async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isPlainObject(req.body)) {
+      res.status(400).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Cuerpo JSON-RPC inválido.' },
+      });
+      return;
+    }
+
+    const method = typeof req.body.method === 'string' ? req.body.method.trim() : '';
+    if (!method || method.length > 80 || !/^[A-Za-z0-9._-]+$/.test(method)) {
+      res.status(400).json({
+        jsonrpc: '2.0',
+        id: req.body.id ?? null,
+        error: { code: -32601, message: 'Método JSON-RPC inválido.' },
+      });
+      return;
+    }
+
+    const target = parseSafeTitanTarget(process.env.VITE_TITAN_BRIDGE_URL);
+    if (!target) {
+      res.status(404).json({
+        jsonrpc: '2.0',
+        id: req.body.id ?? null,
+        error: { code: -32002, message: 'VITE_TITAN_BRIDGE_URL no configurada en el servidor.' },
+      });
+      return;
+    }
+
+    const rpcUrl =
+      cachedTitanRpcTarget && cachedTitanRpcTarget.origin === target.origin
+        ? cachedTitanRpcTarget.url
+        : resolveSafeTitanRpcUrl(target);
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'X-Titan-Client': sanitizeTitanHeaderValue(req.get('x-titan-client'), 'one-pice-game'),
+      'X-Titan-Channel': sanitizeTitanHeaderValue(req.get('x-titan-channel'), 'auto', 16),
+    };
+    const token = resolveServerTitanAuthToken(req);
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const rpcPayload = {
+      jsonrpc: '2.0',
+      id:
+        typeof req.body.id === 'string' || typeof req.body.id === 'number'
+          ? req.body.id
+          : `titan-proxy-${Date.now()}`,
+      method,
+      params: isPlainObject(req.body.params) ? req.body.params : {},
+    };
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2400);
+    try {
+      const upstream = await fetch(rpcUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(rpcPayload),
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (upstream.status >= 300 && upstream.status < 400) {
+        res.status(502).json({
+          jsonrpc: '2.0',
+          id: rpcPayload.id,
+          error: { code: -32005, message: 'Redirección no permitida desde endpoint RPC TITAN.' },
+        });
+        return;
+      }
+      const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
+      const text = await upstream.text();
+      if (!ctype.includes('json')) {
+        res.status(502).json({
+          jsonrpc: '2.0',
+          id: rpcPayload.id,
+          error: { code: -32700, message: `Respuesta RPC no-JSON (HTTP ${upstream.status}).` },
+        });
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = text ? JSON.parse(text) : {};
+      } catch {
+        res.status(502).json({
+          jsonrpc: '2.0',
+          id: rpcPayload.id,
+          error: { code: -32700, message: 'JSON-RPC malformado desde nodo TITAN.' },
+        });
+        return;
+      }
+      res.status(upstream.status).json(parsed);
+    } catch (err) {
+      const aborted = err instanceof Error && err.name === 'AbortError';
+      res.status(aborted ? 504 : 502).json({
+        jsonrpc: '2.0',
+        id: rpcPayload.id,
+        error: {
+          code: aborted ? -32004 : -32005,
+          message: aborted ? 'Timeout en llamada RPC TITAN (2400 ms).' : 'Error conectando al puente TITAN.',
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
   });
 
   // =========================================================================
@@ -355,12 +630,22 @@ async function startServer() {
     { id: 'grand-line-2', name: 'Ruta Grand Line · Sala 2' },
     { id: 'nuevo-mundo-3', name: 'Nuevo Mundo · Sala 3' },
   ];
+  const initNow = Date.now();
   for (const dr of defaultRooms) {
     const existing = rooms.get(dr.id);
     if (existing) {
       existing.isDefault = true;
       existing.name = dr.name;
       existing.isPrivate = false;
+      if (typeof existing.roomWorldSeconds !== 'number') {
+        Object.assign(existing, createInitialRoomClockFields(initNow));
+      }
+      if (!existing.agentCompany) {
+        existing.agentCompany = createInitialRoomAgentCompany(existing.id, initNow);
+      }
+      if (!existing.agentSharedCache) {
+        existing.agentSharedCache = new Map();
+      }
       continue;
     }
     rooms.set(dr.id, {
@@ -370,10 +655,11 @@ async function startServer() {
       isPrivate: false,
       password: '',
       isDefault: true,
-      createdAt: Date.now(),
-      lastActiveAt: Date.now(),
+      createdAt: initNow,
+      lastActiveAt: initNow,
       entitySeq: 0,
       eventSeq: 0,
+      ...createInitialRoomClockFields(initNow),
       clients: new Map(),
       messages: [],
       sharedEvents: [],
@@ -389,6 +675,8 @@ async function startServer() {
       roomAnimals: new Map(),
       defeatedAnimalIds: new Map(),
       roomBots: new Map(),
+      agentCompany: createInitialRoomAgentCompany(dr.id, initNow),
+      agentSharedCache: new Map(),
     });
   }
 
@@ -411,12 +699,111 @@ async function startServer() {
     }
   }
 
+
   function broadcastToRoom(room: MultiplayerRoom, payload: Record<string, unknown>, exclude?: WebSocket): void {
+    let hasRecipient = false;
+    for (const [sock] of room.clients.entries()) {
+      if (exclude && sock === exclude) continue;
+      if (sock.readyState === WebSocket.OPEN && sock.bufferedAmount <= MAX_WS_BUFFERED_BYTES) {
+        hasRecipient = true;
+        break;
+      }
+    }
+    if (!hasRecipient) return;
     const serialized = JSON.stringify(payload);
     for (const [sock] of room.clients.entries()) {
       if (exclude && sock === exclude) continue;
       safeSendWs(sock, serialized);
     }
+  }
+
+  const roomLastClockSentAt = new Map<string, number>();
+
+  function getRoomBotLeaderId(room: MultiplayerRoom): string | null {
+    if (room.clients.size === 0) return null;
+    const sorted = Array.from(room.clients.values())
+      .map((p) => p.id)
+      .sort();
+    return sorted[0] || null;
+  }
+
+  function findOnlinePlayerById(room: MultiplayerRoom, playerId: string): ServerRoomPlayer | null {
+    if (!playerId) return null;
+    for (const p of room.clients.values()) {
+      if (p.id === playerId) return p;
+    }
+    return null;
+  }
+
+  function findNearestOnlineOwnerId(
+    room: MultiplayerRoom,
+    x: number,
+    y: number,
+    excludePlayerId?: string
+  ): string {
+    let bestId = '';
+    let bestD2 = Infinity;
+    for (const p of room.clients.values()) {
+      if (excludePlayerId && p.id === excludePlayerId) continue;
+      const dx = p.x - x;
+      const dy = p.y - y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestId = p.id;
+      }
+    }
+    return bestId;
+  }
+
+  function buildRoomWorldClockPayload(room: MultiplayerRoom, now = Date.now()): Record<string, unknown> {
+    return {
+      roomWorldSeconds: Math.round(room.roomWorldSeconds * 100) / 100,
+      dayClock: Math.round((room.roomWorldSeconds % DAY_CYCLE_SECONDS_SERVER) * 100) / 100,
+      roomDayCount: room.roomDayCount,
+      roomWeather: room.roomWeather,
+      nextWeatherAt: room.nextWeatherAt,
+      worldGovDecree: room.worldGovDecree,
+      serverNow: now,
+    };
+  }
+
+  function advanceRoomWorldClock(
+    room: MultiplayerRoom,
+    now = Date.now()
+  ): { weatherChanged: boolean; dayChanged: boolean } {
+    if (room.clients.size === 0) {
+      room.lastWorldTickAt = now;
+      return { weatherChanged: false, dayChanged: false };
+    }
+    const dtSec = Math.min(5, Math.max(0, (now - (room.lastWorldTickAt || now)) / 1000));
+    room.lastWorldTickAt = now;
+    room.roomWorldSeconds += dtSec;
+
+    const prevDay = room.roomDayCount || 1;
+    const nextDay = Math.max(1, Math.floor(room.roomWorldSeconds / DAY_CYCLE_SECONDS_SERVER) + 1);
+    const dayChanged = nextDay !== prevDay;
+    room.roomDayCount = nextDay;
+    room.worldGovDecree = WORLD_GOV_DECREES_SERVER[nextDay % WORLD_GOV_DECREES_SERVER.length];
+
+    let weatherChanged = false;
+    if (!room.nextWeatherAt || now >= room.nextWeatherAt) {
+      const prevWeather = room.roomWeather;
+      const stepsPassed = room.nextWeatherAt
+        ? Math.max(1, Math.floor((now - room.nextWeatherAt) / ROOM_WEATHER_INTERVAL_MS) + 1)
+        : 1;
+      const curIdx = Math.max(0, ROOM_WEATHER_OPTIONS_SERVER.indexOf(room.roomWeather));
+      const hashOffset = 1 + ((room.roomSeed + nextDay + Math.floor(room.roomWorldSeconds / 45)) % 3);
+      const nextIdx = (curIdx + hashOffset * stepsPassed) % ROOM_WEATHER_OPTIONS_SERVER.length;
+      room.roomWeather = ROOM_WEATHER_OPTIONS_SERVER[nextIdx];
+      room.nextWeatherAt =
+        room.nextWeatherAt && now - room.nextWeatherAt < ROOM_WEATHER_INTERVAL_MS * 4
+          ? room.nextWeatherAt + stepsPassed * ROOM_WEATHER_INTERVAL_MS
+          : now + ROOM_WEATHER_INTERVAL_MS;
+      weatherChanged = room.roomWeather !== prevWeather;
+    }
+
+    return { weatherChanged, dayChanged };
   }
 
   function upsertRoomReputation(
@@ -533,8 +920,12 @@ async function startServer() {
     enemyPosCount: number;
     animalWinStart: number;
     animalCount: number;
+    animalPosWinStart: number;
+    animalPosCount: number;
     botWinStart: number;
     botCount: number;
+    agentCacheWinStart: number;
+    agentCacheCount: number;
     lastClaimIslandAt: number;
     lastPvpDefeatedAt: number;
     lastPvpByTarget: Map<string, number>;
@@ -573,6 +964,7 @@ async function startServer() {
     if (!meta || !meta.roomId) return;
     const room = rooms.get(meta.roomId);
     if (room) {
+      const prevLeaderId = getRoomBotLeaderId(room);
       const leaving = room.clients.get(ws);
       room.clients.delete(ws);
       room.lastActiveAt = Date.now();
@@ -588,17 +980,43 @@ async function startServer() {
             shroudedIslandName = claim.islandName || islId;
           }
         }
-        const nextOwnerId = Array.from(room.clients.values())[0]?.id || '';
         const reassignedEnemies: ServerRoomEnemy[] = [];
         for (const en of room.roomEnemies.values()) {
           if (en.alive && en.ownerId === leaving.id) {
-            en.ownerId = nextOwnerId;
+            en.ownerId = findNearestOnlineOwnerId(room, en.x, en.y);
+            en.updatedAt = Date.now();
             reassignedEnemies.push(en);
           }
         }
+        const reassignedAnimals: ServerRoomAnimal[] = [];
+        for (const an of room.roomAnimals.values()) {
+          if (an.alive && an.ownerId === leaving.id) {
+            an.ownerId = findNearestOnlineOwnerId(room, an.x, an.y);
+            an.updatedAt = Date.now();
+            reassignedAnimals.push(an);
+          }
+        }
+        const nextLeaderId = getRoomBotLeaderId(room);
+        const companyChanged = recomputeRoomAgentCompany(room, Date.now());
         broadcastToRoom(room, { type: 'player_left', playerId: leaving.id });
         if (reassignedEnemies.length > 0 && room.clients.size > 0) {
           broadcastToRoom(room, { type: 'room_enemies_sync', enemies: reassignedEnemies });
+        }
+        if (reassignedAnimals.length > 0 && room.clients.size > 0) {
+          broadcastToRoom(room, { type: 'room_animals_sync', animals: reassignedAnimals });
+        }
+        if (room.clients.size > 0 && prevLeaderId !== nextLeaderId) {
+          broadcastToRoom(room, {
+            type: 'room_bot_leader',
+            leaderId: nextLeaderId,
+            bots: Array.from(room.roomBots.values()),
+          });
+        }
+        if (room.clients.size > 0 && companyChanged) {
+          broadcastToRoom(room, {
+            type: 'room_agent_network',
+            agentCompany: room.agentCompany,
+          });
         }
         if (shroudedIslandName) {
           broadcastToRoom(room, {
@@ -668,8 +1086,12 @@ async function startServer() {
       enemyPosCount: 0,
       animalWinStart: nowInit,
       animalCount: 0,
+      animalPosWinStart: nowInit,
+      animalPosCount: 0,
       botWinStart: nowInit,
       botCount: 0,
+      agentCacheWinStart: nowInit,
+      agentCacheCount: 0,
       lastClaimIslandAt: 0,
       lastPvpDefeatedAt: 0,
       lastPvpByTarget: new Map(),
@@ -760,6 +1182,7 @@ async function startServer() {
             lastActiveAt: now,
             entitySeq: 0,
             eventSeq: 0,
+            ...createInitialRoomClockFields(now),
             clients: new Map(),
             messages: [],
             sharedEvents: [],
@@ -775,6 +1198,8 @@ async function startServer() {
             roomAnimals: new Map(),
             defeatedAnimalIds: new Map(),
             roomBots: new Map(),
+            agentCompany: createInitialRoomAgentCompany(roomId, now),
+            agentSharedCache: new Map(),
           };
           rooms.set(roomId, room);
         } else if (room.passwordHash) {
@@ -812,6 +1237,13 @@ async function startServer() {
           }
         }
 
+        const prevLeaderId = getRoomBotLeaderId(room);
+        if (room.clients.size === 0) {
+          room.lastWorldTickAt = now;
+          if (!room.nextWeatherAt || room.nextWeatherAt < now) {
+            room.nextWeatherAt = now + ROOM_WEATHER_INTERVAL_MS;
+          }
+        }
         meta.roomId = room.id;
         meta.playerId = sanitized.id;
         meta.voiceMicOn = false;
@@ -860,6 +1292,10 @@ async function startServer() {
         pruneRoomDropsAndClaims(room, now);
         pruneRoomEnemies(room, now);
         pruneRoomAnimals(room, now);
+        pruneRoomAgentCache(room, now);
+        recomputeRoomAgentCompany(room, now);
+        advanceRoomWorldClock(room, now);
+        const botLeaderId = getRoomBotLeaderId(room);
         const voicePeers = Array.from(room.clients.entries())
           .filter(([, pl]) => pl.id !== sanitized.id)
           .map(([sock, pl]) => ({
@@ -874,6 +1310,8 @@ async function startServer() {
             roomId: room.id,
             roomName: room.name,
             roomSeed: room.roomSeed,
+            botLeaderId,
+            worldClock: buildRoomWorldClockPayload(room, now),
             players: Array.from(room.clients.values()),
             voicePeers,
             messages: room.messages.slice(-40),
@@ -884,15 +1322,40 @@ async function startServer() {
             reputations: Array.from(room.reputations.values())
               .sort((a, b) => b.bounty - a.bounty || b.updatedAt - a.updatedAt)
               .slice(0, 30),
+            entitySeq: room.entitySeq,
             roomDrops: Array.from(room.roomDrops.values()),
+            claimedDropIds: Array.from(room.claimedDropIds.keys()),
             worldEntityDeltas: Array.from(room.worldEntityDeltas.values()),
             roomEnemies: Array.from(room.roomEnemies.values()),
             roomAnimals: Array.from(room.roomAnimals.values()),
             roomBots: Array.from(room.roomBots.values()),
+            agentCompany: room.agentCompany,
+            agentSharedCache: Array.from(room.agentSharedCache.values()).slice(-120),
           })
         );
 
         broadcastToRoom(room, { type: 'player_joined', player: sanitized }, ws);
+        if (room.clients.size > 1) {
+          broadcastToRoom(
+            room,
+            {
+              type: 'room_agent_network',
+              agentCompany: room.agentCompany,
+            },
+            ws
+          );
+        }
+        if (botLeaderId && botLeaderId !== prevLeaderId && room.clients.size > 1) {
+          broadcastToRoom(
+            room,
+            {
+              type: 'room_bot_leader',
+              leaderId: botLeaderId,
+              bots: Array.from(room.roomBots.values()),
+            },
+            ws
+          );
+        }
         if (liftedClaim) {
           broadcastToRoom(room, {
             type: 'claimed_islands',
@@ -1505,24 +1968,51 @@ async function startServer() {
           meta.dropCount = 0;
         }
         meta.dropCount += 1;
-        if (meta.dropCount > 12) return;
+        if (meta.dropCount > 18) return;
 
         pruneRoomDropsAndClaims(room, now);
         const added: ServerRoomDrop[] = [];
-        for (const rawDrop of msg.drops.slice(0, 20)) {
+        const alreadyClaimedIds: string[] = [];
+        for (const rawDrop of msg.drops.slice(0, MAX_DROPS_PER_ROOM)) {
           const cleanDrop = sanitizeRoomDrop(rawDrop, currentPlayer.id);
           if (!cleanDrop) continue;
-          if (room.claimedDropIds.has(cleanDrop.syncId)) continue;
-          if (!room.roomDrops.has(cleanDrop.syncId) && room.roomDrops.size >= MAX_DROPS_PER_ROOM) {
+          if (room.claimedDropIds.has(cleanDrop.syncId)) {
+            alreadyClaimedIds.push(cleanDrop.syncId);
+            continue;
+          }
+          if (room.roomDrops.has(cleanDrop.syncId)) {
+            continue;
+          }
+          if (room.roomDrops.size >= MAX_DROPS_PER_ROOM) {
             const firstKey = room.roomDrops.keys().next().value;
             if (firstKey) room.roomDrops.delete(firstKey);
           }
+          cleanDrop.seq = ++room.entitySeq;
           room.roomDrops.set(cleanDrop.syncId, cleanDrop);
           added.push(cleanDrop);
         }
+        if (alreadyClaimedIds.length > 0) {
+          safeSendWs(
+            ws,
+            JSON.stringify({
+              type: 'room_drops_sync',
+              authoritative: true,
+              drops: Array.from(room.roomDrops.values()),
+              claimedDropIds: Array.from(room.claimedDropIds.keys()),
+            })
+          );
+        }
         if (added.length > 0) {
           room.lastActiveAt = now;
-          broadcastToRoom(room, { type: 'room_drops_sync', drops: added }, ws);
+          broadcastToRoom(
+            room,
+            {
+              type: 'room_drops_sync',
+              drops: added,
+              claimedDropIds: Array.from(room.claimedDropIds.keys()),
+            },
+            ws
+          );
         }
         return;
       }
@@ -1533,15 +2023,30 @@ async function startServer() {
           meta.dropCount = 0;
         }
         meta.dropCount += 1;
-        if (meta.dropCount > 12) return;
+        if (meta.dropCount > 28) return;
 
         pruneRoomDropsAndClaims(room, now);
         const cleanDrop = sanitizeRoomDrop(msg.drop, currentPlayer.id);
-        if (!cleanDrop || room.claimedDropIds.has(cleanDrop.syncId)) return;
-        if (!room.roomDrops.has(cleanDrop.syncId) && room.roomDrops.size >= MAX_DROPS_PER_ROOM) {
+        if (!cleanDrop) return;
+        if (room.claimedDropIds.has(cleanDrop.syncId)) {
+          safeSendWs(
+            ws,
+            JSON.stringify({
+              type: 'room_drop_claim_rejected',
+              syncId: cleanDrop.syncId,
+              reason: 'already_claimed',
+            })
+          );
+          return;
+        }
+        if (room.roomDrops.has(cleanDrop.syncId)) {
+          return;
+        }
+        if (room.roomDrops.size >= MAX_DROPS_PER_ROOM) {
           const firstKey = room.roomDrops.keys().next().value;
           if (firstKey) room.roomDrops.delete(firstKey);
         }
+        cleanDrop.seq = ++room.entitySeq;
         room.roomDrops.set(cleanDrop.syncId, cleanDrop);
         room.lastActiveAt = now;
         broadcastToRoom(room, { type: 'room_drop_spawned', drop: cleanDrop }, ws);
@@ -1551,21 +2056,33 @@ async function startServer() {
       if (type === 'collect_room_drop') {
         const syncId = cleanText(msg.syncId, 64, '').replace(/[^A-Za-z0-9_-]/g, '');
         if (!syncId) return;
+        pruneRoomDropsAndClaims(room, now);
         if (room.claimedDropIds.has(syncId)) {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(
-              JSON.stringify({
-                type: 'room_drop_claim_rejected',
-                syncId,
-                reason: 'already_claimed',
-              })
-            );
-          }
+          safeSendWs(
+            ws,
+            JSON.stringify({
+              type: 'room_drop_claim_rejected',
+              syncId,
+              reason: 'already_claimed',
+            })
+          );
+          return;
+        }
+        const existingDrop = room.roomDrops.get(syncId);
+        if (!existingDrop) {
+          safeSendWs(
+            ws,
+            JSON.stringify({
+              type: 'room_drop_claim_rejected',
+              syncId,
+              reason: 'expired_or_missing',
+            })
+          );
           return;
         }
         room.claimedDropIds.set(syncId, now);
-        pruneRoomDropsAndClaims(room, now);
         room.roomDrops.delete(syncId);
+        pruneRoomDropsAndClaims(room, now);
         room.lastActiveAt = now;
         const seq = ++room.entitySeq;
         broadcastToRoom(room, {
@@ -1573,6 +2090,9 @@ async function startServer() {
           syncId,
           claimedById: currentPlayer.id,
           claimedByName: currentPlayer.name,
+          kind: existingDrop.kind,
+          resourceKey: existingDrop.resourceKey,
+          amount: existingDrop.amount,
           seq,
         });
         return;
@@ -1597,14 +2117,12 @@ async function startServer() {
 
         const existing = room.worldEntityDeltas.get(cleanDelta.id);
         if (existing) {
-          // Allow regrowth reset ONLY when incoming explicitly sets depleted=false and dmg===0 (e.g. botanical tree regrowth or structure repair/upgrade)
+          // Allow regrowth/repair reset ONLY when incoming explicitly sets depleted=false and dmg===0
           const isExplicitRegrowOrRepair =
             !cleanDelta.depleted && reqDmg === 0 && (cleanDelta.kind === 'structure' || cleanDelta.hp > 0);
           if (existing.depleted && !isExplicitRegrowOrRepair) {
             // Node already depleted by another captain: reflect canonical winner back to requester
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: 'world_entity_delta', delta: existing }));
-            }
+            safeSendWs(ws, JSON.stringify({ type: 'world_entity_delta', delta: existing }));
             return;
           }
         }
@@ -1622,6 +2140,9 @@ async function startServer() {
           }
         } else if (cleanDelta.depleted) {
           cleanDelta.winnerId = existing?.winnerId || currentPlayer.id;
+        } else if (cleanDelta.kind === 'structure' && existing) {
+          cleanDelta.clanId = cleanDelta.clanId || existing.clanId;
+          cleanDelta.customName = cleanDelta.customName || existing.customName;
         }
 
         if (
@@ -1644,7 +2165,7 @@ async function startServer() {
           meta.enemyCount = 0;
         }
         meta.enemyCount += 1;
-        if (meta.enemyCount > 45) return;
+        if (meta.enemyCount > 60) return;
 
         pruneRoomEnemies(room, now);
         const newlyAdded: ServerRoomEnemy[] = [];
@@ -1661,6 +2182,11 @@ async function startServer() {
           }
           const existing = room.roomEnemies.get(cleanEn.syncId);
           if (existing) {
+            if (existing.alive && !findOnlinePlayerById(room, existing.ownerId)) {
+              existing.ownerId = currentPlayer.id;
+              existing.updatedAt = now;
+              newlyAdded.push(existing);
+            }
             existingFeedback.push(existing);
             continue;
           }
@@ -1694,7 +2220,15 @@ async function startServer() {
         const syncId = cleanText(msg.syncId, 64, '').replace(/[^A-Za-z0-9_.:-]/g, '');
         if (!syncId) return;
         const dmg = clampInt(msg.dmg, 1, 50_000, 10);
-        const en = room.roomEnemies.get(syncId);
+        let en = room.roomEnemies.get(syncId);
+        if (!en && isPlainObject(msg.seed) && !room.defeatedEnemyIds.has(syncId)) {
+          const seeded = sanitizeRoomEnemy(msg.seed, currentPlayer.id);
+          if (seeded && seeded.alive) {
+            room.roomEnemies.set(syncId, seeded);
+            en = seeded;
+            broadcastToRoom(room, { type: 'room_enemies_sync', enemies: [seeded] }, ws);
+          }
+        }
         if (!en || !en.alive) {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(
@@ -1704,6 +2238,7 @@ async function startServer() {
                 hp: 0,
                 maxHp: en?.maxHp || 100,
                 alive: false,
+                respawnAt: en?.respawnAt,
                 x: en?.x || 0,
                 y: en?.y || 0,
               })
@@ -1719,6 +2254,9 @@ async function startServer() {
           en.y = Math.round(clampFinite(msg.y, -250_000, 250_000, en.y) * 10) / 10;
         }
         en.hp = Math.max(0, en.hp - dmg);
+        en.provoked = true;
+        en.alerted = true;
+        en.targetPlayerId = currentPlayer.id;
         en.updatedAt = now;
         room.lastActiveAt = now;
 
@@ -1733,6 +2271,10 @@ async function startServer() {
             hp: 0,
             maxHp: en.maxHp,
             alive: false,
+            respawnAt: en.respawnAt,
+            provoked: true,
+            alerted: true,
+            targetPlayerId: currentPlayer.id,
             attackerId: currentPlayer.id,
             killerId: currentPlayer.id,
             killerName: currentPlayer.name,
@@ -1748,6 +2290,9 @@ async function startServer() {
               hp: en.hp,
               maxHp: en.maxHp,
               alive: true,
+              provoked: true,
+              alerted: true,
+              targetPlayerId: currentPlayer.id,
               attackerId: currentPlayer.id,
               x: en.x,
               y: en.y,
@@ -1764,7 +2309,7 @@ async function startServer() {
           meta.enemyPosCount = 0;
         }
         meta.enemyPosCount += 1;
-        if (meta.enemyPosCount > 24) return;
+        if (meta.enemyPosCount > 36) return;
 
         const validUpdates: ServerRoomEnemyPosUpdate[] = [];
         for (const rawUpd of msg.enemies.slice(0, 24)) {
@@ -1772,13 +2317,31 @@ async function startServer() {
           if (!upd) continue;
           const en = room.roomEnemies.get(upd.syncId);
           if (!en || !en.alive) continue;
+          const curOwner = findOnlinePlayerById(room, en.ownerId);
+          if (curOwner && curOwner.id !== currentPlayer.id) {
+            const ownerD2 = (curOwner.x - en.x) ** 2 + (curOwner.y - en.y) ** 2;
+            const senderD2 = (currentPlayer.x - en.x) ** 2 + (currentPlayer.y - en.y) ** 2;
+            const staleOwner = now - en.updatedAt > 1200;
+            if (!staleOwner && ownerD2 <= 1800 * 1800 && senderD2 + 120 * 120 >= ownerD2) {
+              continue;
+            }
+          }
           en.x = upd.x;
           en.y = upd.y;
           en.vx = upd.vx;
           en.vy = upd.vy;
+          if (typeof upd.provoked === 'boolean') en.provoked = upd.provoked;
+          if (typeof upd.alerted === 'boolean') en.alerted = upd.alerted;
+          if (upd.targetPlayerId) en.targetPlayerId = upd.targetPlayerId;
           en.ownerId = currentPlayer.id;
           en.updatedAt = now;
-          validUpdates.push({ ...upd, ownerId: currentPlayer.id });
+          validUpdates.push({
+            ...upd,
+            provoked: en.provoked,
+            alerted: en.alerted,
+            targetPlayerId: en.targetPlayerId,
+            ownerId: currentPlayer.id,
+          });
         }
         if (validUpdates.length > 0) {
           room.lastActiveAt = now;
@@ -1793,7 +2356,7 @@ async function startServer() {
           meta.animalCount = 0;
         }
         meta.animalCount += 1;
-        if (meta.animalCount > 36) return;
+        if (meta.animalCount > 45) return;
 
         pruneRoomAnimals(room, now);
         const newlyAdded: ServerRoomAnimal[] = [];
@@ -1810,6 +2373,11 @@ async function startServer() {
           }
           const existing = room.roomAnimals.get(cleanAn.syncId);
           if (existing) {
+            if (existing.alive && !findOnlinePlayerById(room, existing.ownerId)) {
+              existing.ownerId = currentPlayer.id;
+              existing.updatedAt = now;
+              newlyAdded.push(existing);
+            }
             existingFeedback.push(existing);
             continue;
           }
@@ -1850,6 +2418,7 @@ async function startServer() {
           if (seeded && !room.defeatedAnimalIds.has(syncId)) {
             room.roomAnimals.set(syncId, seeded);
             an = seeded;
+            broadcastToRoom(room, { type: 'room_animals_sync', animals: [seeded] }, ws);
           }
         }
         if (!an || !an.alive) {
@@ -1864,6 +2433,7 @@ async function startServer() {
                 alive: false,
                 capturedBy: an?.capturedBy,
                 winnerId: an?.capturedBy,
+                respawnAt: an?.respawnAt,
                 x: an?.x || 0,
                 y: an?.y || 0,
                 seq: an?.seq || ++room.entitySeq,
@@ -1896,6 +2466,7 @@ async function startServer() {
             hp: 0,
             maxHp: an.maxHp,
             alive: false,
+            respawnAt: an.respawnAt,
             winnerId: currentPlayer.id,
             killerId: currentPlayer.id,
             killerName: currentPlayer.name,
@@ -1946,6 +2517,7 @@ async function startServer() {
                 alive: false,
                 capturedBy: an?.capturedBy || 'claimed',
                 winnerId: an?.capturedBy || 'claimed',
+                respawnAt: an?.respawnAt,
                 x: an?.x || 0,
                 y: an?.y || 0,
                 seq: an?.seq || ++room.entitySeq,
@@ -1972,6 +2544,7 @@ async function startServer() {
           capturedBy: currentPlayer.id,
           winnerId: currentPlayer.id,
           killerName: currentPlayer.name,
+          respawnAt: an.respawnAt,
           x: an.x,
           y: an.y,
           seq: an.seq,
@@ -1980,12 +2553,12 @@ async function startServer() {
       }
 
       if (type === 'room_animals_pos' && Array.isArray(msg.animals)) {
-        if (now - meta.animalWinStart > 1000) {
-          meta.animalWinStart = now;
-          meta.animalCount = 0;
+        if (now - meta.animalPosWinStart > 1000) {
+          meta.animalPosWinStart = now;
+          meta.animalPosCount = 0;
         }
-        meta.animalCount += 1;
-        if (meta.animalCount > 24) return;
+        meta.animalPosCount += 1;
+        if (meta.animalPosCount > 36) return;
 
         const validUpdates: ServerRoomAnimalPosUpdate[] = [];
         for (const rawUpd of msg.animals.slice(0, 24)) {
@@ -1993,6 +2566,15 @@ async function startServer() {
           if (!upd) continue;
           const an = room.roomAnimals.get(upd.syncId);
           if (!an || !an.alive) continue;
+          const curOwner = findOnlinePlayerById(room, an.ownerId);
+          if (curOwner && curOwner.id !== currentPlayer.id) {
+            const ownerD2 = (curOwner.x - an.x) ** 2 + (curOwner.y - an.y) ** 2;
+            const senderD2 = (currentPlayer.x - an.x) ** 2 + (currentPlayer.y - an.y) ** 2;
+            const staleOwner = now - an.updatedAt > 1200;
+            if (!staleOwner && ownerD2 <= 1650 * 1650 && senderD2 + 100 * 100 >= ownerD2) {
+              continue;
+            }
+          }
           an.x = upd.x;
           an.y = upd.y;
           an.vx = upd.vx;
@@ -2014,23 +2596,26 @@ async function startServer() {
           meta.botCount = 0;
         }
         meta.botCount += 1;
-        if (meta.botCount > 12) return;
+        if (meta.botCount > 24) return;
 
-        // Enforce deterministic room bot leader (lowest active playerId in room) when room has >1 players
-        const sortedIds = Array.from(room.clients.values())
-          .map((p) => p.id)
-          .sort();
-        const leaderId = sortedIds[0] || currentPlayer.id;
+        const leaderId = getRoomBotLeaderId(room) || currentPlayer.id;
         if (room.roomBots.size > 0 && currentPlayer.id !== leaderId) {
           return;
         }
 
         const nextList: ServerRoomBot[] = [];
+        const seenIds = new Set<string>();
         for (const rawBot of msg.bots.slice(0, MAX_BOTS_PER_ROOM)) {
           const cleanBot = sanitizeRoomBot(rawBot, ++room.entitySeq);
           if (!cleanBot) continue;
+          seenIds.add(cleanBot.id);
           room.roomBots.set(cleanBot.id, cleanBot);
           nextList.push(cleanBot);
+        }
+        if (msg.authoritative === true && seenIds.size > 0) {
+          for (const existingId of Array.from(room.roomBots.keys())) {
+            if (!seenIds.has(existingId)) room.roomBots.delete(existingId);
+          }
         }
         while (room.roomBots.size > MAX_BOTS_PER_ROOM) {
           const oldest = room.roomBots.keys().next().value;
@@ -2061,6 +2646,7 @@ async function startServer() {
         let sunk = Boolean(msg.sunk);
         if (bot) {
           bot.hp = Math.max(0, bot.hp - dmg);
+          bot.garrisoned = false;
           bot.seq = ++room.entitySeq;
           bot.updatedAt = now;
           nextHp = bot.hp;
@@ -2092,6 +2678,64 @@ async function startServer() {
           },
           ws
         );
+        return;
+      }
+
+      if (type === 'room_agent_cache_share' && Array.isArray(msg.entries)) {
+        if (now - meta.agentCacheWinStart > 1000) {
+          meta.agentCacheWinStart = now;
+          meta.agentCacheCount = 0;
+        }
+        meta.agentCacheCount += 1;
+        if (meta.agentCacheCount > 24) return;
+
+        if (!room.agentSharedCache) room.agentSharedCache = new Map();
+        if (!room.agentCompany) room.agentCompany = createInitialRoomAgentCompany(room.id, now);
+
+        const accepted: ServerRoomAgentCacheEntry[] = [];
+        for (const rawEntry of msg.entries.slice(0, 8)) {
+          const cleanEntry = sanitizeAgentCacheEntry(rawEntry, currentPlayer.id, currentPlayer.name, now);
+          if (!cleanEntry) continue;
+          const prevEntry = room.agentSharedCache.get(cleanEntry.key);
+          if (prevEntry && cleanEntry.seq < prevEntry.seq) {
+            continue;
+          }
+          if (prevEntry && prevEntry.priority === 'high' && cleanEntry.priority !== 'high') {
+            cleanEntry.priority = 'high';
+          }
+          room.agentSharedCache.set(cleanEntry.key, cleanEntry);
+          accepted.push(cleanEntry);
+
+          const sub = room.agentCompany.subAgents.find((s) => s.domain === cleanEntry.domain);
+          if (sub) {
+            if (cleanEntry.sectorKey && cleanEntry.priority === 'high') {
+              sub.activeFocus = `Sector ${cleanEntry.sectorKey} (${cleanEntry.priority})`;
+            }
+            const primarySpec = sub.specialists[0];
+            if (primarySpec) {
+              primarySpec.tasksHandled += 1;
+              primarySpec.updatedAt = now;
+            }
+          }
+        }
+
+        if (accepted.length > 0) {
+          pruneRoomAgentCache(room, now);
+          room.agentCompany.seq += 1;
+          room.agentCompany.updatedAt = now;
+          room.lastActiveAt = now;
+          broadcastToRoom(
+            room,
+            {
+              type: 'room_agent_cache_share',
+              entries: accepted,
+              senderId: currentPlayer.id,
+              agentCompany: room.agentCompany,
+              seq: ++room.entitySeq,
+            },
+            ws
+          );
+        }
         return;
       }
 
@@ -2150,6 +2794,49 @@ async function startServer() {
       }
     }
   }, 25_000);
+  const roomWorldClockTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [roomId, rm] of rooms.entries()) {
+      if (rm.clients.size === 0) continue;
+      const { weatherChanged, dayChanged } = advanceRoomWorldClock(rm, now);
+      const respawnedEnemies = pruneRoomEnemies(rm, now);
+      for (const en of respawnedEnemies) {
+        broadcastToRoom(rm, {
+          type: 'room_enemy_delta',
+          syncId: en.syncId,
+          hp: en.maxHp,
+          maxHp: en.maxHp,
+          alive: true,
+          respawned: true,
+          x: en.homeX ?? en.x,
+          y: en.homeY ?? en.y,
+        });
+      }
+      const respawnedAnimals = pruneRoomAnimals(rm, now);
+      for (const an of respawnedAnimals) {
+        broadcastToRoom(rm, {
+          type: 'room_animal_delta',
+          syncId: an.syncId,
+          islandId: an.islandId,
+          hp: an.maxHp,
+          maxHp: an.maxHp,
+          alive: true,
+          respawned: true,
+          x: an.x,
+          y: an.y,
+          seq: ++rm.entitySeq,
+        });
+      }
+      const lastSent = roomLastClockSentAt.get(roomId) || 0;
+      if (weatherChanged || dayChanged || now - lastSent >= 3500) {
+        roomLastClockSentAt.set(roomId, now);
+        broadcastToRoom(rm, {
+          type: 'room_world_clock',
+          ...buildRoomWorldClockPayload(rm, now),
+        });
+      }
+    }
+  }, 2000);
   const roomMaintenanceTimer = setInterval(() => {
     const now = Date.now();
     wsActionLimiter.prune(now);
@@ -2160,11 +2847,13 @@ async function startServer() {
   }, 45_000);
   roomWss.on('close', () => {
     clearInterval(wsHeartbeatTimer);
+    clearInterval(roomWorldClockTimer);
     clearInterval(roomMaintenanceTimer);
   });
 
   const handleGracefulShutdown = () => {
     roleplayStore.flushSync();
+    flushScheduledJsonWritesSync();
     process.exit(0);
   };
   process.once('SIGINT', handleGracefulShutdown);
@@ -2255,7 +2944,7 @@ async function startServer() {
     };
 
     accountRecords.push(account);
-    writeJsonArrayAtomic(ACCOUNTS_FILE, accountRecords);
+    scheduleJsonArrayAtomic(ACCOUNTS_FILE, () => accountRecords);
 
     pruneSessions(now);
     const token = crypto.randomBytes(24).toString('hex');
@@ -2265,7 +2954,7 @@ async function startServer() {
       createdAt: now,
       expiresAt: now + 30 * 24 * 60 * 60 * 1000,
     });
-    writeJsonArrayAtomic(SESSIONS_FILE, sessionRecords);
+    scheduleJsonArrayAtomic(SESSIONS_FILE, () => sessionRecords);
 
     res.status(201).json({
       token,
@@ -2294,7 +2983,7 @@ async function startServer() {
       createdAt: now,
       expiresAt: now + 30 * 24 * 60 * 60 * 1000,
     });
-    writeJsonArrayAtomic(SESSIONS_FILE, sessionRecords);
+    scheduleJsonArrayAtomic(SESSIONS_FILE, () => sessionRecords);
 
     res.json({
       token,
@@ -2307,7 +2996,7 @@ async function startServer() {
     const token = extractBearerToken(req);
     if (token) {
       sessionRecords = sessionRecords.filter((s) => s.token !== token);
-      writeJsonArrayAtomic(SESSIONS_FILE, sessionRecords);
+      scheduleJsonArrayAtomic(SESSIONS_FILE, () => sessionRecords);
     }
     res.json({ ok: true });
   });
@@ -2348,7 +3037,7 @@ async function startServer() {
       account.bio = cleanText(body.bio, 200, '');
     }
     account.updatedAt = Date.now();
-    writeJsonArrayAtomic(ACCOUNTS_FILE, accountRecords);
+    scheduleJsonArrayAtomic(ACCOUNTS_FILE, () => accountRecords);
     res.json({ account: sanitizeAccount(account) });
   });
 
@@ -2366,7 +3055,7 @@ async function startServer() {
     account.cloudSave = validated.data;
     account.cloudSavedAt = Date.now();
     account.updatedAt = account.cloudSavedAt;
-    writeJsonArrayAtomic(ACCOUNTS_FILE, accountRecords);
+    scheduleJsonArrayAtomic(ACCOUNTS_FILE, () => accountRecords);
     res.json({ ok: true, cloudSavedAt: account.cloudSavedAt, account: sanitizeAccount(account) });
   });
 
@@ -2400,9 +3089,9 @@ async function startServer() {
     sessionRecords = sessionRecords.filter((s) => s.accountId !== accId);
     leaderboardRecords = leaderboardRecords.filter((r) => r.id !== profId);
 
-    writeJsonArrayAtomic(ACCOUNTS_FILE, accountRecords);
-    writeJsonArrayAtomic(SESSIONS_FILE, sessionRecords);
-    writeJsonArrayAtomic(LEADERBOARD_FILE, leaderboardRecords);
+    scheduleJsonArrayAtomic(ACCOUNTS_FILE, () => accountRecords);
+    scheduleJsonArrayAtomic(SESSIONS_FILE, () => sessionRecords);
+    scheduleJsonArrayAtomic(LEADERBOARD_FILE, () => leaderboardRecords);
 
     res.json({ ok: true, deletedAccountId: accId });
   });
@@ -2604,7 +3293,7 @@ async function startServer() {
       });
     }
 
-    writeJsonArrayAtomic(LEADERBOARD_FILE, leaderboardRecords);
+    scheduleJsonArrayAtomic(LEADERBOARD_FILE, () => leaderboardRecords);
 
     const realIds = new Set(leaderboardRecords.map((r) => r.id));
     const bots = buildBotLeaderboardEntries(now).filter((b) => !realIds.has(b.id));
@@ -2771,7 +3460,7 @@ async function startServer() {
 
     brebRequestRecords.unshift(record);
     brebRequestRecords = brebRequestRecords.slice(0, 400);
-    writeJsonArrayAtomic(BREB_REQUESTS_FILE, brebRequestRecords);
+    scheduleJsonArrayAtomic(BREB_REQUESTS_FILE, () => brebRequestRecords);
 
     res.status(201).json({
       ok: true,
@@ -2833,7 +3522,7 @@ async function startServer() {
       }
     }
 
-    writeJsonArrayAtomic(BREB_REQUESTS_FILE, brebRequestRecords);
+    scheduleJsonArrayAtomic(BREB_REQUESTS_FILE, () => brebRequestRecords);
     res.json({
       ok: true,
       claimedCount: claimable.length,
@@ -2900,7 +3589,7 @@ async function startServer() {
       rec.grantExtraLife = false;
       rec.grantDonationRewards = false;
       rec.rewards = null;
-      writeJsonArrayAtomic(BREB_REQUESTS_FILE, brebRequestRecords);
+      scheduleJsonArrayAtomic(BREB_REQUESTS_FILE, () => brebRequestRecords);
       res.json({ ok: true, request: rec });
       return;
     }
@@ -2920,7 +3609,7 @@ async function startServer() {
       rewardPayload.frag_legendario = 1;
     }
     rec.rewards = rewardPayload;
-    writeJsonArrayAtomic(BREB_REQUESTS_FILE, brebRequestRecords);
+    scheduleJsonArrayAtomic(BREB_REQUESTS_FILE, () => brebRequestRecords);
 
     const existingDonation = donationRecords.find(
       (d) => d.reference.trim().toLowerCase() === rec.reference.trim().toLowerCase()
@@ -2940,7 +3629,7 @@ async function startServer() {
         createdAt: now,
       });
       donationRecords = donationRecords.slice(0, 200);
-      writeJsonArrayAtomic(DONATIONS_FILE, donationRecords);
+      scheduleJsonArrayAtomic(DONATIONS_FILE, () => donationRecords);
     }
 
     res.json({ ok: true, request: rec });

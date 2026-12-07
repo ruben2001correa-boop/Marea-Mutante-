@@ -10,8 +10,10 @@ import type {
   RoomEnemyDeltaPayload,
   RoomEnemyPosUpdate,
   RoomEnemySyncRecord,
+  RoomWorldClockPayload,
   RoomWorldEntityDelta,
 } from './types';
+import type { RoomAgentCacheEntry, RoomAgentCompanyState } from '../hybrid-board-module';
 
 export type PlayModePreference = 'single' | 'room';
 
@@ -235,7 +237,10 @@ export interface MultiplayerClientCallbacks {
   onRoomNewspaper?: (newspaper: RoomNewspaperState) => void;
   onRoomClans?: (clans: RoomClanInfo[]) => void;
   onClaimedIslands?: (islands: ClaimedRoomIsland[]) => void;
-  onRoomDropsSync?: (drops: FloatingDrop[]) => void;
+  onRoomDropsSync?: (
+    drops: FloatingDrop[],
+    meta?: { authoritative?: boolean; claimedDropIds?: string[] }
+  ) => void;
   onRoomDropClaimed?: (info: {
     syncId: string;
     claimedById: string;
@@ -244,6 +249,7 @@ export interface MultiplayerClientCallbacks {
   }) => void;
   onRoomDropClaimRejected?: (info: { syncId: string; reason: string }) => void;
   onWorldEntityDelta?: (delta: RoomWorldEntityDelta) => void;
+  onRoomWorldDeltasSnapshot?: (deltas: RoomWorldEntityDelta[]) => void;
   onVoicePeersSync?: (peers: Array<{ playerId: string; micOn: boolean }>) => void;
   onVoiceState?: (info: { playerId: string; micOn: boolean; speaking: boolean }) => void;
   onVoiceSignal?: (info: {
@@ -253,6 +259,12 @@ export interface MultiplayerClientCallbacks {
   }) => void;
   onVoiceAudio?: (packet: VoiceAudioPacket) => void;
   onRoomSeed?: (seed: number) => void;
+  onRoomWorldClock?: (clock: RoomWorldClockPayload) => void;
+  onRoomBotLeaderChange?: (info: {
+    leaderId: string | null;
+    isLeader: boolean;
+    bots?: RoomBotSyncRecord[];
+  }) => void;
   onRoomEnemiesSync?: (enemies: RoomEnemySyncRecord[]) => void;
   onRoomEnemyDelta?: (delta: RoomEnemyDeltaPayload) => void;
   onRoomEnemiesPos?: (updates: RoomEnemyPosUpdate[]) => void;
@@ -261,6 +273,11 @@ export interface MultiplayerClientCallbacks {
   onRoomAnimalsPos?: (updates: RoomAnimalPosUpdate[]) => void;
   onRoomBotsSync?: (bots: RoomBotSyncRecord[], leaderId?: string) => void;
   onRoomBotHit?: (hit: RoomBotHitPayload) => void;
+  onRoomAgentNetwork?: (company: RoomAgentCompanyState) => void;
+  onRoomAgentCacheShare?: (
+    entries: RoomAgentCacheEntry[],
+    meta?: { fromSnapshot?: boolean; senderId?: string }
+  ) => void;
   onFallbackToSolo?: (reason: string) => void;
 }
 
@@ -383,10 +400,13 @@ export class RoomMultiplayerClient {
   private claimedIslands: ClaimedRoomIsland[] = [];
   private reputations: RoomReputationEntry[] = [];
   private roomDrops = new Map<string, FloatingDrop>();
+  private claimedDropIds = new TtlLruCache<string, boolean>(320, 240_000);
   private worldEntityDeltas = new Map<string, RoomWorldEntityDelta>();
+  private worldClock: RoomWorldClockPayload | null = null;
+  private serverBotLeaderId: string | null = null;
+  private agentCompany: RoomAgentCompanyState | null = null;
   private newspaper: RoomNewspaperState | null = null;
   private localMeta: MultiplayerSnapshotPayload | null = null;
-  private lastStaticMetaSig = '';
   private joinPassword = '';
   private createName = '';
   private createPrivate = false;
@@ -401,6 +421,10 @@ export class RoomMultiplayerClient {
   private lastSentX = NaN;
   private lastSentY = NaN;
   private lastSentAngle = NaN;
+  private lastSentRaftX = NaN;
+  private lastSentRaftY = NaN;
+  private lastSentRaftAngle = NaN;
+  private lastSentStateSig = '';
 
   private handleNetworkWake = (): void => {
     if (this.destroyed || this.intentionalClose || this.mode !== 'room' || !this.roomId) return;
@@ -495,7 +519,13 @@ export class RoomMultiplayerClient {
     this.roomName = options?.createName?.trim() || cleanRoom;
     this.roomSeed = null;
     this.localMeta = playerMeta;
-    this.lastStaticMetaSig = '';
+    this.lastSentX = NaN;
+    this.lastSentY = NaN;
+    this.lastSentAngle = NaN;
+    this.lastSentRaftX = NaN;
+    this.lastSentRaftY = NaN;
+    this.lastSentRaftAngle = NaN;
+    this.lastSentStateSig = '';
     this.createName = options?.createName?.trim().slice(0, 32) || '';
     this.createPrivate = Boolean(options?.isPrivate);
     this.joinPassword = (options?.password || '').slice(0, 32);
@@ -512,7 +542,11 @@ export class RoomMultiplayerClient {
     this.claimedIslands = [];
     this.reputations = [];
     this.roomDrops.clear();
+    this.claimedDropIds.clear();
     this.worldEntityDeltas.clear();
+    this.worldClock = null;
+    this.serverBotLeaderId = null;
+    this.agentCompany = null;
     this.newspaper = null;
     this.emit();
 
@@ -644,9 +678,15 @@ export class RoomMultiplayerClient {
     this.claimedIslands = [];
     this.reputations = [];
     this.roomDrops.clear();
+    this.claimedDropIds.clear();
     this.worldEntityDeltas.clear();
+    this.worldClock = null;
+    this.serverBotLeaderId = null;
+    this.agentCompany = null;
     this.newspaper = null;
-    this.lastStaticMetaSig = '';
+    this.lastSentX = NaN;
+    this.lastSentRaftX = NaN;
+    this.lastSentStateSig = '';
     this.lastError = reason;
     this.emit();
     safeSubsystemRun(undefined, () => {
@@ -684,9 +724,15 @@ export class RoomMultiplayerClient {
     this.claimedIslands = [];
     this.reputations = [];
     this.roomDrops.clear();
+    this.claimedDropIds.clear();
     this.worldEntityDeltas.clear();
+    this.worldClock = null;
+    this.serverBotLeaderId = null;
+    this.agentCompany = null;
     this.newspaper = null;
-    this.lastStaticMetaSig = '';
+    this.lastSentX = NaN;
+    this.lastSentRaftX = NaN;
+    this.lastSentStateSig = '';
     this.emit();
   }
 
@@ -716,13 +762,55 @@ export class RoomMultiplayerClient {
       this.lastPongAt = Date.now();
       if (typeof msg.roomId === 'string') this.roomId = msg.roomId;
       if (typeof msg.roomName === 'string') this.roomName = msg.roomName;
+      if (typeof msg.selfId === 'string' && msg.selfId && this.localMeta) {
+        this.localMeta.id = msg.selfId;
+      }
+
+      this.claimedDropIds.clear();
+      const snapshotClaimedIds: string[] = [];
+      if (Array.isArray(msg.claimedDropIds)) {
+        for (const cid of msg.claimedDropIds) {
+          if (typeof cid === 'string' && cid) {
+            this.claimedDropIds.set(cid, true);
+            snapshotClaimedIds.push(cid);
+          }
+        }
+      }
+
+      if (Array.isArray(msg.roomDrops)) {
+        this.roomDrops.clear();
+        for (const d of msg.roomDrops as FloatingDrop[]) {
+          if (d && d.syncId && !this.claimedDropIds.get(d.syncId)) {
+            this.roomDrops.set(d.syncId, d);
+          }
+        }
+      }
+
+      if (Array.isArray(msg.worldEntityDeltas)) {
+        this.worldEntityDeltas.clear();
+        for (const wd of msg.worldEntityDeltas as RoomWorldEntityDelta[]) {
+          if (wd && wd.id) {
+            this.worldEntityDeltas.set(wd.id, wd);
+          }
+        }
+      }
+
+      if (msg.agentCompany && typeof msg.agentCompany === 'object') {
+        this.agentCompany = msg.agentCompany as RoomAgentCompanyState;
+        this.callbacks.onRoomAgentNetwork?.(this.agentCompany);
+      }
+      if (Array.isArray(msg.agentSharedCache) && msg.agentSharedCache.length > 0) {
+        this.callbacks.onRoomAgentCacheShare?.(
+          msg.agentSharedCache as RoomAgentCacheEntry[],
+          { fromSnapshot: true }
+        );
+      }
+
       if (typeof msg.roomSeed === 'number' && Number.isFinite(msg.roomSeed)) {
         this.roomSeed = Math.floor(msg.roomSeed);
         this.callbacks.onRoomSeed?.(this.roomSeed);
       }
-      if (typeof msg.selfId === 'string' && msg.selfId && this.localMeta) {
-        this.localMeta.id = msg.selfId;
-      }
+
       const incomingPlayers = Array.isArray(msg.players) ? (msg.players as RemotePlayerState[]) : [];
       this.players.clear();
       this.playerTargets.clear();
@@ -777,17 +865,17 @@ export class RoomMultiplayerClient {
         this.callbacks.onRoomNewspaper?.(this.newspaper);
       }
       if (Array.isArray(msg.roomDrops)) {
-        this.roomDrops.clear();
-        for (const d of msg.roomDrops as FloatingDrop[]) {
-          if (d && d.syncId) this.roomDrops.set(d.syncId, d);
-        }
-        this.callbacks.onRoomDropsSync?.(Array.from(this.roomDrops.values()));
+        this.callbacks.onRoomDropsSync?.(Array.from(this.roomDrops.values()), {
+          authoritative: true,
+          claimedDropIds: snapshotClaimedIds,
+        });
       }
       if (Array.isArray(msg.worldEntityDeltas)) {
-        this.worldEntityDeltas.clear();
-        for (const wd of msg.worldEntityDeltas as RoomWorldEntityDelta[]) {
-          if (wd && wd.id) {
-            this.worldEntityDeltas.set(wd.id, wd);
+        const deltaList = Array.from(this.worldEntityDeltas.values());
+        if (this.callbacks.onRoomWorldDeltasSnapshot) {
+          this.callbacks.onRoomWorldDeltasSnapshot(deltaList);
+        } else {
+          for (const wd of deltaList) {
             this.callbacks.onWorldEntityDelta?.(wd);
           }
         }
@@ -798,8 +886,31 @@ export class RoomMultiplayerClient {
       if (Array.isArray(msg.roomAnimals)) {
         this.callbacks.onRoomAnimalsSync?.(msg.roomAnimals as RoomAnimalSyncRecord[]);
       }
-      if (Array.isArray(msg.roomBots)) {
-        this.callbacks.onRoomBotsSync?.(msg.roomBots as RoomBotSyncRecord[]);
+      if (typeof msg.botLeaderId === 'string' && msg.botLeaderId) {
+        this.serverBotLeaderId = msg.botLeaderId;
+      } else {
+        this.serverBotLeaderId = this.computeLowestOnlineLeaderId();
+      }
+      const effectiveLeaderId = this.serverBotLeaderId || this.computeLowestOnlineLeaderId();
+      const snapshotBots = Array.isArray(msg.roomBots)
+        ? (msg.roomBots as RoomBotSyncRecord[])
+        : undefined;
+      if (snapshotBots) {
+        this.callbacks.onRoomBotsSync?.(snapshotBots, effectiveLeaderId || undefined);
+      }
+      if (msg.worldClock && typeof msg.worldClock === 'object') {
+        const rawClock = msg.worldClock as RoomWorldClockPayload;
+        if (typeof rawClock.roomWorldSeconds === 'number') {
+          this.worldClock = rawClock;
+          this.callbacks.onRoomWorldClock?.(rawClock);
+        }
+      }
+      if (effectiveLeaderId) {
+        this.callbacks.onRoomBotLeaderChange?.({
+          leaderId: effectiveLeaderId,
+          isLeader: Boolean(myId && effectiveLeaderId === myId),
+          bots: snapshotBots,
+        });
       }
       if (Array.isArray(msg.voicePeers)) {
         const cleanVoicePeers = (msg.voicePeers as Array<{ playerId?: unknown; micOn?: unknown }>)
@@ -808,6 +919,54 @@ export class RoomMultiplayerClient {
         this.callbacks.onVoicePeersSync?.(cleanVoicePeers);
       }
       this.emit();
+      return;
+    }
+
+    if (type === 'room_agent_network' && msg.agentCompany && typeof msg.agentCompany === 'object') {
+      this.agentCompany = msg.agentCompany as RoomAgentCompanyState;
+      this.callbacks.onRoomAgentNetwork?.(this.agentCompany);
+      return;
+    }
+
+    if (type === 'room_agent_cache_share' && Array.isArray(msg.entries)) {
+      if (msg.agentCompany && typeof msg.agentCompany === 'object') {
+        this.agentCompany = msg.agentCompany as RoomAgentCompanyState;
+        this.callbacks.onRoomAgentNetwork?.(this.agentCompany);
+      }
+      this.callbacks.onRoomAgentCacheShare?.(
+        msg.entries as RoomAgentCacheEntry[],
+        {
+          fromSnapshot: false,
+          senderId: typeof msg.senderId === 'string' ? msg.senderId : undefined,
+        }
+      );
+      return;
+    }
+
+    if (type === 'room_world_clock') {
+      const rawClock =
+        msg.worldClock && typeof msg.worldClock === 'object'
+          ? (msg.worldClock as RoomWorldClockPayload)
+          : (msg as unknown as RoomWorldClockPayload);
+      if (rawClock && typeof rawClock.roomWorldSeconds === 'number') {
+        this.worldClock = rawClock;
+        this.callbacks.onRoomWorldClock?.(rawClock);
+      }
+      return;
+    }
+
+    if (type === 'room_bot_leader') {
+      const nextLeaderId = typeof msg.leaderId === 'string' && msg.leaderId ? msg.leaderId : null;
+      this.serverBotLeaderId = nextLeaderId;
+      const incomingBots = Array.isArray(msg.bots) ? (msg.bots as RoomBotSyncRecord[]) : undefined;
+      if (incomingBots) {
+        this.callbacks.onRoomBotsSync?.(incomingBots, nextLeaderId || undefined);
+      }
+      this.callbacks.onRoomBotLeaderChange?.({
+        leaderId: nextLeaderId,
+        isLeader: Boolean(nextLeaderId && nextLeaderId === this.localMeta?.id),
+        bots: incomingBots,
+      });
       return;
     }
 
@@ -824,6 +983,14 @@ export class RoomMultiplayerClient {
           raftY: p.raftY,
           raftAngle: p.raftAngle,
         });
+        const nextLeaderId = this.computeLowestOnlineLeaderId();
+        if (nextLeaderId && nextLeaderId !== this.serverBotLeaderId) {
+          this.serverBotLeaderId = nextLeaderId;
+          this.callbacks.onRoomBotLeaderChange?.({
+            leaderId: nextLeaderId,
+            isLeader: Boolean(nextLeaderId === this.localMeta?.id),
+          });
+        }
         this.emit();
         if (!existedBefore) {
           this.callbacks.onVoicePeersSync?.([{ playerId: p.id, micOn: false }]);
@@ -835,30 +1002,46 @@ export class RoomMultiplayerClient {
     if (type === 'player_left' && typeof msg.playerId === 'string') {
       this.players.delete(msg.playerId);
       this.playerTargets.delete(msg.playerId);
+      const nextLeaderId = this.computeLowestOnlineLeaderId();
+      if (nextLeaderId !== this.serverBotLeaderId) {
+        this.serverBotLeaderId = nextLeaderId;
+        this.callbacks.onRoomBotLeaderChange?.({
+          leaderId: nextLeaderId,
+          isLeader: Boolean(nextLeaderId && nextLeaderId === this.localMeta?.id),
+        });
+      }
       this.emit();
       return;
     }
 
     if (type === 'player_state' && msg.player && typeof msg.player === 'object') {
-      const p = msg.player as RemotePlayerState;
+      const p = msg.player as Partial<RemotePlayerState>;
       if (!p.id || p.id === this.localMeta?.id) return;
       const existing = this.players.get(p.id);
+      const nextTargetX = typeof p.x === 'number' ? p.x : existing?.x ?? 0;
+      const nextTargetY = typeof p.y === 'number' ? p.y : existing?.y ?? 0;
+      const nextTargetAngle = typeof p.angle === 'number' ? p.angle : existing?.angle ?? 0;
+      const nextTargetRaftX = typeof p.raftX === 'number' ? p.raftX : existing?.raftX ?? 0;
+      const nextTargetRaftY = typeof p.raftY === 'number' ? p.raftY : existing?.raftY ?? 0;
+      const nextTargetRaftAngle = typeof p.raftAngle === 'number' ? p.raftAngle : existing?.raftAngle ?? 0;
       this.playerTargets.set(p.id, {
-        x: p.x,
-        y: p.y,
-        angle: p.angle,
-        raftX: p.raftX,
-        raftY: p.raftY,
-        raftAngle: p.raftAngle,
+        x: nextTargetX,
+        y: nextTargetY,
+        angle: nextTargetAngle,
+        raftX: nextTargetRaftX,
+        raftY: nextTargetRaftY,
+        raftAngle: nextTargetRaftAngle,
       });
       this.players.set(p.id, {
+        ...(existing || ({} as RemotePlayerState)),
         ...p,
-        x: existing ? existing.x : p.x,
-        y: existing ? existing.y : p.y,
-        angle: existing ? existing.angle : p.angle,
-        raftX: existing ? existing.raftX : p.raftX,
-        raftY: existing ? existing.raftY : p.raftY,
-        raftAngle: existing ? existing.raftAngle : p.raftAngle,
+        id: p.id,
+        x: existing ? existing.x : nextTargetX,
+        y: existing ? existing.y : nextTargetY,
+        angle: existing ? existing.angle : nextTargetAngle,
+        raftX: existing ? existing.raftX : nextTargetRaftX,
+        raftY: existing ? existing.raftY : nextTargetRaftY,
+        raftAngle: existing ? existing.raftAngle : nextTargetRaftAngle,
         atkT: existing?.atkT || 0,
         updatedAt: Date.now(),
       });
@@ -1049,24 +1232,51 @@ export class RoomMultiplayerClient {
     }
 
     if (type === 'room_drops_sync' && Array.isArray(msg.drops)) {
-      const incoming = msg.drops as FloatingDrop[];
-      for (const d of incoming) {
-        if (d && d.syncId) this.roomDrops.set(d.syncId, d);
+      const claimedList: string[] = [];
+      if (Array.isArray(msg.claimedDropIds)) {
+        for (const cid of msg.claimedDropIds) {
+          if (typeof cid === 'string' && cid) {
+            this.claimedDropIds.set(cid, true);
+            this.roomDrops.delete(cid);
+            claimedList.push(cid);
+          }
+        }
       }
-      this.callbacks.onRoomDropsSync?.(Array.from(this.roomDrops.values()));
+      const incoming = (msg.drops as FloatingDrop[]).filter(
+        (d) => d && d.syncId && !this.claimedDropIds.get(d.syncId)
+      );
+      if (msg.authoritative === true) {
+        this.roomDrops.clear();
+        for (const d of incoming) {
+          this.roomDrops.set(d.syncId!, d);
+        }
+        this.callbacks.onRoomDropsSync?.(Array.from(this.roomDrops.values()), {
+          authoritative: true,
+          claimedDropIds: claimedList,
+        });
+      } else {
+        for (const d of incoming) {
+          this.roomDrops.set(d.syncId!, d);
+        }
+        this.callbacks.onRoomDropsSync?.(incoming, {
+          authoritative: false,
+          claimedDropIds: claimedList,
+        });
+      }
       return;
     }
 
     if (type === 'room_drop_spawned' && msg.drop && typeof msg.drop === 'object') {
       const d = msg.drop as FloatingDrop;
-      if (d.syncId) {
+      if (d.syncId && !this.claimedDropIds.get(d.syncId)) {
         this.roomDrops.set(d.syncId, d);
-        this.callbacks.onRoomDropsSync?.([d]);
+        this.callbacks.onRoomDropsSync?.([d], { authoritative: false });
       }
       return;
     }
 
     if (type === 'room_drop_claimed' && typeof msg.syncId === 'string') {
+      this.claimedDropIds.set(msg.syncId, true);
       this.roomDrops.delete(msg.syncId);
       this.callbacks.onRoomDropClaimed?.({
         syncId: msg.syncId,
@@ -1078,6 +1288,7 @@ export class RoomMultiplayerClient {
     }
 
     if (type === 'room_drop_claim_rejected' && typeof msg.syncId === 'string') {
+      this.claimedDropIds.set(msg.syncId, true);
       this.roomDrops.delete(msg.syncId);
       this.callbacks.onRoomDropClaimRejected?.({
         syncId: msg.syncId,
@@ -1242,42 +1453,48 @@ export class RoomMultiplayerClient {
       return;
     }
     const now = performance.now();
-    const moved =
+    const rx = Math.round(snapshot.x * 10) / 10;
+    const ry = Math.round(snapshot.y * 10) / 10;
+    const rAngle = Math.round(snapshot.angle * 1000) / 1000;
+    const rRaftX = Math.round(snapshot.raftX * 10) / 10;
+    const rRaftY = Math.round(snapshot.raftY * 10) / 10;
+    const rRaftAngle = Math.round(snapshot.raftAngle * 1000) / 1000;
+    const dx = rx - this.lastSentX;
+    const dy = ry - this.lastSentY;
+    const rdx = rRaftX - this.lastSentRaftX;
+    const rdy = rRaftY - this.lastSentRaftY;
+    const stateSig = `${snapshot.onRaft ? 1 : 0}|${snapshot.swimming ? 1 : 0}|${snapshot.piloting ? 1 : 0}|${snapshot.barrierActive ? 1 : 0}|${Math.round(snapshot.hpPct)}|${snapshot.raftLevel}|${snapshot.level}`;
+    const movedOrChanged =
       !Number.isFinite(this.lastSentX) ||
-      Math.hypot(snapshot.x - this.lastSentX, snapshot.y - this.lastSentY) > 1.5 ||
-      Math.abs(snapshot.angle - this.lastSentAngle) > 0.045;
-    if (!force && now - this.lastStateSentAt < (moved ? 38 : 650)) return;
+      !Number.isFinite(this.lastSentRaftX) ||
+      dx * dx + dy * dy > 2.25 ||
+      rdx * rdx + rdy * rdy > 2.25 ||
+      Math.abs(rAngle - this.lastSentAngle) > 0.045 ||
+      Math.abs(rRaftAngle - this.lastSentRaftAngle) > 0.045 ||
+      stateSig !== this.lastSentStateSig;
+    if (!force && now - this.lastStateSentAt < (movedOrChanged ? 38 : 550)) return;
     this.lastStateSentAt = now;
-    this.lastSentX = snapshot.x;
-    this.lastSentY = snapshot.y;
-    this.lastSentAngle = snapshot.angle;
+    this.lastSentX = rx;
+    this.lastSentY = ry;
+    this.lastSentAngle = rAngle;
+    this.lastSentRaftX = rRaftX;
+    this.lastSentRaftY = rRaftY;
+    this.lastSentRaftAngle = rRaftAngle;
+    this.lastSentStateSig = stateSig;
 
-    const staticSig = `${snapshot.name}|${snapshot.country}|${snapshot.clanId || ''}|${snapshot.clanTag}|${snapshot.titleName}|${snapshot.shipClass}|${snapshot.level}|${snapshot.bounty}|${snapshot.raftLevel}|${snapshot.donorSkin}`;
-    if (!force && staticSig === this.lastStaticMetaSig) {
-      this.sendRaw({
-        type: 'player_state',
-        player: {
-          id: snapshot.id,
-          clanId: snapshot.clanId,
-          clanTag: snapshot.clanTag,
-          x: snapshot.x,
-          y: snapshot.y,
-          angle: snapshot.angle,
-          raftX: snapshot.raftX,
-          raftY: snapshot.raftY,
-          raftAngle: snapshot.raftAngle,
-          onRaft: snapshot.onRaft,
-          swimming: snapshot.swimming,
-          piloting: snapshot.piloting,
-          hpPct: snapshot.hpPct,
-          barrierActive: snapshot.barrierActive,
-        },
-      });
-      return;
-    }
-
-    this.lastStaticMetaSig = staticSig;
-    this.sendRaw({ type: 'player_state', player: snapshot });
+    this.sendRaw({
+      type: 'player_state',
+      player: {
+        ...snapshot,
+        x: rx,
+        y: ry,
+        angle: rAngle,
+        raftX: rRaftX,
+        raftY: rRaftY,
+        raftAngle: rRaftAngle,
+        hpPct: Math.round(snapshot.hpPct * 1000) / 1000,
+      },
+    });
   }
 
   sendCombatEvent(kind: 'slash' | 'shot' | 'haki', angle: number, x: number, y: number): void {
@@ -1396,19 +1613,20 @@ export class RoomMultiplayerClient {
   }
 
   /**
-   * Synchronizes the state of `dropsRef` across players in the same room whenever an important drop
-   * (such as `'devil_fruit'`, weapon drops, or rare fragments) is spawned or updated.
+   * Synchronizes the state of `dropsRef` across players in the same room for ALL room drops
+   * (common resources, rare fragments, weapons, devil fruits, and PvP chests).
    */
-  syncDropsRefState(drops: FloatingDrop[], onlyImportant = true): void {
+  syncDropsRefState(drops: FloatingDrop[], onlyImportant = false, force = false): void {
     if (this.mode !== 'room' || this.status !== 'connected' || this.ws?.readyState !== WebSocket.OPEN) {
       return;
     }
     const now = performance.now();
-    if (now - this.lastDropsSyncSentAt < 280) return;
+    if (!force && now - this.lastDropsSyncSentAt < 280) return;
 
     const myId = this.localMeta?.id || 'local';
     const filtered = drops
       .filter((d) => {
+        if (d.syncId && this.claimedDropIds.get(d.syncId)) return false;
         if (!onlyImportant) return true;
         return (
           d.kind === 'devil_fruit' ||
@@ -1421,7 +1639,7 @@ export class RoomMultiplayerClient {
           d.resourceKey === 'frag_legendario'
         );
       })
-      .slice(0, 24)
+      .slice(0, 64)
       .map((d) => {
         const syncId =
           d.syncId ||
@@ -1447,13 +1665,16 @@ export class RoomMultiplayerClient {
     if (this.mode !== 'room' || this.status !== 'connected' || this.ws?.readyState !== WebSocket.OPEN) {
       return;
     }
+    if (drop.syncId && this.claimedDropIds.get(drop.syncId)) {
+      return;
+    }
     const myId = this.localMeta?.id || 'local';
     const syncId =
       drop.syncId ||
       `rdrop_${myId.slice(0, 8)}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
     drop.syncId = syncId;
     drop.ownerId = drop.ownerId || myId;
-    this.roomDrops.set(syncId, drop);
+    this.roomDrops.set(syncId, { ...drop });
     this.sendRaw({ type: 'spawn_room_drop', drop });
   }
 
@@ -1464,6 +1685,11 @@ export class RoomMultiplayerClient {
       return;
     }
     this.sendRaw({ type: 'collect_room_drop', syncId });
+  }
+
+  isDropClaimed(syncId?: string): boolean {
+    if (!syncId) return false;
+    return Boolean(this.claimedDropIds.get(syncId));
   }
 
   syncWorldEntityDelta(delta: RoomWorldEntityDelta): void {
@@ -1480,6 +1706,10 @@ export class RoomMultiplayerClient {
 
   getWorldEntityDeltas(): RoomWorldEntityDelta[] {
     return Array.from(this.worldEntityDeltas.values());
+  }
+
+  getWorldEntityDelta(id: string): RoomWorldEntityDelta | undefined {
+    return this.worldEntityDeltas.get(id);
   }
 
   getLocalPlayerId(): string | null {
@@ -1530,12 +1760,33 @@ export class RoomMultiplayerClient {
     });
   }
 
+  getRoomWorldClock(): RoomWorldClockPayload | null {
+    return this.worldClock;
+  }
+
+  private computeLowestOnlineLeaderId(): string | null {
+    const localId = this.localMeta?.id;
+    if (!localId) return null;
+    if (!this.isConnectedToRoom()) return localId;
+    let leader = localId;
+    for (const id of this.players.keys()) {
+      if (id < leader) leader = id;
+    }
+    return leader;
+  }
+
   syncRoomEnemies(enemies: RoomEnemySyncRecord[]): void {
     if (!this.isConnectedToRoom() || enemies.length === 0) return;
     this.sendRaw({ type: 'sync_room_enemies', enemies: enemies.slice(0, 24) });
   }
 
-  sendRoomEnemyHit(syncId: string, dmg: number, x: number, y: number): void {
+  sendRoomEnemyHit(
+    syncId: string,
+    dmg: number,
+    x: number,
+    y: number,
+    seed?: RoomEnemySyncRecord
+  ): void {
     if (!syncId || !this.isConnectedToRoom()) return;
     this.sendRaw({
       type: 'room_enemy_hit',
@@ -1543,6 +1794,7 @@ export class RoomMultiplayerClient {
       dmg: Math.max(1, Math.round(dmg)),
       x: Math.round(x * 10) / 10,
       y: Math.round(y * 10) / 10,
+      ...(seed ? { seed } : {}),
     });
   }
 
@@ -1555,6 +1807,8 @@ export class RoomMultiplayerClient {
       vx: u.vx,
       vy: u.vy,
       provoked: u.provoked,
+      alerted: u.alerted,
+      ...(u.targetPlayerId ? { targetPlayerId: u.targetPlayerId } : {}),
     }));
     this.sendRaw({ type: 'room_enemies_pos', enemies: compact });
   }
@@ -1600,14 +1854,8 @@ export class RoomMultiplayerClient {
   }
 
   getRoomBotLeaderId(): string | null {
-    const localId = this.localMeta?.id;
-    if (!localId) return null;
-    if (!this.isConnectedToRoom()) return localId;
-    let leader = localId;
-    for (const id of this.players.keys()) {
-      if (id < leader) leader = id;
-    }
-    return leader;
+    if (!this.isConnectedToRoom()) return this.localMeta?.id || null;
+    return this.serverBotLeaderId || this.computeLowestOnlineLeaderId();
   }
 
   isRoomBotLeader(): boolean {
@@ -1617,9 +1865,13 @@ export class RoomMultiplayerClient {
     return this.getRoomBotLeaderId() === localId;
   }
 
-  syncRoomBots(bots: RoomBotSyncRecord[]): void {
+  syncRoomBots(bots: RoomBotSyncRecord[], authoritative = false): void {
     if (!this.isConnectedToRoom() || bots.length === 0) return;
-    this.sendRaw({ type: 'sync_room_bots', bots: bots.slice(0, 16) });
+    this.sendRaw({
+      type: 'sync_room_bots',
+      bots: bots.slice(0, 16),
+      authoritative,
+    });
   }
 
   sendRoomBotHit(hit: RoomBotHitPayload): void {
@@ -1628,6 +1880,31 @@ export class RoomMultiplayerClient {
       type: 'room_bot_hit',
       ...hit,
       dmg: Math.max(1, Math.round(hit.dmg)),
+    });
+  }
+
+  getRoomAgentCompany(): RoomAgentCompanyState | null {
+    return this.agentCompany;
+  }
+
+  shareAgentCacheEntries(entries: RoomAgentCacheEntry[]): void {
+    if (!this.isConnectedToRoom() || entries.length === 0) return;
+    const batch: RoomAgentCacheEntry[] = [];
+    for (const entry of entries) {
+      if (!entry || !entry.key) continue;
+      try {
+        const serialized = JSON.stringify(entry.payload);
+        if (!serialized || serialized.length > 11_500) continue;
+      } catch {
+        continue;
+      }
+      batch.push(entry);
+      if (batch.length >= 6) break;
+    }
+    if (batch.length === 0) return;
+    this.sendRaw({
+      type: 'room_agent_cache_share',
+      entries: batch,
     });
   }
 
