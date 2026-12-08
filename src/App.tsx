@@ -108,7 +108,12 @@ import {
   tryDelegateNpcDialogueToTitan,
   type TitanLinkUiStatus,
 } from './client/titanBridgeClient';
-import { readJsonSafe, resolveApiUrl } from './game/netUtils';
+import {
+  isKnownServerReachable,
+  probeServerHealth,
+  readJsonSafe,
+  resolveApiUrl,
+} from './game/netUtils';
 import {
   ProximityVoiceManager,
   createEmptyProximityVoiceSnapshot,
@@ -918,8 +923,10 @@ export default function App() {
   leaderboardRef.current = leaderboard;
   const [leaderboardLoading, setLeaderboardLoading] = useState<boolean>(false);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
-    typeof navigator !== 'undefined' ? navigator.onLine : true
+    typeof navigator !== 'undefined' ? navigator.onLine || isKnownServerReachable() : true
   );
+  const isOnlineRef = useRef<boolean>(isOnline);
+  isOnlineRef.current = isOnline;
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [pendingSync, setPendingSync] = useState<boolean>(() => {
     try {
@@ -2380,7 +2387,8 @@ export default function App() {
           throw new Error(`HTTP ${res.status}`);
         }
       } catch {
-        setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : false);
+        const reachable = isKnownServerReachable(12_000) || (await probeServerHealth(2400));
+        setIsOnline(reachable || (typeof navigator !== 'undefined' ? navigator.onLine : false));
         setPendingSync(true);
         try {
           localStorage.setItem('marea_mutante_pending_sync', '1');
@@ -11607,6 +11615,7 @@ export default function App() {
   useEffect(() => {
     syncLeaderboard(false);
 
+    let mounted = true;
     const handleOnline = () => {
       setIsOnline(true);
       const hadPending = localStorage.getItem('marea_mutante_pending_sync') === '1';
@@ -11616,21 +11625,41 @@ export default function App() {
       }
     };
     const handleOffline = () => {
-      setIsOnline(false);
-      setPendingSync(true);
+      void probeServerHealth(2800).then((reachable) => {
+        if (!mounted) return;
+        if (reachable) {
+          setIsOnline(true);
+        } else {
+          setIsOnline(false);
+          setPendingSync(true);
+        }
+      });
     };
+    const handleConnectionState = (evt: Event) => {
+      const custom = evt as CustomEvent<{ online?: boolean }>;
+      if (custom.detail?.online) {
+        setIsOnline(true);
+      }
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      void probeServerHealth(2800).then((reachable) => {
+        if (mounted && reachable) setIsOnline(true);
+      });
+    }
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('marea:connection-state', handleConnectionState);
 
     const syncInterval = window.setInterval(() => {
-      if (navigator.onLine) {
+      if (navigator.onLine || isOnlineRef.current) {
         syncLeaderboard(false);
       }
     }, 25000);
 
     const banterInterval = window.setInterval(async () => {
-      if (!navigator.onLine || isGamePausedRef.current) return;
+      if ((!navigator.onLine && !isOnlineRef.current) || isGamePausedRef.current) return;
       if (aiBanterQueueRef.current.length >= 3) return;
       const s = stateRef.current;
       const crewNames = s.survivors
@@ -11644,8 +11673,10 @@ export default function App() {
     }, 48000);
 
     return () => {
+      mounted = false;
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('marea:connection-state', handleConnectionState);
       window.clearInterval(syncInterval);
       window.clearInterval(banterInterval);
     };

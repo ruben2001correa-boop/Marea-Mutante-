@@ -100,19 +100,24 @@ function readStaticEnvTitanToken(): string {
 
 export function sanitizeTitanBaseUrl(rawUrl?: string | null): string {
   if (typeof rawUrl !== 'string') return '';
-  const trimmed = rawUrl.trim();
+  const trimmed = rawUrl.trim().replace(/^['"]+|['"]+$/g, '').replace(/[/?#\s]+$/, '');
   if (!trimmed) return '';
   if (trimmed.startsWith('/')) {
-    return !trimmed.startsWith('//') ? trimmed.replace(/\/+$/, '') || '/' : '';
+    return !trimmed.startsWith('//') ? trimmed : '';
   }
+  const withScheme = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : /^(localhost|127\.0\.0\.1|10\.|192\.168\.)/i.test(trimmed)
+      ? `http://${trimmed}`
+      : `https://${trimmed}`;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(withScheme);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
     // Strip embedded credentials or hash fragments if accidentally pasted
     parsed.username = '';
     parsed.password = '';
     parsed.hash = '';
-    return parsed.toString().replace(/\/+$/, '');
+    return parsed.toString().replace(/[/?#\s]+$/, '');
   } catch {
     return '';
   }

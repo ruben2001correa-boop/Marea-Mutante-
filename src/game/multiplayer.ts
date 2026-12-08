@@ -1,4 +1,4 @@
-import { readJsonSafe, resolveApiUrl, resolveWsUrl } from './netUtils';
+import { notifyServerReachable, readJsonSafe, resolveApiUrl, resolveWsUrl } from './netUtils';
 import { TtlLruCache, safeSubsystemRun } from './runtimeCache';
 import type {
   FloatingDrop,
@@ -296,6 +296,7 @@ export async function fetchAvailableRooms(): Promise<{ ok: boolean; rooms: RoomS
         error: parsed.error || `Servidor de salas no disponible (HTTP ${res.status})`,
       };
     }
+    notifyServerReachable(true);
     return { ok: true, rooms: parsed.data.rooms };
   } catch {
     return { ok: false, rooms: [], error: 'Sin conexión al servidor de salas.' };
@@ -565,7 +566,6 @@ export class RoomMultiplayerClient {
       ws.onopen = () => {
         if (this.ws !== ws) return;
         this.status = 'connected';
-        this.reconnectAttempts = 0;
         this.lastPongAt = Date.now();
         this.lastError = null;
         this.sendRaw({
@@ -597,10 +597,16 @@ export class RoomMultiplayerClient {
         if (this.ws !== ws) return;
         this.ws = null;
         this.clearTimers();
-        if (this.intentionalClose || this.destroyed) {
+        if (this.intentionalClose || this.destroyed || this.mode !== 'room') {
           return;
         }
-        if (evt.code === 4001 || evt.code === 4003 || evt.code === 4004) {
+        if (
+          evt.code === 4001 ||
+          evt.code === 4003 ||
+          evt.code === 4004 ||
+          evt.code === 4008 ||
+          evt.code === 4009
+        ) {
           const reason = evt.reason || 'Sala llena o acceso denegado.';
           this.fallbackToSolo(reason);
           return;
@@ -751,6 +757,8 @@ export class RoomMultiplayerClient {
     const type = String(msg.type || '');
     if (type === 'pong') {
       this.lastPongAt = Date.now();
+      this.reconnectAttempts = 0;
+      notifyServerReachable(true);
       const ts = Number(msg.ts);
       if (Number.isFinite(ts) && ts > 0) {
         this.latencyMs = Math.max(1, Math.min(9999, Date.now() - ts));
@@ -761,6 +769,8 @@ export class RoomMultiplayerClient {
 
     if (type === 'room_snapshot') {
       this.lastPongAt = Date.now();
+      this.reconnectAttempts = 0;
+      notifyServerReachable(true);
       if (typeof msg.roomId === 'string') this.roomId = msg.roomId;
       if (typeof msg.roomName === 'string') this.roomName = msg.roomName;
       if (typeof msg.selfId === 'string' && msg.selfId && this.localMeta) {

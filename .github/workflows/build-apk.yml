@@ -28,7 +28,7 @@ jobs:
 
       - name: Build web assets
         env:
-          VITE_APP_SERVER_URL: ${{ vars.APP_SERVER_URL || '' }}
+          VITE_APP_SERVER_URL: ${{ vars.APP_SERVER_URL || 'https://marea-mutante.ruben2001correa.workers.dev' }}
         run: npm run build
 
       - name: Sync Capacitor Android project

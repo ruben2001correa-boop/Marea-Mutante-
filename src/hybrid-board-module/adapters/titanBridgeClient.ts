@@ -1,4 +1,8 @@
-import { resolveApiUrl } from '../../game/netUtils';
+import {
+  isKnownServerReachable,
+  notifyServerReachable,
+  resolveApiUrl,
+} from '../../game/netUtils';
 import type {
   FlushResult,
   OutboxRecord,
@@ -184,16 +188,16 @@ function isSafeHttpOrRelativeUrl(raw: string): boolean {
 }
 
 function resolveAgainstBase(target: string, baseUrl?: string): string {
-  const cleanTarget = target.trim();
-  if (!baseUrl) return cleanTarget;
+  const cleanTarget = target.trim().replace(/\?+$/, '');
+  if (!baseUrl) return cleanTarget.startsWith('/') ? resolveApiUrl(cleanTarget) : cleanTarget;
   try {
     if (cleanTarget.startsWith('http://') || cleanTarget.startsWith('https://')) {
       return cleanTarget;
     }
-    const cleanBase = baseUrl.trim().replace(/\/+$/, '');
+    const cleanBase = baseUrl.trim().replace(/[/?#\s]+$/, '');
     if (cleanTarget.startsWith('/')) {
       if (cleanBase.startsWith('http://') || cleanBase.startsWith('https://')) {
-        return new URL(cleanTarget, cleanBase).toString();
+        return new URL(cleanTarget, cleanBase).toString().replace(/\?+$/, '');
       }
       return `${cleanBase}${cleanTarget}`;
     }
@@ -278,7 +282,11 @@ export function validateTitanDiscoveryManifest(
 }
 
 function isBrowserOffline(): boolean {
-  return typeof navigator !== 'undefined' && navigator.onLine === false;
+  return (
+    typeof navigator !== 'undefined' &&
+    navigator.onLine === false &&
+    !isKnownServerReachable(30_000)
+  );
 }
 
 function isTransientNetworkError(err: unknown): boolean {
@@ -695,6 +703,7 @@ export class TitanBridgeClient {
         this.cooldownUntilMs = 0;
         this.consecutiveFailures = 0;
         this.lastError = null;
+        notifyServerReachable(true);
 
         return {
           ok: true,

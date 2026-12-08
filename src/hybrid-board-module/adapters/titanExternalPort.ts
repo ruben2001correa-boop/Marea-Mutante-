@@ -1,4 +1,4 @@
-import { resolveApiUrl, resolveWsUrl } from '../../game/netUtils';
+import { notifyServerReachable, resolveApiUrl, resolveWsUrl } from '../../game/netUtils';
 
 export type TitanLinkChannel = 'auto' | 'lan' | 'cloud';
 
@@ -155,7 +155,7 @@ async function probeViaHttpFetch(config: TitanBridgeConfig): Promise<TitanPortPr
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const t0 = nowMs();
 
-  const targetUrl = url.startsWith('/') ? resolveApiUrl(url) : url;
+  const targetUrl = url.startsWith('/') ? resolveApiUrl(url) : url.replace(/\?+$/, '');
   try {
     const res = await fetch(targetUrl, {
       method: 'GET',
@@ -171,6 +171,7 @@ async function probeViaHttpFetch(config: TitanBridgeConfig): Promise<TitanPortPr
         message: `HTTP ${res.status} desde puerto TITAN (${url})`,
       };
     }
+    notifyServerReachable(true);
     return {
       ok: true,
       latencyMs,
@@ -240,6 +241,7 @@ async function probeViaWebSocket(config: TitanBridgeConfig): Promise<TitanPortPr
     try {
       ws = new WebSocket(wsUrl);
       ws.onopen = () => {
+        notifyServerReachable(true);
         const latencyMs = Number(Math.max(0.1, nowMs() - t0).toFixed(1));
         finish({
           ok: true,
@@ -307,7 +309,7 @@ export class ExternalTitanGatewayPort implements TitanExternalPort {
     this.config = {
       ...this.config,
       ...partial,
-      endpointUrl: (partial.endpointUrl ?? this.config.endpointUrl).trim(),
+      endpointUrl: (partial.endpointUrl ?? this.config.endpointUrl).trim().replace(/\?+$/, ''),
       timeoutMs: Math.max(300, Math.min(30000, partial.timeoutMs ?? this.config.timeoutMs)),
     };
     this.status = {

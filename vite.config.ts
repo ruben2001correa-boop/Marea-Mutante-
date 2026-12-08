@@ -2,14 +2,34 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { defineConfig, loadEnv } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+
+const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+function cleanServerUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/^['"]+|['"]+$/g, '').replace(/[/?#\s]+$/, '');
+  if (!trimmed) return '';
+  const withScheme = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : /^(localhost|127\.0\.0\.1|10\.|192\.168\.)/i.test(trimmed)
+      ? `http://${trimmed}`
+      : `https://${trimmed}`;
+  try {
+    return new URL(withScheme).origin;
+  } catch {
+    return '';
+  }
+}
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
   const titanBridgeUrl = (env.VITE_TITAN_BRIDGE_URL || process.env.VITE_TITAN_BRIDGE_URL || '').trim();
   const titanBridgeToken = (env.VITE_TITAN_BRIDGE_TOKEN || process.env.VITE_TITAN_BRIDGE_TOKEN || '').trim();
-  const appServerUrl = (env.VITE_APP_SERVER_URL || process.env.VITE_APP_SERVER_URL || '').trim();
+  const appServerUrl = cleanServerUrl(
+    env.VITE_APP_SERVER_URL || process.env.VITE_APP_SERVER_URL || ''
+  );
 
   return {
     define: {
@@ -131,8 +151,8 @@ export default defineConfig(({ mode }) => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(ROOT_DIR, 'dist');
+          const srcAssets = path.resolve(ROOT_DIR, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -142,7 +162,7 @@ export default defineConfig(({ mode }) => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(ROOT_DIR, '.'),
       },
     },
     server: {

@@ -1,3 +1,5 @@
+export const DEFAULT_APP_SERVER_URL = 'https://marea-mutante.ruben2001correa.workers.dev';
+
 export interface SafeJsonResult<T = Record<string, unknown>> {
   ok: boolean;
   status: number;
@@ -6,73 +8,116 @@ export interface SafeJsonResult<T = Record<string, unknown>> {
   isHtml: boolean;
 }
 
-function normalizeHttpOrigin(raw: unknown): string {
+let lastServerReachableAt = 0;
+let lastNotifiedOnlineState: boolean | null = null;
+let inflightHealthProbe: Promise<boolean> | null = null;
+
+/**
+ * Limpia espacios, comillas, barras `/` finales y `?` sobrantes,
+ * devolviendo un origen HTTP/HTTPS válido (`https://dominio`) o `''`.
+ */
+export function normalizeServerOrigin(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
+  const cleaned = raw
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .replace(/[/?#\s]+$/, '');
+  if (!cleaned || cleaned.startsWith('/')) return '';
+
+  const withScheme = /^https?:\/\//i.test(cleaned)
+    ? cleaned
+    : /^(localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/i.test(cleaned)
+      ? `http://${cleaned}`
+      : `https://${cleaned}`;
+
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(withScheme);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    return parsed.origin.replace(/\/+$/, '');
+    return parsed.origin.replace(/[/?#\s]+$/, '');
   } catch {
     return '';
   }
 }
 
+function isCapacitorOrStandaloneLocalhost(): boolean {
+  if (typeof window === 'undefined' || !window.location) return false;
+  const cap = (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (typeof cap?.isNativePlatform === 'function') {
+    try {
+      if (cap.isNativePlatform()) return true;
+    } catch {
+      // Ignore Capacitor detection errors
+    }
+  }
+  const proto = window.location.protocol;
+  if (proto === 'capacitor:' || proto === 'ionic:' || proto === 'file:') {
+    return true;
+  }
+  const host = (window.location.hostname || '').toLowerCase();
+  const port = window.location.port || '';
+  // Capacitor Android/iOS WebView sirve la app desde https://localhost o http://localhost sin puerto.
+  // El servidor local Node/Vite de desarrollo siempre expone un puerto (:3000, :5173, etc.).
+  return (host === 'localhost' || host === '127.0.0.1') && !port;
+}
+
 /**
  * Resuelve la URL base del servidor (REST + WebSocket).
  * Prioridad:
- * 1) `window.__APP_SERVER_URL__` (inyectable en APK Capacitor / runtime).
- * 2) `import.meta.env.VITE_APP_SERVER_URL` (build-time para APK).
- * 3) `window.location.origin` (web desplegado en *.workers.dev o dev local).
+ * 1) `window.__APP_SERVER_URL__` (runtime / APK).
+ * 2) `import.meta.env.VITE_APP_SERVER_URL` (build-time).
+ * 3) En Capacitor/APK o WebView sin puerto local -> `DEFAULT_APP_SERVER_URL` (`https://marea-mutante.ruben2001correa.workers.dev`).
+ * 4) `window.location.origin` en entorno web desplegado o dev local.
  */
 export function getAppServerOrigin(): string {
   if (typeof globalThis !== 'undefined') {
-    const fromGlobal = normalizeHttpOrigin(
+    const fromGlobal = normalizeServerOrigin(
       (globalThis as { __APP_SERVER_URL__?: unknown }).__APP_SERVER_URL__
     );
     if (fromGlobal) return fromGlobal;
   }
 
   try {
-    const fromEnv = normalizeHttpOrigin(import.meta.env?.VITE_APP_SERVER_URL);
+    const fromEnv = normalizeServerOrigin(import.meta.env?.VITE_APP_SERVER_URL);
     if (fromEnv) return fromEnv;
   } catch {
     // Ignore missing import.meta.env in non-Vite contexts
   }
 
   if (typeof window !== 'undefined' && window.location) {
+    if (isCapacitorOrStandaloneLocalhost()) {
+      return DEFAULT_APP_SERVER_URL;
+    }
     const proto = window.location.protocol;
     if ((proto === 'http:' || proto === 'https:') && window.location.origin && window.location.origin !== 'null') {
-      return window.location.origin.replace(/\/+$/, '');
+      return window.location.origin.replace(/[/?#\s]+$/, '');
     }
   }
 
-  return '';
+  return DEFAULT_APP_SERVER_URL;
 }
 
 /**
  * Convierte una ruta relativa (/api/...) en URL absoluta usando getAppServerOrigin().
- * Si ya es una URL http(s):// absoluta, la retorna intacta.
+ * Limpia barras duplicadas y `?` finales vacíos.
  */
 export function resolveApiUrl(pathOrUrl: string): string {
-  const trimmed = String(pathOrUrl || '').trim();
-  if (!trimmed) return getAppServerOrigin() || '/';
+  const trimmed = String(pathOrUrl || '').trim().replace(/\?+$/, '');
+  if (!trimmed) return getAppServerOrigin();
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  const normalizedPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  const normalizedPath = `/${trimmed.replace(/^\/+/, '')}`;
   const origin = getAppServerOrigin();
   return origin ? `${origin}${normalizedPath}` : normalizedPath;
 }
 
 /**
  * Construye la URL WebSocket (`ws://` o `wss://`) para `/ws` (u otra ruta)
- * a partir del origen activo (`__APP_SERVER_URL__`, `VITE_APP_SERVER_URL` o `window.location`).
+ * a partir del origen activo (`__APP_SERVER_URL__`, `VITE_APP_SERVER_URL`, web o APK).
  */
 export function resolveWsUrl(
   pathOrUrl = '/ws',
   queryParams?: Record<string, string | number | boolean | null | undefined>
 ): string {
-  const trimmed = String(pathOrUrl || '/ws').trim() || '/ws';
+  const trimmed = String(pathOrUrl || '/ws').trim().replace(/\?+$/, '') || '/ws';
   let baseWsUrl: string;
 
   if (/^wss?:\/\//i.test(trimmed)) {
@@ -80,17 +125,10 @@ export function resolveWsUrl(
   } else if (/^https?:\/\//i.test(trimmed)) {
     baseWsUrl = trimmed.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
   } else {
-    const normalizedPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+    const normalizedPath = `/${trimmed.replace(/^\/+/, '')}`;
     const origin = getAppServerOrigin();
-    if (origin) {
-      const wsOrigin = origin.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
-      baseWsUrl = `${wsOrigin}${normalizedPath}`;
-    } else if (typeof window !== 'undefined' && window.location?.host) {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      baseWsUrl = `${proto}//${window.location.host}${normalizedPath}`;
-    } else {
-      baseWsUrl = `ws://localhost:3000${normalizedPath}`;
-    }
+    const wsOrigin = origin.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+    baseWsUrl = `${wsOrigin}${normalizedPath}`;
   }
 
   if (!queryParams) return baseWsUrl;
@@ -105,6 +143,61 @@ export function resolveWsUrl(
   } catch {
     return baseWsUrl;
   }
+}
+
+export function isKnownServerReachable(maxAgeMs = 90_000): boolean {
+  return lastServerReachableAt > 0 && Date.now() - lastServerReachableAt <= maxAgeMs;
+}
+
+export function notifyServerReachable(reachable: boolean): void {
+  if (reachable) {
+    lastServerReachableAt = Date.now();
+  }
+  if (typeof window !== 'undefined' && lastNotifiedOnlineState !== reachable) {
+    lastNotifiedOnlineState = reachable;
+    try {
+      window.dispatchEvent(
+        new CustomEvent('marea:connection-state', { detail: { online: reachable } })
+      );
+    } catch {
+      // Ignore event dispatch errors in restricted runtimes
+    }
+  }
+}
+
+export async function probeServerHealth(timeoutMs = 2800): Promise<boolean> {
+  if (inflightHealthProbe) return inflightHealthProbe;
+
+  inflightHealthProbe = (async () => {
+    const controller = new AbortController();
+    const timerId =
+      typeof globalThis.setTimeout === 'function'
+        ? globalThis.setTimeout(() => controller.abort(), Math.max(800, timeoutMs))
+        : null;
+    try {
+      const res = await fetch(resolveApiUrl('/api/health'), {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      const parsed = await readJsonSafe<{ ok?: boolean }>(res);
+      const reachable = Boolean(res.ok && parsed.ok && parsed.data?.ok !== false);
+      if (reachable) {
+        notifyServerReachable(true);
+      }
+      return reachable;
+    } catch {
+      return false;
+    } finally {
+      if (timerId !== null && typeof globalThis.clearTimeout === 'function') {
+        globalThis.clearTimeout(timerId);
+      }
+      inflightHealthProbe = null;
+    }
+  })();
+
+  return inflightHealthProbe;
 }
 
 /**
@@ -159,6 +252,9 @@ export async function readJsonSafe<T = Record<string, unknown>>(
 
   try {
     const parsed = JSON.parse(trimmed) as T;
+    if (res.ok) {
+      notifyServerReachable(true);
+    }
     return {
       ok: res.ok,
       status: res.status,
