@@ -155,8 +155,8 @@ const DEFAULT_ROOMS: Array<{ id: string; name: string }> = [
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Titan-Client, X-Titan-Channel',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS, PUT, DELETE',
+  'Access-Control-Allow-Headers': '*',
   'Access-Control-Max-Age': '86400',
 };
 
@@ -329,11 +329,29 @@ function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string,
   return new Response(JSON.stringify(data), {
     status,
     headers: {
-      'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      ...CORS_HEADERS,
       ...(extraHeaders || {}),
+      'Content-Type': 'application/json; charset=utf-8',
+      ...CORS_HEADERS,
     },
+  });
+}
+
+function withCors(response: Response): Response {
+  // Preserve WebSocket 101 upgrade responses untouched
+  if (response.status === 101 || (response as Response & { webSocket?: unknown }).webSocket) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(CORS_HEADERS)) {
+    headers.set(key, value);
+  }
+  const isNullBodyStatus =
+    response.status === 204 || response.status === 205 || response.status === 304;
+  return new Response(isNullBodyStatus ? null : response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
   });
 }
 
@@ -753,8 +771,42 @@ async function handleStatelessRoutes(request: Request, env: Env, url: URL): Prom
   const path = url.pathname;
   const ip = getRequestIp(request);
 
-  if (path === '/api/health' && request.method === 'GET') {
-    return jsonResponse({ ok: true, serverTime: Date.now(), runtime: 'cloudflare-workers' });
+  if (path === '/api/health' && (request.method === 'GET' || request.method === 'HEAD')) {
+    if (request.method === 'HEAD') {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          ...CORS_HEADERS,
+        },
+      });
+    }
+    return jsonResponse({
+      ok: true,
+      status: 'healthy',
+      serverTime: Date.now(),
+      runtime: 'cloudflare-workers',
+    });
+  }
+
+  if ((path === '/api' || path === '/api/') && (request.method === 'GET' || request.method === 'HEAD')) {
+    if (request.method === 'HEAD') {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          ...CORS_HEADERS,
+        },
+      });
+    }
+    return jsonResponse({
+      ok: true,
+      service: 'marea-mutante-api',
+      health: '/api/health',
+      serverTime: Date.now(),
+    });
   }
 
   // TITAN Proxy
@@ -1284,48 +1336,54 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    const url = new URL(request.url);
-    const path = url.pathname;
+    try {
+      const url = new URL(request.url);
+      const path = url.pathname;
 
-    // 1. WebSocket routes (/ws or /ws/rooms)
-    if (path === '/ws' || path === '/ws/rooms' || path.startsWith('/ws/')) {
-      const upgrade = (request.headers.get('upgrade') || '').toLowerCase();
-      if (upgrade !== 'websocket') {
-        return jsonResponse({ ok: false, error: 'Se requiere conexión WebSocket' }, 426);
-      }
-      const id = env.MAREA_DO.idFromName('global');
-      const stub = env.MAREA_DO.get(id);
-      return stub.fetch(request);
-    }
-
-    // 2. Stateless API routes (health, Gemini AI, TITAN proxy)
-    if (path.startsWith('/api/')) {
-      const statelessRes = await handleStatelessRoutes(request, env, url);
-      if (statelessRes) return statelessRes;
-
-      // 3. Stateful API routes (rooms, accounts, cloud save, leaderboard, bre-b) -> Durable Object
-      const statefulPrefixes = [
-        '/api/rooms',
-        '/api/auth/',
-        '/api/leaderboard',
-        '/api/breb/',
-        '/api/donations',
-        '/api/dev/breb/',
-      ];
-      if (statefulPrefixes.some((p) => path === p || path.startsWith(p))) {
+      // 1. WebSocket routes (/ws or /ws/rooms)
+      if (path === '/ws' || path === '/ws/rooms' || path.startsWith('/ws/')) {
+        const upgrade = (request.headers.get('upgrade') || '').toLowerCase();
+        if (upgrade !== 'websocket') {
+          return jsonResponse({ ok: false, error: 'Se requiere conexión WebSocket' }, 426);
+        }
         const id = env.MAREA_DO.idFromName('global');
         const stub = env.MAREA_DO.get(id);
-        return stub.fetch(request);
+        return withCors(await stub.fetch(request));
       }
 
-      return jsonResponse({ ok: false, error: 'Ruta API no encontrada' }, 404);
-    }
+      // 2. Stateless API routes (health, Gemini AI, TITAN proxy)
+      if (path === '/api' || path.startsWith('/api/')) {
+        const statelessRes = await handleStatelessRoutes(request, env, url);
+        if (statelessRes) return withCors(statelessRes);
 
-    // 4. Static Assets + SPA Fallback
-    if (env.ASSETS) {
-      return env.ASSETS.fetch(request);
+        // 3. Stateful API routes (rooms, accounts, cloud save, leaderboard, bre-b) -> Durable Object
+        const statefulPrefixes = [
+          '/api/rooms',
+          '/api/auth/',
+          '/api/leaderboard',
+          '/api/breb/',
+          '/api/donations',
+          '/api/dev/breb/',
+        ];
+        if (statefulPrefixes.some((p) => path === p || path.startsWith(p))) {
+          const id = env.MAREA_DO.idFromName('global');
+          const stub = env.MAREA_DO.get(id);
+          return withCors(await stub.fetch(request));
+        }
+
+        return jsonResponse({ ok: false, error: 'Ruta API no encontrada' }, 404);
+      }
+
+      // 4. Static Assets + SPA Fallback
+      if (env.ASSETS) {
+        const assetRes = await env.ASSETS.fetch(request);
+        return withCors(assetRes);
+      }
+      return jsonResponse({ ok: false, error: 'Asset binding not configured' }, 404);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error interno del Worker';
+      return jsonResponse({ ok: false, error: message }, 500);
     }
-    return jsonResponse({ ok: false, error: 'Asset binding not configured' }, 404);
   },
 };
 
@@ -2058,10 +2116,20 @@ export class MareaServerDO {
   // -------------------------------------------------------------------------
 
   async fetch(request: Request): Promise<Response> {
-    this.ensureHydrated();
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
+
+    try {
+      return await this.handleHttpOrWsFetch(request);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error interno del servidor de salas';
+      return jsonResponse({ ok: false, error: message }, 500);
+    }
+  }
+
+  private async handleHttpOrWsFetch(request: Request): Promise<Response> {
+    this.ensureHydrated();
 
     const url = new URL(request.url);
     const path = url.pathname;
