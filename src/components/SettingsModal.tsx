@@ -1,6 +1,7 @@
-import { Check, Gamepad2, Globe, Maximize2, Minimize2, MonitorSmartphone, RotateCcw, Sliders, Volume2, VolumeX, X } from 'lucide-react';
+import { Check, Gamepad2, Globe, Lock, Maximize2, Minimize2, MonitorSmartphone, RotateCcw, Sliders, Volume2, VolumeX, X } from 'lucide-react';
 import { DEFAULT_GAME_SETTINGS } from '../game/constants';
 import { UPCOMING_LANGUAGES, t, type SupportedLanguage } from '../game/i18n';
+import { computeProgressiveMonsterGate } from '../game/islandEcology';
 import { pickCreatorSupportPrompt } from '../game/supportPrompts';
 import type { GameSettings, PersistentState } from '../game/types';
 import { CustomSelect } from './CustomSelect';
@@ -480,6 +481,32 @@ export function SettingsModal({
                 {settings.showPerfHud ? 'ON' : 'OFF'}
               </span>
             </button>
+
+            {(() => {
+              const monsterGate = computeProgressiveMonsterGate({
+                playerLevel: state?.level || 1,
+                dayCount: state?.dayCount || 1,
+                raftLevel: state?.raft?.level || 1,
+              });
+              return (
+                <div className="w-full rounded-xl bg-[#071522] border border-[#22476a] px-3 py-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-start gap-2 text-left min-w-0">
+                    <Lock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-100">
+                        Control Progresivo de Monstruos (Automático)
+                      </div>
+                      <div className="text-[11px] text-slate-400 leading-snug">
+                        Escala según tu nivel ({state?.level || 1}), barco y días de travesía. Bloqueado para proteger el equilibrio del mundo.
+                      </div>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold bg-amber-500/20 border border-amber-400/45 text-amber-200 shrink-0 whitespace-nowrap">
+                    N{monsterGate.tier} · {monsterGate.label}
+                  </span>
+                </div>
+              );
+            })()}
           </div>
 
           <SaveRecoverySection

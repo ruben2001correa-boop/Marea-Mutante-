@@ -9,11 +9,13 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
   const titanBridgeUrl = (env.VITE_TITAN_BRIDGE_URL || process.env.VITE_TITAN_BRIDGE_URL || '').trim();
   const titanBridgeToken = (env.VITE_TITAN_BRIDGE_TOKEN || process.env.VITE_TITAN_BRIDGE_TOKEN || '').trim();
+  const appServerUrl = (env.VITE_APP_SERVER_URL || process.env.VITE_APP_SERVER_URL || '').trim();
 
   return {
     define: {
       'import.meta.env.VITE_TITAN_BRIDGE_URL': JSON.stringify(titanBridgeUrl),
       'import.meta.env.VITE_TITAN_BRIDGE_TOKEN': JSON.stringify(titanBridgeToken),
+      'import.meta.env.VITE_APP_SERVER_URL': JSON.stringify(appServerUrl),
     },
     plugins: [
       react(),
@@ -69,18 +71,18 @@ export default defineConfig(({ mode }) => {
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//, /\/api\//, /^\/ws\//, /\.mp4$/i],
+          navigateFallbackDenylist: [/^\/api\//, /\/api\//, /^\/ws(?:\/|$)/, /\.mp4$/i],
           runtimeCaching: [
             {
               urlPattern: /\.mp4$/i,
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /^\/api\/.*/i,
+              urlPattern: /\/api\/.*/i,
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /^\/api\/.*/i,
+              urlPattern: /\/api\/.*/i,
               method: 'POST',
               handler: 'NetworkOnly',
             },

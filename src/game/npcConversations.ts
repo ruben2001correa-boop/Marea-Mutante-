@@ -1,7 +1,11 @@
 import { SURVIVORS_CATALOG } from './destinyTree';
 import { MOOD_META, createInitialVitals, shiftPlayerMood } from './needsAndPsychology';
-import { readJsonSafe } from './netUtils';
+import { readJsonSafe, resolveApiUrl } from './netUtils';
 import { getPressDialogueHooks } from './pressEngine';
+import {
+  computeNpcProyectoNPersonality,
+  type NpcProyectoNPersonality,
+} from './proyectoNDna';
 import { npcFallbackReplyCache, safeSubsystemRun } from './runtimeCache';
 import type {
   EmotionalMood,
@@ -186,6 +190,8 @@ export interface NpcConversationSession {
   aiError?: string | null;
   npcAnimState?: NpcAnimState;
   npcActivityLabel?: string;
+  proyectoNPersonality?: NpcProyectoNPersonality;
+  spaceKind?: string;
 }
 
 export interface WorldDialogueContext {
@@ -199,6 +205,10 @@ export interface WorldDialogueContext {
   islandCulture?: string;
   npcAnimState?: NpcAnimState;
   npcActivityLabel?: string;
+  npcRoleLabel?: string;
+  spaceKind?: string;
+  worldSeed?: number;
+  proyectoNPersonality?: NpcProyectoNPersonality;
   npcLiveStatesSummary?: Array<{
     name: string;
     animState: NpcAnimState;
@@ -1291,16 +1301,30 @@ export function startNpcConversation(
   const svDef = SURVIVORS_CATALOG.find((s) => s.id === npcId);
   const wNpc = world?.worldNpc;
   const npcName = overrideName || wNpc?.name || svDef?.name || 'Aldeano Costero';
-  const npcRole = wNpc?.title || svDef?.role || 'Habitante de Puerto Libre';
-  const npcColor = wNpc?.color || svDef?.color || '#38bdf8';
+  const npcRole = world?.npcRoleLabel || wNpc?.title || svDef?.role || 'Habitante de Puerto Libre';
+  const npcColor = wNpc?.color || svDef?.color || world?.proyectoNPersonality?.auraColor || '#38bdf8';
   const moodKey = wNpc ? wNpc.role : npcId;
+  const personality =
+    world?.proyectoNPersonality ||
+    computeNpcProyectoNPersonality({
+      npcId,
+      role: wNpc?.role || (world?.spaceKind ? 'ciudadano' : npcId),
+      spaceKind: world?.spaceKind || (world?.islandName ? 'pueblo' : 'barco'),
+      worldSeed: world?.worldSeed ?? 0,
+    });
 
   const npcMood = getNpcMoodState(state, npcId);
   const topic = pick(TOPIC_TEMPLATES);
-  const greeting =
+  const baseGreeting =
     wNpc && Math.random() < 0.65
       ? `[${MOOD_META[npcMood.mood]?.shortLabel || 'Sereno'}] «${wNpc.greeting}»`
-      : buildContextualGreeting(moodKey, npcName, npcMood.mood, state, world);
+      : world?.spaceKind
+        ? `[${personality.traitLabel}] ${personality.greetingPrefix} Aquí en ${world.islandName || 'este distrito'} (${npcRole}) te escucho.`
+        : buildContextualGreeting(moodKey, npcName, npcMood.mood, state, world);
+  const greeting =
+    !world?.spaceKind && Math.random() < 0.35
+      ? `${personality.greetingPrefix} ${baseGreeting}`
+      : baseGreeting;
   const choices = withVegaSecretOption(topic.buildChoices(npcName, npcMood.mood, state, npcId), npcId, state);
 
   return {
@@ -1329,6 +1353,8 @@ export function startNpcConversation(
     aiError: null,
     npcAnimState: world?.npcAnimState || 'interacting',
     npcActivityLabel: world?.npcActivityLabel || 'Interactuando contigo',
+    proyectoNPersonality: personality,
+    spaceKind: world?.spaceKind,
   };
 }
 
@@ -1746,7 +1772,7 @@ export async function requestAiNpcTurn(
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 24000);
   try {
-    const res = await fetch('/api/ai/npc-chat', {
+    const res = await fetch(resolveApiUrl('/api/ai/npc-chat'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
@@ -2062,7 +2088,9 @@ export function generateLocalAiFallbackTurn(
       session.transcript.filter((t) => t.speaker === 'player').slice(-1)[0]?.text || '';
 
     const askedInventory = PLAYER_ASKED_INVENTORY_REGEX.test(low);
-    const flourish = pickPersonaFlourish(session.npcId, state, session.turn, rawMsg.length);
+    const dnaPers = session.proyectoNPersonality;
+    const baseFlourish = pickPersonaFlourish(session.npcId, state, session.turn, rawMsg.length);
+    const flourish = baseFlourish || (dnaPers && dnaPers.idleBarks.length > 0 ? `(${dnaPers.idleBarks[session.turn % dnaPers.idleBarks.length]})` : '');
     const where =
       worldContext.islandName || (worldContext.dangerousWater ? 'aguas peligrosas' : 'mar abierto');
     const isVegaSpouse = session.npcId === 'vega' && Boolean(state.vegaMarried);
@@ -2345,7 +2373,7 @@ export async function requestAiAmbientBanter(
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 20000);
   try {
-    const res = await fetch('/api/ai/ambient-banter', {
+    const res = await fetch(resolveApiUrl('/api/ai/ambient-banter'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
@@ -2430,7 +2458,7 @@ export async function requestAiDeathRoast(telemetry: DeathRoastTelemetry): Promi
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 16000);
   try {
-    const res = await fetch('/api/ai/death-roast', {
+    const res = await fetch(resolveApiUrl('/api/ai/death-roast'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,

@@ -1,7 +1,7 @@
 import { CloudDownload, CloudUpload, LogIn, LogOut, ShieldAlert, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { COUNTRY_OPTIONS } from '../game/socialAndKingdoms';
-import { readJsonSafe } from '../game/netUtils';
+import { readJsonSafe, resolveApiUrl } from '../game/netUtils';
 import type { PersistentState } from '../game/types';
 import { CustomSelect } from './CustomSelect';
 
@@ -63,7 +63,7 @@ export function AccountModal({
     if (!open || !token) return;
     let cancelled = false;
     setLoading(true);
-    fetch('/api/auth/me', {
+    fetch(resolveApiUrl('/api/auth/me'), {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then(async (r) => {
@@ -130,7 +130,7 @@ export function AccountModal({
             }
           : { username, password };
 
-      const res = await fetch(endpoint, {
+      const res = await fetch(resolveApiUrl(endpoint), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bodyPayload),
@@ -172,7 +172,7 @@ export function AccountModal({
     setStatusMsg(null);
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/profile', {
+      const res = await fetch(resolveApiUrl('/api/auth/profile'), {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -203,7 +203,7 @@ export function AccountModal({
     setStatusMsg(null);
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/save-cloud', {
+      const res = await fetch(resolveApiUrl('/api/auth/save-cloud'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -233,7 +233,7 @@ export function AccountModal({
     setStatusMsg(null);
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/load-cloud', {
+      const res = await fetch(resolveApiUrl('/api/auth/load-cloud'), {
         headers: { Authorization: `Bearer ${token}` },
       });
       const parsed = await readJsonSafe<{ saveData?: Record<string, unknown>; error?: string }>(res);
@@ -254,7 +254,7 @@ export function AccountModal({
 
   const handleLogout = async () => {
     if (token) {
-      await fetch('/api/auth/logout', {
+      await fetch(resolveApiUrl('/api/auth/logout'), {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       }).catch(() => {});
@@ -270,7 +270,7 @@ export function AccountModal({
     setErrorMsg(null);
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/account', {
+      const res = await fetch(resolveApiUrl('/api/auth/account'), {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });

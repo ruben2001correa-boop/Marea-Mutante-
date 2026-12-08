@@ -1537,6 +1537,7 @@ async function startServer() {
           }
         }
         if (!targetSock || !targetPlayer) return;
+        if ((currentPlayer.instanceId || '') !== (targetPlayer.instanceId || '')) return;
 
         // Friendly fire guard (same room clan ID or matching non-empty clan tag)
         const sameClan =
@@ -2864,7 +2865,7 @@ async function startServer() {
     try {
       const host = request.headers.host || 'localhost';
       const reqUrl = new URL(request.url || '/', `http://${host}`);
-      if (reqUrl.pathname === '/ws/rooms') {
+      if (reqUrl.pathname === '/ws/rooms' || reqUrl.pathname === '/ws') {
         if (roomWss.clients.size >= MAX_TOTAL_WS_CLIENTS) {
           socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
           socket.destroy();

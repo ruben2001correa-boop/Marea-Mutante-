@@ -190,6 +190,142 @@ export function resolveIslandCreatureDna(params: {
   });
 }
 
+export interface ProgressiveMonsterGate {
+  tier: 1 | 2 | 3 | 4 | 5;
+  label: string;
+  allowIslandMonsters: boolean;
+  allowShark: boolean;
+  allowLeviathanBaby: boolean;
+  allowLeviathanAdult: boolean;
+  allowLeviathanElder: boolean;
+  allowMidAbyss: boolean;
+  allowDeepAbyss: boolean;
+  allowElderAbyss: boolean;
+  maxSeaMonsters: number;
+  maxPerIslandMonsters: number;
+}
+
+export function computeProgressiveMonsterGate(params: {
+  playerLevel: number;
+  dayCount: number;
+  raftLevel: number;
+}): ProgressiveMonsterGate {
+  const lv = Math.max(1, Math.floor(params.playerLevel || 1));
+  const day = Math.max(1, Math.floor(params.dayCount || 1));
+  const raftLv = Math.max(1, Math.floor(params.raftLevel || 1));
+  const score = lv + (raftLv - 1) * 1.35 + (day - 1) * 0.45;
+
+  if (lv <= 2 && day <= 2 && raftLv <= 2) {
+    return {
+      tier: 1,
+      label: 'Marea Inicial',
+      allowIslandMonsters: false,
+      allowShark: false,
+      allowLeviathanBaby: false,
+      allowLeviathanAdult: false,
+      allowLeviathanElder: false,
+      allowMidAbyss: false,
+      allowDeepAbyss: false,
+      allowElderAbyss: false,
+      maxSeaMonsters: 2,
+      maxPerIslandMonsters: 0,
+    };
+  }
+  if (score < 7.2) {
+    return {
+      tier: 2,
+      label: 'Aguas Costeras',
+      allowIslandMonsters: true,
+      allowShark: true,
+      allowLeviathanBaby: lv >= 3 || day >= 3,
+      allowLeviathanAdult: false,
+      allowLeviathanElder: false,
+      allowMidAbyss: false,
+      allowDeepAbyss: false,
+      allowElderAbyss: false,
+      maxSeaMonsters: 3,
+      maxPerIslandMonsters: 1,
+    };
+  }
+  if (score < 12.0) {
+    return {
+      tier: 3,
+      label: 'Rutas Abiertas',
+      allowIslandMonsters: true,
+      allowShark: true,
+      allowLeviathanBaby: true,
+      allowLeviathanAdult: false,
+      allowLeviathanElder: false,
+      allowMidAbyss: true,
+      allowDeepAbyss: false,
+      allowElderAbyss: false,
+      maxSeaMonsters: 4,
+      maxPerIslandMonsters: 2,
+    };
+  }
+  if (score < 18.0) {
+    return {
+      tier: 4,
+      label: 'Mar de Bestias',
+      allowIslandMonsters: true,
+      allowShark: true,
+      allowLeviathanBaby: true,
+      allowLeviathanAdult: true,
+      allowLeviathanElder: false,
+      allowMidAbyss: true,
+      allowDeepAbyss: true,
+      allowElderAbyss: false,
+      maxSeaMonsters: 5,
+      maxPerIslandMonsters: 2,
+    };
+  }
+  return {
+    tier: 5,
+    label: 'Dominio del Rey del Mar',
+    allowIslandMonsters: true,
+    allowShark: true,
+    allowLeviathanBaby: true,
+    allowLeviathanAdult: true,
+    allowLeviathanElder: true,
+    allowMidAbyss: true,
+    allowDeepAbyss: true,
+    allowElderAbyss: true,
+    maxSeaMonsters: 6,
+    maxPerIslandMonsters: 3,
+  };
+}
+
+export function isMonsterAllowedByGate(kind: EnemyKind, gate: ProgressiveMonsterGate): boolean {
+  if (!gate.allowIslandMonsters && isProceduralIslandMonsterKind(kind)) return false;
+  if (kind === 'dna_chimera') return gate.tier >= 4;
+  if (kind === 'abysmal_knight') return gate.allowDeepAbyss;
+  if (kind === 'jungle_hydra' || kind === 'sand_basilisk') return gate.tier >= 3;
+  if (kind === 'magma_golem' || kind === 'frost_yeti') return gate.tier >= 2;
+  if (kind === 'island_raptor') return gate.allowIslandMonsters;
+  if (kind === 'shark') return gate.allowShark;
+  if (kind === 'leviathan_baby') return gate.allowLeviathanBaby;
+  if (kind === 'leviathan_adult' || kind === 'leviathan') return gate.allowLeviathanAdult;
+  if (kind === 'leviathan_elder') return gate.allowLeviathanElder;
+  if (kind === 'kraken' || kind === 'abysmal_eel' || kind === 'abysmal_siren') return gate.allowMidAbyss;
+  if (
+    kind === 'abysmal_warden' ||
+    kind === 'abysmal_golem' ||
+    kind === 'abysmal_angler'
+  ) {
+    return gate.allowDeepAbyss;
+  }
+  if (
+    kind === 'abysmal_sovereign' ||
+    kind === 'abysmal_empress' ||
+    kind === 'abysmal_behemoth' ||
+    kind === 'abysmal_hydra' ||
+    kind === 'abysmal_necromancer'
+  ) {
+    return gate.allowElderAbyss;
+  }
+  return true;
+}
+
 export class IslandEcologyDirector {
   private nextAnimalAt = new Map<string, number>();
   private nextMonsterAt = new Map<string, number>();
@@ -224,6 +360,8 @@ export class IslandEcologyDirector {
       worldSeed: number;
       elapsedSeconds: number;
       dayCount: number;
+      playerLevel?: number;
+      raftLevel?: number;
       islands: IslandEntity[];
       animals: AnimalEntity[];
       enemies: EnemyEntity[];
@@ -270,6 +408,11 @@ export class IslandEcologyDirector {
 
     const activeRangeSq = 1450 * 1450;
     const isDay1Grace = ctx.dayCount <= 1 && ctx.elapsedSeconds < 75;
+    const monsterGate = computeProgressiveMonsterGate({
+      playerLevel: ctx.playerLevel ?? 1,
+      dayCount: ctx.dayCount,
+      raftLevel: ctx.raftLevel ?? 1,
+    });
 
     for (let i = 0; i < ctx.islands.length; i++) {
       const isl = ctx.islands[i];
@@ -336,14 +479,16 @@ export class IslandEcologyDirector {
         }
       }
 
-      // 2) Unique Island Monster Respawn Check (strict per-island cap + cooldown)
+      // 2) Unique Island Monster Respawn Check (strict progressive level + per-island cap + cooldown)
       const curMon = this.monsterCounts.get(isl.id) || 0;
+      const progressiveIslandCap = Math.min(eco.maxMonsters, monsterGate.maxPerIslandMonsters);
       if (
         !isDay1Grace &&
         !isl.isSafeZone &&
-        eco.maxMonsters > 0 &&
+        monsterGate.allowIslandMonsters &&
+        progressiveIslandCap > 0 &&
         eco.monsterPool.length > 0 &&
-        curMon < eco.maxMonsters &&
+        curMon < progressiveIslandCap &&
         ctx.enemies.length < globalMonstersCap
       ) {
         const nextMonReady = this.nextMonsterAt.get(isl.id);
@@ -353,7 +498,10 @@ export class IslandEcologyDirector {
           this.nextMonsterAt.set(isl.id, ctx.nowMs + cooldownMs * 1.15);
           const seq = this.bumpSeq(isl.id);
           const salt = ((ctx.nowMs / 130) | 0) ^ (seq * 104729);
-          const kind = eco.monsterPool[Math.abs(salt) % eco.monsterPool.length];
+          const rawKind = eco.monsterPool[Math.abs(salt) % eco.monsterPool.length];
+          const kind: EnemyKind = isMonsterAllowedByGate(rawKind, monsterGate)
+            ? rawKind
+            : 'island_raptor';
           const ang = ((Math.abs(salt) * 0.381966) % 1) * Math.PI * 2;
           const dist = (0.28 + ((Math.abs(salt * 17) % 38) / 100)) * isl.radius;
           const syncId = `ren_${isl.id}_mon_${seq}_${(Math.abs(salt) % 997).toString(36)}`;

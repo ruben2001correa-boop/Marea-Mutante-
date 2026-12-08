@@ -12,7 +12,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { readJsonSafe } from '../game/netUtils';
+import { readJsonSafe, resolveApiUrl } from '../game/netUtils';
 
 export interface BrebRewardPayload {
   oro?: number;
@@ -139,7 +139,7 @@ export function DonationModal({
       if (!playerProfileId) return;
       if (!silent) setClaiming(true);
       try {
-        const res = await fetch('/api/breb/claim-approved', {
+        const res = await fetch(resolveApiUrl('/api/breb/claim-approved'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ playerProfileId }),
@@ -192,7 +192,7 @@ export function DonationModal({
     setLoading(true);
     try {
       const res = await fetch(
-        `/api/breb/config?playerProfileId=${encodeURIComponent(playerProfileId || '')}`,
+        resolveApiUrl(`/api/breb/config?playerProfileId=${encodeURIComponent(playerProfileId || '')}`),
         { cache: 'no-store' }
       );
       const parsed = await readJsonSafe<{
@@ -228,7 +228,7 @@ export function DonationModal({
     setDevLoading(true);
     setDevMsg(null);
     try {
-      const res = await fetch('/api/dev/breb/requests', {
+      const res = await fetch(resolveApiUrl('/api/dev/breb/requests'), {
         headers: { Authorization: `Bearer ${token}` },
         cache: 'no-store',
       });
@@ -289,7 +289,7 @@ export function DonationModal({
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/breb/submit', {
+      const res = await fetch(resolveApiUrl('/api/breb/submit'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -333,7 +333,7 @@ export function DonationModal({
     }
     setDevLoading(true);
     try {
-      const res = await fetch('/api/dev/breb/auth', {
+      const res = await fetch(resolveApiUrl('/api/dev/breb/auth'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ passkey: devPasskey }),
@@ -363,7 +363,7 @@ export function DonationModal({
     setDevLoading(true);
     setDevMsg(null);
     try {
-      const res = await fetch('/api/dev/breb/decide', {
+      const res = await fetch(resolveApiUrl('/api/dev/breb/decide'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

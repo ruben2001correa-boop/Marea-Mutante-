@@ -98,6 +98,15 @@ export function NpcChatModal({
                 <span className="font-mono-num text-[10px] text-amber-300 font-bold">
                   Afinidad {npcMood.affinity >= 0 ? `+${npcMood.affinity}` : npcMood.affinity}
                 </span>
+                {session.proyectoNPersonality && (
+                  <span
+                    className="px-2 py-0.5 rounded-md border text-[10px] font-bold bg-[#071625] text-slate-100"
+                    style={{ borderColor: session.proyectoNPersonality.auraColor }}
+                    title={`Proyecto N · ${session.proyectoNPersonality.dnaCode} (${session.proyectoNPersonality.speechQuirk})`}
+                  >
+                    🧬 {session.proyectoNPersonality.traitLabel}
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-slate-300 truncate">
                 {session.npcRole} · {npcMood.reason}

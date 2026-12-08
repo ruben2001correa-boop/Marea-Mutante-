@@ -456,3 +456,186 @@ export function shiftHexColor(
   HUE_SHIFT_CACHE.set(cacheKey, out);
   return out;
 }
+
+export type NpcPersonalityTemperament =
+  | 'valiente'
+  | 'cauteloso'
+  | 'jovial'
+  | 'melancolico'
+  | 'astuto'
+  | 'disciplinado'
+  | 'locuaz';
+
+export type NpcPersonalityBehavior = 'patrol' | 'ponder' | 'social' | 'vigilant';
+
+export interface NpcProyectoNPersonality {
+  dnaCode: string;
+  temperament: NpcPersonalityTemperament;
+  traitLabel: string;
+  auraColor: string;
+  speechQuirk: string;
+  behaviorStyle: NpcPersonalityBehavior;
+  greetingPrefix: string;
+  idleBarks: string[];
+  speedFactor: number;
+}
+
+const TEMPERAMENT_META: Record<
+  NpcPersonalityTemperament,
+  {
+    traitLabel: string;
+    auraColor: string;
+    speechQuirk: string;
+    behaviorStyle: NpcPersonalityBehavior;
+    greetingPrefix: string;
+    speedFactor: number;
+  }
+> = {
+  valiente: {
+    traitLabel: 'Temple Intrépido',
+    auraColor: '#fb7185',
+    speechQuirk: 'habla con firmeza y espíritu de aventura',
+    behaviorStyle: 'patrol',
+    greetingPrefix: '¡Firme en la brecha!',
+    speedFactor: 1.08,
+  },
+  cauteloso: {
+    traitLabel: 'Ojo Prudente',
+    auraColor: '#38bdf8',
+    speechQuirk: 'calcula riesgos y vigila las esquinas',
+    behaviorStyle: 'vigilant',
+    greetingPrefix: 'Ojos abiertos, capitán.',
+    speedFactor: 0.9,
+  },
+  jovial: {
+    traitLabel: 'Brisa Alegre',
+    auraColor: '#fbbf24',
+    speechQuirk: 'suelta risas francas y bromas marineras',
+    behaviorStyle: 'social',
+    greetingPrefix: '¡Ja! ¡Qué buena marea nos trae!',
+    speedFactor: 1.04,
+  },
+  melancolico: {
+    traitLabel: 'Eco del Horizonte',
+    auraColor: '#a78bfa',
+    speechQuirk: 'recuerda viejas travesías con tono sereno',
+    behaviorStyle: 'ponder',
+    greetingPrefix: 'El viento de hoy trae recuerdos...',
+    speedFactor: 0.84,
+  },
+  astuto: {
+    traitLabel: 'Pulso Mercantil',
+    auraColor: '#34d399',
+    speechQuirk: 'mide precios, rutas y oportunidades al vuelo',
+    behaviorStyle: 'social',
+    greetingPrefix: 'Todo tiene valor si sabes mirar.',
+    speedFactor: 1.0,
+  },
+  disciplinado: {
+    traitLabel: 'Guardia Férrea',
+    auraColor: '#60a5fa',
+    speechQuirk: 'mantiene orden, postura y consigna clara',
+    behaviorStyle: 'vigilant',
+    greetingPrefix: 'Posición despejada y en orden.',
+    speedFactor: 0.96,
+  },
+  locuaz: {
+    traitLabel: 'Voz del Muelle',
+    auraColor: '#fb923c',
+    speechQuirk: 'encadena rumores y anécdotas de cada barco',
+    behaviorStyle: 'patrol',
+    greetingPrefix: '¡Oye, escucha lo último que contaron!',
+    speedFactor: 1.1,
+  },
+};
+
+function buildSpaceCoherentBarks(
+  temperament: NpcPersonalityTemperament,
+  role: string,
+  spaceKind: string
+): string[] {
+  if (spaceKind === 'puerto') {
+    return temperament === 'astuto'
+      ? ['Flete limpio, tarifa justa.', 'Revisando manifiestos del muelle.', 'Llegan especias del sur.']
+      : temperament === 'cauteloso'
+        ? ['Vigilen las amarras con esta marea.', 'La niebla no me da buena espina.', 'Nada entra sin revisión.']
+        : ['¡Amarras firmes en el espigón!', 'Buen olor a sal y madera fresca.', '¿Zarpa hoy tu navío, capitán?'];
+  }
+  if (spaceKind === 'reino') {
+    return temperament === 'disciplinado'
+      ? ['Saludo al estandarte real.', 'Patrulla del palacio en turno.', 'Orden absoluto en la plaza.']
+      : ['El reino prospera con rutas seguras.', 'Las campanas anuncian relevo.', 'Un brindis por la corona libre.'];
+  }
+  if (spaceKind === 'imperio') {
+    return temperament === 'valiente'
+      ? ['Ningún pirata rompe estas murallas.', 'Listos para desplegar escuadra.', 'Honor y acero en la ciudadela.']
+      : ['Sello imperial al día.', 'Los mensajeros no paran hoy.', 'Cada distrito rinde cuentas al bastión.'];
+  }
+  if (spaceKind === 'blacksmith') {
+    return ['¡El yunque pide hierro fresco!', 'Templando filos al rojo vivo.', 'Buen acero resiste cualquier Leviatán.'];
+  }
+  if (spaceKind === 'barracks') {
+    return ['Guardia firme, arma limpia.', 'Revisando mapas tácticos.', 'Entrenamiento antes del próximo zarpazo.'];
+  }
+  if (spaceKind === 'market') {
+    return ['¡Oferta del día en provisiones!', 'Fruta fresca y pólvora seca.', 'Cuentas claras conservan la tripulación.'];
+  }
+  if (spaceKind === 'house') {
+    return ['Hogar cálido tras cruzar tormentas.', 'El guiso huele mejor bajo techo.', 'Un respiro antes de volver al mar.'];
+  }
+  if (role === 'guardia') {
+    return ['Todo tranquilo en el perímetro.', 'Mantengan la calma en las calles.', 'Ojos atentos en la puerta.'];
+  }
+  return ['Hoy hay movimiento en la plaza.', 'El mar manda, nosotros respondemos.', 'Buen día para comerciar y reparar.'];
+}
+
+export function computeNpcProyectoNPersonality(params: {
+  npcId: string;
+  role: string;
+  spaceKind?: string;
+  worldSeed?: number;
+}): NpcProyectoNPersonality {
+  const spaceKind = params.spaceKind || 'pueblo';
+  const role = params.role || 'aldeano';
+  const seedNum = typeof params.worldSeed === 'number' && Number.isFinite(params.worldSeed)
+    ? Math.floor(params.worldSeed)
+    : 77;
+  const h0 = fnv1a32(`npc_dna|${seedNum}|${params.npcId}|${role}|${spaceKind}`);
+  const h1 = mix32(h0, 7);
+
+  let pool: NpcPersonalityTemperament[] = [
+    'valiente',
+    'cauteloso',
+    'jovial',
+    'melancolico',
+    'astuto',
+    'disciplinado',
+    'locuaz',
+  ];
+  if (role === 'guardia' || role === 'oficial' || spaceKind === 'barracks') {
+    pool = ['disciplinado', 'valiente', 'cauteloso', 'disciplinado'];
+  } else if (role === 'mercader' || role === 'tabernero' || spaceKind === 'market') {
+    pool = ['astuto', 'jovial', 'locuaz', 'astuto'];
+  } else if (role === 'forjador' || role === 'armero' || spaceKind === 'blacksmith') {
+    pool = ['valiente', 'disciplinado', 'jovial', 'cauteloso'];
+  } else if (role === 'residente' || spaceKind === 'house') {
+    pool = ['jovial', 'melancolico', 'cauteloso', 'locuaz'];
+  }
+
+  const temperament = pool[h1 % pool.length];
+  const meta = TEMPERAMENT_META[temperament];
+  const dnaCode = `PN-NPC-${temperament.slice(0, 3).toUpperCase()}-${h0.toString(16).slice(0, 4).toUpperCase()}`;
+
+  return {
+    dnaCode,
+    temperament,
+    traitLabel: meta.traitLabel,
+    auraColor: meta.auraColor,
+    speechQuirk: meta.speechQuirk,
+    behaviorStyle: meta.behaviorStyle,
+    greetingPrefix: meta.greetingPrefix,
+    idleBarks: buildSpaceCoherentBarks(temperament, role, spaceKind),
+    speedFactor: meta.speedFactor,
+  };
+}
+

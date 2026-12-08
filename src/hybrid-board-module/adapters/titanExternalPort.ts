@@ -1,3 +1,5 @@
+import { resolveApiUrl, resolveWsUrl } from '../../game/netUtils';
+
 export type TitanLinkChannel = 'auto' | 'lan' | 'cloud';
 
 export type TitanPortProtocol = 'bridge-adapter' | 'http-rpc' | 'websocket';
@@ -153,8 +155,9 @@ async function probeViaHttpFetch(config: TitanBridgeConfig): Promise<TitanPortPr
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const t0 = nowMs();
 
+  const targetUrl = url.startsWith('/') ? resolveApiUrl(url) : url;
   try {
-    const res = await fetch(url, {
+    const res = await fetch(targetUrl, {
       method: 'GET',
       headers: buildHeaders(config, false),
       signal: controller.signal,
@@ -201,13 +204,9 @@ async function probeViaWebSocket(config: TitanBridgeConfig): Promise<TitanPortPr
 
   let wsUrl = url;
   if (wsUrl.startsWith('/')) {
-    const proto = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = typeof window !== 'undefined' ? window.location.host : 'localhost:3000';
-    wsUrl = `${proto}//${host}${wsUrl}`;
-  } else if (wsUrl.startsWith('http://')) {
-    wsUrl = `ws://${wsUrl.slice('http://'.length)}`;
-  } else if (wsUrl.startsWith('https://')) {
-    wsUrl = `wss://${wsUrl.slice('https://'.length)}`;
+    wsUrl = resolveWsUrl(wsUrl);
+  } else if (wsUrl.startsWith('http://') || wsUrl.startsWith('https://')) {
+    wsUrl = resolveWsUrl(wsUrl);
   }
 
   const route = inferRouteFromConfig(config);
@@ -409,7 +408,10 @@ export class ExternalTitanGatewayPort implements TitanExternalPort {
     const route = inferRouteFromConfig(this.config);
 
     try {
-      const res = await fetch(this.config.endpointUrl, {
+      const targetUrl = this.config.endpointUrl.startsWith('/')
+        ? resolveApiUrl(this.config.endpointUrl)
+        : this.config.endpointUrl;
+      const res = await fetch(targetUrl, {
         method: 'POST',
         headers: buildHeaders(this.config, true),
         body: JSON.stringify({ operation, payload, channel: this.config.channel, ts: Date.now() }),
@@ -499,7 +501,9 @@ export class ExternalTitanGatewayPort implements TitanExternalPort {
     const route = inferRouteFromConfig(this.config);
 
     try {
-      const base = this.config.endpointUrl;
+      const base = this.config.endpointUrl.startsWith('/')
+        ? resolveApiUrl(this.config.endpointUrl)
+        : this.config.endpointUrl;
       const sep = base.includes('?') ? '&' : '?';
       const query = new URLSearchParams({ resource });
       if (params) {

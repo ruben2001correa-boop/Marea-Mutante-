@@ -1,3 +1,4 @@
+import { resolveApiUrl } from './netUtils';
 import type {
   AcquaintanceState,
   AnimalKind,
@@ -569,7 +570,7 @@ export async function requestAiNewspaperArticles(
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 24000);
   try {
-    const res = await fetch('/api/ai/newspaper', {
+    const res = await fetch(resolveApiUrl('/api/ai/newspaper'), {
       method: 'POST',
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },

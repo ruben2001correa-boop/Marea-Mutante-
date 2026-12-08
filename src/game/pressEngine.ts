@@ -1,5 +1,5 @@
 import { ensureFactionDirectorState, maybeCensorSensitiveArticle } from './factionDirector';
-import { fetchJsonWithTimeout } from './netUtils';
+import { fetchJsonWithTimeout, resolveApiUrl } from './netUtils';
 import { TtlLruCache, safeSubsystemRun } from './runtimeCache';
 import { getMarineWantedLevel, getShipClassName, TITLE_MAP, WORLD_GOV_DECREES } from './socialAndKingdoms';
 import type {
@@ -912,7 +912,7 @@ export async function fetchHybridPressEdition(
   const poster = offlineEdition.posterQuirk || computeBountyPosterProfile(state);
 
   const res = await fetchJsonWithTimeout<ServerPressEditionResponse>(
-    '/api/press/edition',
+    resolveApiUrl('/api/press/edition'),
     {
       method: 'POST',
       cache: 'no-store',

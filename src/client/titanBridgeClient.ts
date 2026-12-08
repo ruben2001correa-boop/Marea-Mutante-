@@ -1,3 +1,4 @@
+import { resolveApiUrl } from '../game/netUtils';
 import type { SyncEnvelope } from '../hybrid-board-module/core/boardTypes';
 import type { HybridSyncState } from '../hybrid-board-module/core/syncState';
 import {
@@ -228,7 +229,7 @@ export async function probeAndSyncTitanBridge(
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 2000);
       try {
-        const res = await fetch(TITAN_PROXY_DISCOVERY_PATH, {
+        const res = await fetch(resolveApiUrl(TITAN_PROXY_DISCOVERY_PATH), {
           method: 'GET',
           headers: {
             Accept: 'application/json, application/titan+json',
@@ -241,7 +242,7 @@ export async function probeAndSyncTitanBridge(
         const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
         if (res.ok && body && validateTitanDiscoveryManifest(body).valid) {
           client.updateConfig({
-            baseUrl: '/api/titan-proxy',
+            baseUrl: resolveApiUrl('/api/titan-proxy'),
             useSameOriginProxy: true,
             discoveryPath: TITAN_PROXY_DISCOVERY_PATH,
             rpcPathOverride: TITAN_PROXY_RPC_PATH,

@@ -1407,6 +1407,7 @@ export function renderTopDownWorld(rc: TopDownRenderContext): void {
   }
 
   for (const rp of rc.remotePlayers || []) {
+    if (rp.instanceId) continue;
     const capInView =
       Math.abs(rp.x - camX) <= cullHalfW + 180 &&
       Math.abs(rp.y - camY) <= cullHalfH + 180;
@@ -5820,7 +5821,7 @@ function drawCrewOnRaft(
   });
 }
 
-function drawTopDownPlayer(
+export function drawTopDownPlayer(
   ctx: CanvasRenderingContext2D,
   pl: PlayerEntity,
   state: PersistentState,

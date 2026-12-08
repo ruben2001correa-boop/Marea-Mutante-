@@ -4,11 +4,13 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  DoorOpen,
   Droplets,
   EyeOff,
   Flame,
   Hand,
   Leaf,
+  LogOut,
   MessageCircle,
   Moon,
   Shield,
@@ -37,6 +39,7 @@ import { PausedDialogueOverlay } from './components/PausedDialogueOverlay';
 import { PerfHudBadge } from './components/PerfHudBadge';
 import { SettingsModal } from './components/SettingsModal';
 import { SlideDrawer, type TradeAction } from './components/SlideDrawer';
+import { TransitionLoadingOverlay } from './components/TransitionLoadingOverlay';
 import { TutorialGuideCard } from './components/TutorialGuideCard';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { WeaponIcon } from './components/WeaponIcon';
@@ -105,7 +108,7 @@ import {
   tryDelegateNpcDialogueToTitan,
   type TitanLinkUiStatus,
 } from './client/titanBridgeClient';
-import { readJsonSafe } from './game/netUtils';
+import { readJsonSafe, resolveApiUrl } from './game/netUtils';
 import {
   ProximityVoiceManager,
   createEmptyProximityVoiceSnapshot,
@@ -115,8 +118,31 @@ import { getCachedDistanceTierInfo, safeSubsystemRun } from './game/runtimeCache
 import { computeProyectoNDna } from './game/proyectoNDna';
 import {
   IslandEcologyDirector,
+  computeProgressiveMonsterGate,
+  isMonsterAllowedByGate,
   isProceduralIslandMonsterKind,
 } from './game/islandEcology';
+import {
+  INITIAL_LOADING_TRANSITION,
+  waitDoubleAnimationFrame,
+  type LoadingTransitionKind,
+  type LoadingTransitionState,
+} from './game/loadingTransition';
+import { renderActiveInstance } from './game/instanceRenderer';
+import {
+  buildInteriorInstance,
+  buildZoneInstance,
+  canStructureOpenInterior,
+  classifyIslandZoneKind,
+  findNearestInstanceInteractTarget,
+  getZoneKindDisplayLabel,
+  resolveInstanceCollisions,
+  stepInstanceNpcs,
+  type ActiveZoneInstance,
+  type InstanceNpcEntity,
+  type InstanceStation,
+  type InteriorInstanceKind,
+} from './game/zoneInstances';
 import {
   AOE_AGES_CATALOG,
   AOE_BUILDINGS_CATALOG,
@@ -856,6 +882,13 @@ export default function App() {
     awardDefeatedAnimalLoot: (a: AnimalEntity) => void;
     finalizeCapturedAnimal: (a: AnimalEntity) => boolean;
     applyRoomWorldClock?: (clock: RoomWorldClockPayload) => void;
+    advanceLoadingTransition?: (
+      seq: number,
+      phase: LoadingTransitionState['phase'],
+      progress: number,
+      subtitle?: string
+    ) => void;
+    finishLoadingTransition?: (seq: number) => void;
   } | null>(null);
   const [pendingDilemmaId, setPendingDilemmaId] = useState<StoryMissionId | null>(null);
   const [npcChatSession, setNpcChatSession] = useState<NpcConversationSession | null>(null);
@@ -900,6 +933,7 @@ export default function App() {
   const [currentIslandId, setCurrentIslandId] = useState<string | null>(null);
   const [currentIslandName, setCurrentIslandName] = useState<string | null>(null);
   const [nearbyVillage, setNearbyVillage] = useState<IslandNode | null>(null);
+  const [nearbyEnterableVillage, setNearbyEnterableVillage] = useState<IslandEntity | null>(null);
   const [nearbyAnimal, setNearbyAnimal] = useState<AnimalEntity | null>(null);
   const [capturePulse, setCapturePulse] = useState<boolean>(false);
   const captureAnimUntilRef = useRef<number>(0);
@@ -909,6 +943,26 @@ export default function App() {
     label: 'Interactuar',
     active: false,
   });
+
+  const [loadingTransition, setLoadingTransition] = useState<LoadingTransitionState>(
+    INITIAL_LOADING_TRANSITION
+  );
+  const loadingTransitionRef = useRef<LoadingTransitionState>(INITIAL_LOADING_TRANSITION);
+  loadingTransitionRef.current = loadingTransition;
+  const transitionSeqRef = useRef<number>(0);
+  const transitionTimeoutRef = useRef<number | null>(null);
+  const pendingRoomJoinTransitionRef = useRef<{ seq: number; roomId: string } | null>(null);
+
+  const activeInstanceRef = useRef<ActiveZoneInstance | null>(null);
+  const [activeInstanceUi, setActiveInstanceUi] = useState<{
+    instanceId: string;
+    title: string;
+    subtitle: string;
+    layer: 'zone' | 'interior';
+    spaceKind: string;
+    isZoneReturn: boolean;
+  } | null>(null);
+  const stationCooldownsRef = useRef<Map<string, number>>(new Map());
 
   const gamepad = useGamepad();
   const gamepadPollRef = useRef(gamepad.pollSnapshot);
@@ -1012,6 +1066,7 @@ export default function App() {
       Boolean(npcChatSession) ||
       Boolean(activeMerchantNpc) ||
       Boolean(selectedBotId) ||
+      loadingTransition.active ||
       dialogueQueue.length > 0);
   const uiOverlayOpenRef = useRef<boolean>(uiOverlayOpen);
   uiOverlayOpenRef.current = uiOverlayOpen;
@@ -1305,6 +1360,7 @@ export default function App() {
       donorSkin: Boolean(sCurr.donorUnlocked && sCurr.donorSkinEnabled),
       hpPct: Math.round((sCurr.hp / Math.max(1, sCurr.maxHp)) * 100),
       barrierActive: barrierActiveRef.current,
+      instanceId: activeInstanceRef.current?.instanceId || '',
     };
   }, []);
 
@@ -1906,12 +1962,132 @@ export default function App() {
       const session = startNpcConversation(npcId, s, overrideName, {
         ...worldCtx,
         worldNpc: nearWnpc || null,
+        worldSeed: activeWorldSeedRef.current,
       });
       setDrawerOpen(false);
       updateNpcChatSession(session);
     },
     [getWorldDialogueCtx, updateNpcChatSession]
   );
+
+  const clearTransitionSafetyTimer = useCallback(() => {
+    if (transitionTimeoutRef.current !== null) {
+      window.clearTimeout(transitionTimeoutRef.current);
+      transitionTimeoutRef.current = null;
+    }
+  }, []);
+
+  const cancelActiveTransition = useCallback(() => {
+    transitionSeqRef.current += 1;
+    pendingRoomJoinTransitionRef.current = null;
+    clearTransitionSafetyTimer();
+    const next = { ...INITIAL_LOADING_TRANSITION };
+    loadingTransitionRef.current = next;
+    setLoadingTransition(next);
+  }, [clearTransitionSafetyTimer]);
+
+  const beginLoadingTransition = useCallback(
+    (opts: {
+      kind: LoadingTransitionKind;
+      title: string;
+      subtitle: string;
+      maxTimeoutMs?: number;
+    }): number => {
+      const seq = transitionSeqRef.current + 1;
+      transitionSeqRef.current = seq;
+      clearTransitionSafetyTimer();
+
+      setDrawerOpen(false);
+      setWorldMapOpen(false);
+      setMultiplayerOpen(false);
+      setHotbarExpanded(false);
+      setActiveMerchantNpc(null);
+      setSelectedBotId(null);
+      updateNpcChatSession(null);
+
+      const next: LoadingTransitionState = {
+        active: true,
+        seq,
+        phase: 'starting',
+        kind: opts.kind,
+        title: opts.title,
+        subtitle: opts.subtitle,
+        progress: 18,
+        startedAt: performance.now(),
+      };
+      loadingTransitionRef.current = next;
+      setLoadingTransition(next);
+
+      const timeoutMs = opts.maxTimeoutMs ?? 5500;
+      transitionTimeoutRef.current = window.setTimeout(() => {
+        if (transitionSeqRef.current !== seq) return;
+        pendingRoomJoinTransitionRef.current = null;
+        transitionTimeoutRef.current = null;
+        const cleared = { ...INITIAL_LOADING_TRANSITION };
+        loadingTransitionRef.current = cleared;
+        setLoadingTransition(cleared);
+        showToast('⚠️ La transición tardó demasiado y fue restaurada automáticamente.');
+      }, timeoutMs);
+
+      return seq;
+    },
+    [clearTransitionSafetyTimer, showToast, updateNpcChatSession]
+  );
+
+  const advanceLoadingTransition = useCallback(
+    (seq: number, phase: LoadingTransitionState['phase'], progress: number, subtitle?: string) => {
+      if (transitionSeqRef.current !== seq) return;
+      setLoadingTransition((prev) => {
+        if (!prev.active || prev.seq !== seq) return prev;
+        const next: LoadingTransitionState = {
+          ...prev,
+          phase,
+          progress: Math.max(prev.progress, Math.min(99, progress)),
+          subtitle: subtitle || prev.subtitle,
+        };
+        loadingTransitionRef.current = next;
+        return next;
+      });
+    },
+    []
+  );
+
+  const finishLoadingTransition = useCallback(
+    (seq: number) => {
+      if (transitionSeqRef.current !== seq) return;
+      clearTransitionSafetyTimer();
+      const cleared = { ...INITIAL_LOADING_TRANSITION };
+      loadingTransitionRef.current = cleared;
+      setLoadingTransition(cleared);
+    },
+    [clearTransitionSafetyTimer]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (transitionTimeoutRef.current !== null) {
+        window.clearTimeout(transitionTimeoutRef.current);
+        transitionTimeoutRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (mode === 'TITLE_MENU') {
+      activeInstanceRef.current = null;
+      setActiveInstanceUi(null);
+      setNearbyEnterableVillage(null);
+      if (loadingTransitionRef.current.active) {
+        cancelActiveTransition();
+      }
+    } else if (
+      mode !== 'PLAYING' &&
+      loadingTransitionRef.current.active &&
+      pendingRoomJoinTransitionRef.current === null
+    ) {
+      cancelActiveTransition();
+    }
+  }, [cancelActiveTransition, mode]);
 
   const handleToggleNpcAiMode = useCallback(() => {
     updateNpcChatSession((prev) =>
@@ -2160,7 +2336,7 @@ export default function App() {
 
       setLeaderboardLoading(true);
       try {
-        const res = await fetch('/api/leaderboard/sync', {
+        const res = await fetch(resolveApiUrl('/api/leaderboard/sync'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -4358,18 +4534,32 @@ export default function App() {
               });
             }
 
-            // Procedural Proyecto N Island Monsters (capped strictly by island faunaIdentity)
+            // Procedural Proyecto N Island Monsters (capped strictly by island faunaIdentity & progressive gate)
+            const monsterGate = computeProgressiveMonsterGate({
+              playerLevel: stateRef.current.level,
+              dayCount: stateRef.current.dayCount,
+              raftLevel: raftRef.current.level,
+            });
+            const allowedIslandMonsters = isl.faunaIdentity
+              ? isl.faunaIdentity.monsterPool.filter((mk) => isMonsterAllowedByGate(mk, monsterGate))
+              : [];
             if (
               !isDay1StarterWindow &&
               !isl.isSafeZone &&
+              monsterGate.allowIslandMonsters &&
+              monsterGate.maxPerIslandMonsters > 0 &&
               isl.faunaIdentity &&
               isl.faunaIdentity.maxMonsters > 0 &&
-              isl.faunaIdentity.monsterPool.length > 0 &&
+              allowedIslandMonsters.length > 0 &&
               enemiesRef.current.length < 28
             ) {
-              const initMonCount = isl.dangerous ? Math.min(2, isl.faunaIdentity.maxMonsters) : 1;
+              const cappedIslandMax = Math.min(
+                isl.faunaIdentity.maxMonsters,
+                monsterGate.maxPerIslandMonsters
+              );
+              const initMonCount = isl.dangerous ? Math.min(2, cappedIslandMax) : 1;
               for (let mi = 0; mi < initMonCount; mi++) {
-                const mKind = isl.faunaIdentity.monsterPool[mi % isl.faunaIdentity.monsterPool.length];
+                const mKind = allowedIslandMonsters[mi % allowedIslandMonsters.length];
                 const mAng = (mi * 2.4 + (isl.points[mi]?.angle || 0.7)) % (Math.PI * 2);
                 const mDist = isl.radius * (0.34 + mi * 0.16);
                 spawnEnemyNear(
@@ -5470,8 +5660,10 @@ export default function App() {
         if (sitHit.alert) showToast(sitHit.alert);
       }
 
+      const myInstIdAoe = activeInstanceRef.current?.instanceId || '';
       const remotePlayersAoe = multiplayerClientRef.current?.getRemotePlayersForRender(0) || [];
       for (const rp of remotePlayersAoe) {
+        if ((rp.instanceId || '') !== myInstIdAoe) continue;
         if (Math.hypot(rp.x - x, rp.y - y) <= finalRadius + 18) {
           if (originInSafe || isPointInSanctuaryOrSafeZone(rp.x, rp.y)) {
             pushPop(rp.x, rp.y - 24, '🕊 Zona Segura', '#34d399');
@@ -6031,8 +6223,10 @@ export default function App() {
         }
       }
 
+      const myInstIdMelee = activeInstanceRef.current?.instanceId || '';
       const remotePlayersMelee = multiplayerClientRef.current?.getRemotePlayersForRender(0) || [];
       for (const rp of remotePlayersMelee) {
+        if ((rp.instanceId || '') !== myInstIdMelee) continue;
         if (Math.hypot(rp.x - hitX, rp.y - hitY) <= reach * 0.72 + 18) {
           if (playerInSafeZone || isPointInSanctuaryOrSafeZone(rp.x, rp.y)) {
             pushPop(rp.x, rp.y - 24, '🕊 Zona Segura', '#34d399');
@@ -8080,10 +8274,371 @@ export default function App() {
     [saveCheckpoint, showToast, syncUi]
   );
 
+  const syncActiveInstanceUi = useCallback((inst: ActiveZoneInstance | null) => {
+    if (!inst) {
+      setActiveInstanceUi(null);
+      return;
+    }
+    setActiveInstanceUi({
+      instanceId: inst.instanceId,
+      title: inst.title,
+      subtitle: inst.subtitle,
+      layer: inst.layer,
+      spaceKind: inst.spaceKind,
+      isZoneReturn: inst.returnAnchor.mode === 'zone',
+    });
+  }, []);
+
+  const enterZoneInstance = useCallback(
+    async (opts: {
+      island: IslandEntity;
+      triggerSource?: 'village' | 'fishing_post' | 'settlement' | 'marine_hq' | 'kingdom';
+    }) => {
+      if (modeRef.current !== 'PLAYING') return;
+      const s = stateRef.current;
+      const pl = playerRef.current;
+      const zoneKind = classifyIslandZoneKind(opts.island, s, opts.triggerSource);
+      const seq = beginLoadingTransition({
+        kind: 'enter_zone',
+        title: `${getZoneKindDisplayLabel(zoneKind)} · ${opts.island.name}`,
+        subtitle: 'Preparando distrito, comercios y habitantes...',
+        maxTimeoutMs: 4200,
+      });
+
+      const signal = { cancelled: false };
+      await waitDoubleAnimationFrame(signal);
+      if (transitionSeqRef.current !== seq || modeRef.current !== 'PLAYING') return;
+
+      advanceLoadingTransition(seq, 'loading', 60, 'Suspendiendo mundo exterior y montando zona...');
+      const inst = buildZoneInstance({
+        island: opts.island,
+        zoneKind,
+        worldSeed: activeWorldSeedRef.current,
+        returnWorldX: pl.x,
+        returnWorldY: pl.y,
+      });
+      activeInstanceRef.current = inst;
+      syncActiveInstanceUi(inst);
+      setNearbyVillage(null);
+      setNearbyEnterableVillage(null);
+      setNearbyAnimal(null);
+      setNearbyWorldNpc(null);
+
+      pl.x = inst.spawnX;
+      pl.y = inst.spawnY;
+      pl.vx = 0;
+      pl.vy = 0;
+      pl.piloting = false;
+      pl.onRaft = false;
+      pl.swimming = false;
+      pl.onIsland = true;
+      camRef.current = { x: pl.x, y: pl.y };
+      setLocationLabel(`🚪 ${inst.title}`);
+
+      if (multiplayerClientRef.current?.isConnectedToRoom()) {
+        multiplayerClientRef.current.sendPlayerState(buildRoomPlayerSnapshot(), true);
+      }
+
+      advanceLoadingTransition(seq, 'finalizing', 92, 'Acomodando habitantes ADN Proyecto N...');
+      await waitDoubleAnimationFrame(signal);
+      if (transitionSeqRef.current !== seq) return;
+      finishLoadingTransition(seq);
+      sfx.pickup(s.sound);
+      showToast(`🚪 Entraste a ${inst.title}`);
+      syncUi();
+    },
+    [
+      advanceLoadingTransition,
+      beginLoadingTransition,
+      buildRoomPlayerSnapshot,
+      finishLoadingTransition,
+      showToast,
+      syncActiveInstanceUi,
+      syncUi,
+    ]
+  );
+
+  const enterInteriorInstance = useCallback(
+    async (opts: {
+      interiorKind: InteriorInstanceKind;
+      buildingLabel: string;
+      islandId: string;
+      islandName: string;
+      biome: string;
+      slotKey: string;
+    }) => {
+      if (modeRef.current !== 'PLAYING') return;
+      const s = stateRef.current;
+      const pl = playerRef.current;
+      const prevInst = activeInstanceRef.current;
+      const seq = beginLoadingTransition({
+        kind: 'enter_interior',
+        title: opts.buildingLabel,
+        subtitle: 'Cargando mobiliario, iluminación y NPCs del interior...',
+        maxTimeoutMs: 4000,
+      });
+
+      const signal = { cancelled: false };
+      await waitDoubleAnimationFrame(signal);
+      if (transitionSeqRef.current !== seq || modeRef.current !== 'PLAYING') return;
+
+      advanceLoadingTransition(seq, 'loading', 64, 'Aislando sala interior...');
+      const returnAnchor =
+        prevInst && prevInst.layer === 'zone'
+          ? {
+              mode: 'zone' as const,
+              worldX: prevInst.returnAnchor.worldX,
+              worldY: prevInst.returnAnchor.worldY,
+              islandId: prevInst.islandId,
+              islandName: prevInst.islandName,
+              zoneSnapshot: {
+                zoneKind: prevInst.spaceKind as 'puerto' | 'pueblo' | 'reino' | 'imperio',
+                islandId: prevInst.islandId,
+                islandName: prevInst.islandName,
+                biome: prevInst.biome,
+                returnX: pl.x,
+                returnY: pl.y,
+                worldX: prevInst.returnAnchor.worldX,
+                worldY: prevInst.returnAnchor.worldY,
+              },
+            }
+          : {
+              mode: 'world' as const,
+              worldX: pl.x,
+              worldY: pl.y,
+              islandId: opts.islandId,
+              islandName: opts.islandName,
+            };
+
+      const inst = buildInteriorInstance({
+        interiorKind: opts.interiorKind,
+        buildingLabel: opts.buildingLabel,
+        islandId: opts.islandId,
+        islandName: opts.islandName,
+        biome: opts.biome,
+        worldSeed: activeWorldSeedRef.current,
+        returnAnchor,
+        slotKey: opts.slotKey,
+      });
+      activeInstanceRef.current = inst;
+      syncActiveInstanceUi(inst);
+      setNearbyVillage(null);
+      setNearbyEnterableVillage(null);
+      setNearbyAnimal(null);
+      setNearbyWorldNpc(null);
+
+      pl.x = inst.spawnX;
+      pl.y = inst.spawnY;
+      pl.vx = 0;
+      pl.vy = 0;
+      pl.piloting = false;
+      pl.onRaft = false;
+      pl.swimming = false;
+      pl.onIsland = true;
+      camRef.current = { x: pl.x, y: pl.y };
+      setLocationLabel(`🚪 ${inst.title}`);
+
+      if (multiplayerClientRef.current?.isConnectedToRoom()) {
+        multiplayerClientRef.current.sendPlayerState(buildRoomPlayerSnapshot(), true);
+      }
+
+      advanceLoadingTransition(seq, 'finalizing', 92, 'Abriendo puerta interior...');
+      await waitDoubleAnimationFrame(signal);
+      if (transitionSeqRef.current !== seq) return;
+      finishLoadingTransition(seq);
+      sfx.pickup(s.sound);
+      showToast(`🏠 Entraste a ${inst.title}`);
+      syncUi();
+    },
+    [
+      advanceLoadingTransition,
+      beginLoadingTransition,
+      buildRoomPlayerSnapshot,
+      finishLoadingTransition,
+      showToast,
+      syncActiveInstanceUi,
+      syncUi,
+    ]
+  );
+
+  const exitCurrentInstance = useCallback(async () => {
+    const current = activeInstanceRef.current;
+    if (!current || modeRef.current !== 'PLAYING') return;
+    const s = stateRef.current;
+    const pl = playerRef.current;
+    const anchor = current.returnAnchor;
+    const returningToZone = anchor.mode === 'zone' && Boolean(anchor.zoneSnapshot);
+
+    const seq = beginLoadingTransition({
+      kind: returningToZone ? 'enter_zone' : 'exit_instance',
+      title: returningToZone && anchor.zoneSnapshot
+        ? `Regresando a ${anchor.zoneSnapshot.islandName}`
+        : 'Regresando al Mundo Base',
+      subtitle: returningToZone
+        ? 'Restaurando calle y puestos del distrito...'
+        : 'Rehidratando océano, islas, navío y sala...',
+      maxTimeoutMs: 4500,
+    });
+
+    const signal = { cancelled: false };
+    await waitDoubleAnimationFrame(signal);
+    if (transitionSeqRef.current !== seq || modeRef.current !== 'PLAYING') return;
+
+    if (returningToZone && anchor.zoneSnapshot) {
+      advanceLoadingTransition(seq, 'loading', 66, 'Reconstruyendo distrito exterior...');
+      const snap = anchor.zoneSnapshot;
+      const foundIsl = islandsRef.current.find((x) => x.id === snap.islandId);
+      const pseudoIsland: IslandEntity =
+        foundIsl ||
+        ({
+          id: snap.islandId,
+          name: snap.islandName,
+          biome: snap.biome as IslandEntity['biome'],
+          x: snap.worldX,
+          y: snap.worldY,
+          radius: 260,
+          chunkKey: '0,0',
+          points: [],
+          nodes: [],
+          discovered: true,
+          isSafeZone: true,
+          dangerous: false,
+          hasRuins: false,
+        } as IslandEntity);
+      const zoneInst = buildZoneInstance({
+        island: pseudoIsland,
+        zoneKind: snap.zoneKind,
+        worldSeed: activeWorldSeedRef.current,
+        returnWorldX: snap.worldX,
+        returnWorldY: snap.worldY,
+      });
+      activeInstanceRef.current = zoneInst;
+      syncActiveInstanceUi(zoneInst);
+      pl.x = snap.returnX;
+      pl.y = snap.returnY;
+      pl.vx = 0;
+      pl.vy = 0;
+      camRef.current = { x: pl.x, y: pl.y };
+      setLocationLabel(`🚪 ${zoneInst.title}`);
+    } else {
+      advanceLoadingTransition(seq, 'loading', 66, 'Restaurando chunks y clima marino...');
+      activeInstanceRef.current = null;
+      syncActiveInstanceUi(null);
+      ensureChunksAround(anchor.worldX, anchor.worldY);
+      pl.x = anchor.worldX;
+      pl.y = anchor.worldY;
+      pl.vx = 0;
+      pl.vy = 0;
+      pl.piloting = false;
+      pl.swimming = false;
+      pl.onRaft = false;
+      pl.onIsland = Boolean(findIslandContainingPoint(anchor.worldX, anchor.worldY));
+      camRef.current = { x: pl.x, y: pl.y };
+    }
+
+    if (multiplayerClientRef.current?.isConnectedToRoom()) {
+      multiplayerClientRef.current.sendPlayerState(buildRoomPlayerSnapshot(), true);
+    }
+
+    advanceLoadingTransition(seq, 'finalizing', 94, 'Sincronizando posición de capitán...');
+    await waitDoubleAnimationFrame(signal);
+    if (transitionSeqRef.current !== seq) return;
+    finishLoadingTransition(seq);
+    sfx.dash(s.sound);
+    showToast(returningToZone ? '🚪 Saliste al distrito' : '🌊 Regresaste al océano principal');
+    syncUi();
+  }, [
+    advanceLoadingTransition,
+    beginLoadingTransition,
+    buildRoomPlayerSnapshot,
+    ensureChunksAround,
+    findIslandContainingPoint,
+    finishLoadingTransition,
+    showToast,
+    syncActiveInstanceUi,
+    syncUi,
+  ]);
+
+  const openInstanceNpcChat = useCallback(
+    (npc: InstanceNpcEntity, inst: ActiveZoneInstance) => {
+      const s = stateRef.current;
+      const worldCtx = getWorldDialogueCtx();
+      const session = startNpcConversation(npc.id, s, npc.name, {
+        ...worldCtx,
+        islandName: inst.islandName || inst.title,
+        npcRoleLabel: npc.roleLabel,
+        spaceKind: inst.spaceKind,
+        worldSeed: activeWorldSeedRef.current,
+        proyectoNPersonality: npc.personality,
+      });
+      setDrawerOpen(false);
+      updateNpcChatSession(session);
+    },
+    [getWorldDialogueCtx, updateNpcChatSession]
+  );
+
+  const handleInstanceStationInteract = useCallback(
+    (station: InstanceStation) => {
+      const s = stateRef.current;
+      const nowMs = performance.now();
+      const cdUntil = stationCooldownsRef.current.get(station.id) || 0;
+      if (nowMs < cdUntil) {
+        const secs = Math.max(1, Math.ceil((cdUntil - nowMs) / 1000));
+        showToast(`⏳ ${station.label.split('(')[0].trim()} disponible en ${secs}s`);
+        return;
+      }
+
+      if (station.kind === 'rest_bed') {
+        stationCooldownsRef.current.set(station.id, nowMs + 20_000);
+        s.hp = Math.min(s.maxHp, s.hp + 25);
+        s.st = Math.min(s.maxSt, s.st + 45);
+        s.vitals.sleepiness = Math.min(100, s.vitals.sleepiness + 35);
+        s.vitals.fatigue = Math.min(100, s.vitals.fatigue + 30);
+        s.vitals.mentalHealth = Math.min(100, s.vitals.mentalHealth + 18);
+        sfx.chest(s.sound);
+        pushPop(station.x, station.y - 24, '🛏️ +Energía y Moral', '#34d399');
+        showToast('🛏️ Descansaste en la posada: +25 HP, +45 Energía y mente despejada');
+      } else if (station.kind === 'forge_anvil') {
+        stationCooldownsRef.current.set(station.id, nowMs + 25_000);
+        blacksmithSharpUntilRef.current = Math.max(blacksmithSharpUntilRef.current, nowMs + 150_000);
+        sfx.build(s.sound);
+        pushPop(station.x, station.y - 24, '⚒️ +18% Filo (2.5m)', '#fb923c');
+        showToast('⚒️ Yunque templado: arma afilada (+18% daño durante 2.5 min)');
+      } else if (station.kind === 'market_ledger') {
+        stationCooldownsRef.current.set(station.id, nowMs + 35_000);
+        s.resources.oro += 2;
+        s.resources.gui += 1;
+        sfx.pickup(s.sound);
+        pushPop(station.x, station.y - 24, '🪙 +2 Oro · +1 Guiso', '#fbbf24');
+        showToast('🪙 Caja de gremio: +2 Oro y +1 ración caliente');
+      } else if (station.kind === 'tactical_table') {
+        stationCooldownsRef.current.set(station.id, nowMs + 40_000);
+        grantXpAndFame(22, 24);
+        sfx.levelUp(s.sound);
+        pushPop(station.x, station.y - 24, '🗺️ +22 XP · +24 Fama', '#60a5fa');
+        showToast('🗺️ Mesa táctica revisada: rutas analizadas (+22 XP · +24 Fama)');
+      } else {
+        stationCooldownsRef.current.set(station.id, nowMs + 30_000);
+        s.fame += 12;
+        sfx.warHorn(s.sound);
+        pushPop(station.x, station.y - 24, '⚓ +12 Fama de Puerto', '#38bdf8');
+        showToast('⚓ Campana de Muelle: tripulación avisada (+12 Fama)');
+      }
+      saveState(s);
+      syncUi();
+    },
+    [grantXpAndFame, pushPop, showToast, syncUi]
+  );
+
   const computeInteractTarget = useCallback(() => {
     const s = stateRef.current;
     const pl = playerRef.current;
     const raft = raftRef.current;
+
+    const curInst = activeInstanceRef.current;
+    if (curInst) {
+      return findNearestInstanceInteractTarget(pl.x, pl.y, curInst);
+    }
 
     if (pl.piloting) {
       return { kind: 'helm' as const, label: 'Soltar Timón', active: true };
@@ -8303,6 +8858,26 @@ export default function App() {
       };
     }
 
+    const nearEnterableStruct = s.islandStructures.find((st) => {
+      if (!isBotStructureFriendly(st, s)) return false;
+      if (st.hp !== undefined && st.hp <= 0) return false;
+      if (st.kind !== 'settlement' && st.kind !== 'hq') return false;
+      return Boolean(canStructureOpenInterior(st)) && Math.hypot(st.x - pl.x, st.y - pl.y) <= 74;
+    });
+    if (nearEnterableStruct) {
+      const interiorKind = canStructureOpenInterior(nearEnterableStruct);
+      if (interiorKind) {
+        return {
+          kind: 'friendly_enterable' as const,
+          structure: nearEnterableStruct,
+          interiorKind,
+          isl,
+          label: nearEnterableStruct.kind === 'hq' ? 'Entrar al Cuartel' : 'Entrar al Asentamiento',
+          active: true,
+        };
+      }
+    }
+
     if (pl.onRaft || Math.hypot(pl.x - raft.x, pl.y - raft.y) <= halfSize + 30) {
       return { kind: 'helm' as const, label: 'Tomar Timón', active: true };
     }
@@ -8315,6 +8890,46 @@ export default function App() {
     const s = stateRef.current;
     const pl = playerRef.current;
     const target = computeInteractTarget();
+
+    if (activeInstanceRef.current) {
+      const inst = activeInstanceRef.current;
+      if (target.kind === 'portal') {
+        if (target.portal.kind === 'exit_world' || target.portal.kind === 'exit_to_zone') {
+          void exitCurrentInstance();
+        } else if (target.portal.kind === 'enter_interior' && target.portal.targetInteriorKind) {
+          void enterInteriorInstance({
+            interiorKind: target.portal.targetInteriorKind,
+            buildingLabel: target.portal.targetBuildingLabel || target.portal.label,
+            islandId: inst.islandId,
+            islandName: inst.islandName,
+            biome: inst.biome,
+            slotKey: target.portal.id,
+          });
+        }
+        return;
+      }
+      if (target.kind === 'npc') {
+        openInstanceNpcChat(target.npc, inst);
+        return;
+      }
+      if (target.kind === 'station') {
+        handleInstanceStationInteract(target.station);
+        return;
+      }
+      return;
+    }
+
+    if (target.kind === 'friendly_enterable') {
+      void enterInteriorInstance({
+        interiorKind: target.interiorKind,
+        buildingLabel: target.structure.kind === 'hq' ? 'Cuartel General' : 'Asentamiento Aliado',
+        islandId: target.structure.islandId,
+        islandName: target.isl?.name || 'Isla',
+        biome: target.isl?.biome || 'pradera',
+        slotKey: target.structure.id,
+      });
+      return;
+    }
 
     if (target.kind === 'helm') {
       togglePiloting();
@@ -8628,10 +9243,14 @@ export default function App() {
     computeInteractTarget,
     discoverMysteryNode,
     doPrimaryAction,
+    enterInteriorInstance,
+    exitCurrentInstance,
     handleCaptureAnimal,
+    handleInstanceStationInteract,
     handleVillageAction,
     handleWaterPlot,
     openChestNode,
+    openInstanceNpcChat,
     pushPop,
     saveCheckpoint,
     showToast,
@@ -9719,8 +10338,10 @@ export default function App() {
         if (e.hp <= 0) handleEnemyDefeated(i);
       }
     }
+    const myInstIdHaki = activeInstanceRef.current?.instanceId || '';
     const remotePlayersHaki = multiplayerClientRef.current?.getRemotePlayersForRender(0) || [];
     for (const rp of remotePlayersHaki) {
+      if ((rp.instanceId || '') !== myInstIdHaki) continue;
       if (Math.hypot(rp.x - pl.x, rp.y - pl.y) > hb.conquerorRadius + 16) continue;
       if (isPointInSanctuaryOrSafeZone(rp.x, rp.y)) continue;
       if (isSameRoomClan(rp, s)) continue;
@@ -9958,6 +10579,10 @@ export default function App() {
   );
 
   const resetWorldEntities = useCallback(() => {
+    activeInstanceRef.current = null;
+    setActiveInstanceUi(null);
+    setNearbyEnterableVillage(null);
+    stationCooldownsRef.current.clear();
     loadedChunksRef.current.clear();
     lastChunkEnsureKeyRef.current = '';
     timersRef.current.dayClock = stateRef.current.elapsedSeconds % DAY_CYCLE_SECONDS;
@@ -11151,6 +11776,8 @@ export default function App() {
     awardDefeatedAnimalLoot,
     finalizeCapturedAnimal,
     applyRoomWorldClock,
+    advanceLoadingTransition,
+    finishLoadingTransition,
   };
 
   useEffect(() => {
@@ -11179,6 +11806,36 @@ export default function App() {
     const client = new RoomMultiplayerClient({
       onStateChange: (snapshot) => {
         setRoomUi(snapshot);
+        const pendingJoin = pendingRoomJoinTransitionRef.current;
+        if (pendingJoin) {
+          if (snapshot.mode === 'room' && snapshot.status === 'connected') {
+            roomCallbacksRef.current?.advanceLoadingTransition?.(
+              pendingJoin.seq,
+              'loading',
+              58,
+              'Enlace establecido · sincronizando semilla y mundo...'
+            );
+            if (activeWorldSeedRef.current > 0) {
+              pendingRoomJoinTransitionRef.current = null;
+              roomCallbacksRef.current?.advanceLoadingTransition?.(
+                pendingJoin.seq,
+                'finalizing',
+                92,
+                'Mundo sincronizado · entrando a la sala...'
+              );
+              void waitDoubleAnimationFrame().then(() => {
+                roomCallbacksRef.current?.finishLoadingTransition?.(pendingJoin.seq);
+              });
+            }
+          } else if (
+            snapshot.mode !== 'room' ||
+            snapshot.status === 'fallback_solo' ||
+            snapshot.status === 'offline'
+          ) {
+            pendingRoomJoinTransitionRef.current = null;
+            roomCallbacksRef.current?.finishLoadingTransition?.(pendingJoin.seq);
+          }
+        }
         if (snapshot.mode !== 'room' || snapshot.status === 'offline' || snapshot.status === 'fallback_solo') {
           voiceManager.handleRoomDisconnected();
         }
@@ -11205,6 +11862,7 @@ export default function App() {
         }
       },
       onRemoteCombatFx: (ev) => {
+        if (activeInstanceRef.current) return;
         slashesRef.current.push({
           x: ev.x,
           y: ev.y,
@@ -11228,6 +11886,7 @@ export default function App() {
       onPvpHit: (hit) => {
         const cb = roomCallbacksRef.current;
         if (!cb || modeRef.current !== 'PLAYING') return;
+        if (activeInstanceRef.current) return;
         const s = stateRef.current;
         const pl = playerRef.current;
         if (barrierActiveRef.current) {
@@ -11458,7 +12117,27 @@ export default function App() {
         }
       },
       onRoomSeed: (seed) => {
-        if (activeWorldSeedRef.current === seed) return;
+        const cbEarly = roomCallbacksRef.current;
+        if (activeWorldSeedRef.current === seed) {
+          const pendingSame = pendingRoomJoinTransitionRef.current;
+          if (pendingSame) {
+            pendingRoomJoinTransitionRef.current = null;
+            cbEarly?.advanceLoadingTransition?.(pendingSame.seq, 'finalizing', 92, 'Entrando a la sala...');
+            void waitDoubleAnimationFrame().then(() => {
+              roomCallbacksRef.current?.finishLoadingTransition?.(pendingSame.seq);
+            });
+          }
+          return;
+        }
+        const pendingJoin = pendingRoomJoinTransitionRef.current;
+        if (pendingJoin) {
+          cbEarly?.advanceLoadingTransition?.(
+            pendingJoin.seq,
+            'loading',
+            68,
+            'Semilla recibida · generando islas y fauna...'
+          );
+        }
         activeWorldSeedRef.current = seed;
         roomEnemiesCoordRef.current.reset();
         roomWorldSyncRef.current.reset();
@@ -11530,6 +12209,19 @@ export default function App() {
         raftRef.current.x = prevRx;
         raftRef.current.y = prevRy;
         lastRoomEnemySyncCheckAtRef.current = 0;
+
+        if (pendingJoin) {
+          pendingRoomJoinTransitionRef.current = null;
+          cb?.advanceLoadingTransition?.(
+            pendingJoin.seq,
+            'finalizing',
+            94,
+            'Sincronizando posición y clima de sala...'
+          );
+          void waitDoubleAnimationFrame().then(() => {
+            roomCallbacksRef.current?.finishLoadingTransition?.(pendingJoin.seq);
+          });
+        }
       },
       onRoomWorldClock: (clock) => {
         roomCallbacksRef.current?.applyRoomWorldClock?.(clock);
@@ -11794,6 +12486,11 @@ export default function App() {
         voiceManager.handleVoiceAudio(packet);
       },
       onFallbackToSolo: (reason) => {
+        const pendingFallback = pendingRoomJoinTransitionRef.current;
+        if (pendingFallback) {
+          pendingRoomJoinTransitionRef.current = null;
+          roomCallbacksRef.current?.finishLoadingTransition?.(pendingFallback.seq);
+        }
         voiceManager.handleRoomDisconnected();
         activeWorldSeedRef.current = 0;
         syncedRoomClockIdRef.current = null;
@@ -11974,7 +12671,134 @@ export default function App() {
         ? multiplayerClientRef.current!.getSharedEventsForRender()
         : EMPTY_SHARED_EVENTS;
 
-      if (!isGamePausedRef.current && introRef.current.active) {
+      if (!isGamePausedRef.current && activeInstanceRef.current) {
+        const activeInst = activeInstanceRef.current;
+        const isRoomClockSync = Boolean(multiplayerClientRef.current?.isConnectedToRoom());
+        t.world += dt;
+        s.elapsedSeconds += dt;
+        if (isRoomClockSync) {
+          t.dayClock = (t.dayClock + dt) % DAY_CYCLE_SECONDS;
+        } else {
+          t.dayClock += dt;
+          if (t.dayClock >= DAY_CYCLE_SECONDS) {
+            t.dayClock -= DAY_CYCLE_SECONDS;
+            const nextDay = Math.max(
+              s.dayCount + 1,
+              Math.floor(s.elapsedSeconds / DAY_CYCLE_SECONDS) + 1
+            );
+            advanceWorldDayEffects(nextDay, undefined, false);
+          }
+        }
+        t.shake = Math.max(0, t.shake - dt * 2.8);
+        pl.cd = Math.max(0, pl.cd - dt);
+        pl.atkT = Math.max(0, pl.atkT - dt);
+        pl.dashT = Math.max(0, pl.dashT - dt);
+        pl.invT = Math.max(0, pl.invT - dt);
+
+        const gpInst = gamepadPollRef.current();
+        if (gpInst.connected) {
+          if (gpInst.pausePressed) setMode((p) => (p === 'PLAYING' ? 'PAUSED' : 'PLAYING'));
+          if (gpInst.drawerPressed) setDrawerOpen((p) => !p);
+          if (!uiOverlayOpenRef.current && gpInst.interactPressed) {
+            handleInteract();
+          }
+        }
+
+        let ix = uiOverlayOpenRef.current ? 0 : joyInputRef.current.x;
+        let iy = uiOverlayOpenRef.current ? 0 : joyInputRef.current.y;
+        if (!uiOverlayOpenRef.current) {
+          if (gpInst.connected && gpInst.moveX * gpInst.moveX + gpInst.moveY * gpInst.moveY > 0.01) {
+            ix += gpInst.moveX;
+            iy += gpInst.moveY;
+          }
+          if (keyInputRef.current.left) ix -= 1;
+          if (keyInputRef.current.right) ix += 1;
+          if (keyInputRef.current.up) iy -= 1;
+          if (keyInputRef.current.down) iy += 1;
+        }
+        const magSq = ix * ix + iy * iy;
+        if (magSq > 1) {
+          const mag = Math.sqrt(magSq);
+          ix /= mag;
+          iy /= mag;
+        }
+
+        const perfInst = computeVitalPerformanceModifiers(s);
+        const walkSpd = (pl.speed || 175) * perfInst.speedMult;
+        pl.vx = ix * walkSpd;
+        pl.vy = iy * walkSpd;
+        const resolved = resolveInstanceCollisions(
+          pl.x + pl.vx * dt,
+          pl.y + pl.vy * dt,
+          13,
+          activeInst
+        );
+        pl.x = resolved.x;
+        pl.y = resolved.y;
+        pl.onIsland = true;
+        pl.onRaft = false;
+        pl.swimming = false;
+        pl.piloting = false;
+        if (magSq > 0.01) {
+          pl.angle = Math.atan2(iy, ix);
+          pl.gaitPhase += dt * 11;
+        }
+
+        const camLerp = Math.min(1, dt * 8.5);
+        camRef.current.x += (pl.x - camRef.current.x) * camLerp;
+        camRef.current.y += (pl.y - camRef.current.y) * camLerp;
+        camZoomRef.current += (1.08 - camZoomRef.current) * Math.min(1, dt * 5);
+
+        stepInstanceNpcs(activeInst, dt);
+
+        for (let i = popsRef.current.length - 1; i >= 0; i--) {
+          popsRef.current[i].y -= 24 * dt;
+          popsRef.current[i].life -= dt * 1.1;
+          if (popsRef.current[i].life <= 0) popsRef.current.splice(i, 1);
+        }
+        for (let i = comicsRef.current.length - 1; i >= 0; i--) {
+          comicsRef.current[i].life -= dt;
+          if (comicsRef.current[i].life <= 0) comicsRef.current.splice(i, 1);
+        }
+
+        t.uiSync += dt;
+        if (t.uiSync >= 0.14 || uiDirtyRef.current) {
+          t.uiSync = 0;
+          uiDirtyRef.current = false;
+          setNearbyVillage((prev) => (prev ? null : prev));
+          setNearbyEnterableVillage((prev) => (prev ? null : prev));
+          setNearbyAnimal((prev) => (prev ? null : prev));
+          setNearbyWorldNpc((prev) => (prev ? null : prev));
+          setDangerousWater((prev) => (prev ? false : prev));
+          const instTitle = `🚪 ${activeInst.title}`;
+          setLocationLabel((prev) => (prev === instTitle ? prev : instTitle));
+          const instInteract = findNearestInstanceInteractTarget(pl.x, pl.y, activeInst);
+          setInteractHint((prev) =>
+            prev.label === instInteract.label && prev.active === instInteract.active
+              ? prev
+              : { label: instInteract.label, active: instInteract.active }
+          );
+          if (isRoomConnectedFrame) {
+            proximityVoiceRef.current?.syncRemotePlayers(
+              { x: pl.x, y: pl.y, onSea: false },
+              frameRemotePlayers
+            );
+          }
+          syncUi();
+        }
+
+        t.save += dt;
+        if (t.save >= 4) {
+          t.save = 0;
+          saveState(s);
+          setHasSave((prev) => (prev ? prev : true));
+        }
+        t.leaderboardSync += dt;
+        if (t.leaderboardSync >= 28) {
+          t.leaderboardSync = 0;
+          syncLeaderboard(false);
+        }
+      } else if (!isGamePausedRef.current && introRef.current.active) {
         const ic = introRef.current;
         ic.elapsed += dt;
         ic.phaseElapsed += dt;
@@ -13485,6 +14309,8 @@ export default function App() {
             worldSeed: activeWorldSeedRef.current,
             elapsedSeconds: s.elapsedSeconds,
             dayCount: s.dayCount,
+            playerLevel: s.level,
+            raftLevel: raft.level,
             islands: islandsRef.current,
             animals: animalsRef.current,
             enemies: enemiesRef.current,
@@ -14172,16 +14998,21 @@ export default function App() {
                     break;
                   }
                 }
+                const seaGate = computeProgressiveMonsterGate({
+                  playerLevel: s.level,
+                  dayCount: s.dayCount,
+                  raftLevel: raft.level,
+                });
                 const roll = Math.random();
                 let kind: EnemyKind = 'shark';
-                if (!hasLeviathan && roll > 0.82) {
+                if (!hasLeviathan && seaGate.allowLeviathanBaby && roll > 0.82) {
                   kind =
-                    distTierInfo.tier >= 5
+                    distTierInfo.tier >= 5 && seaGate.allowLeviathanElder
                       ? 'leviathan_elder'
-                      : distTierInfo.tier >= 4
+                      : distTierInfo.tier >= 4 && seaGate.allowLeviathanAdult
                         ? 'leviathan_adult'
                         : 'leviathan_baby';
-                } else if (distTierInfo.tier >= 5 && roll > 0.62) {
+                } else if (distTierInfo.tier >= 5 && seaGate.allowElderAbyss && roll > 0.62) {
                   const elderAbyssPool: EnemyKind[] = [
                     'abysmal_sovereign',
                     'abysmal_empress',
@@ -14190,7 +15021,7 @@ export default function App() {
                     'abysmal_necromancer',
                   ];
                   kind = elderAbyssPool[Math.floor(Math.random() * elderAbyssPool.length)];
-                } else if (distTierInfo.tier >= 4 && roll > 0.56) {
+                } else if (distTierInfo.tier >= 4 && seaGate.allowDeepAbyss && roll > 0.56) {
                   const deepAbyssPool: EnemyKind[] = [
                     'abysmal_warden',
                     'abysmal_golem',
@@ -14199,7 +15030,7 @@ export default function App() {
                     'hacker_corsair',
                   ];
                   kind = deepAbyssPool[Math.floor(Math.random() * deepAbyssPool.length)];
-                } else if (distTierInfo.tier >= 3 && roll > 0.54) {
+                } else if (distTierInfo.tier >= 3 && seaGate.allowMidAbyss && roll > 0.54) {
                   const midAbyssPool: EnemyKind[] = [
                     'abysmal_eel',
                     'abysmal_siren',
@@ -14209,7 +15040,10 @@ export default function App() {
                   ];
                   kind = midAbyssPool[Math.floor(Math.random() * midAbyssPool.length)];
                 } else {
-                  kind = roll > 0.42 ? 'shark' : roll > 0.2 ? 'crab' : 'jelly';
+                  kind = roll > 0.42 && seaGate.allowShark ? 'shark' : roll > 0.2 ? 'crab' : 'jelly';
+                }
+                if (!isMonsterAllowedByGate(kind, seaGate)) {
+                  kind = seaGate.allowShark && roll > 0.45 ? 'shark' : 'crab';
                 }
                 spawnEnemyNear(kind);
               } else if (anyKingdomOrClanWar) {
@@ -16638,6 +17472,10 @@ export default function App() {
             }
           }
           setNearbyVillage((prev) => ((prev?.id ?? null) === (vNode?.id ?? null) ? prev : vNode));
+          const nextEnterableIsl = vNode && isl ? isl : null;
+          setNearbyEnterableVillage((prev) =>
+            (prev?.id ?? null) === (nextEnterableIsl?.id ?? null) ? prev : nextEnterableIsl
+          );
           if (performance.now() >= captureAnimUntilRef.current) {
             let nearAn: AnimalEntity | null = null;
             for (let ai = 0; ai < animalsRef.current.length; ai++) {
@@ -17034,98 +17872,152 @@ export default function App() {
           });
         }
 
-        const chunkRenderRadius = Math.max(
-          MIN_CHUNK_RENDER_RADIUS,
-          Math.min(
-            MAX_CHUNK_RENDER_RADIUS,
-            Math.round(s.settings?.chunkRenderRadius ?? DEFAULT_CHUNK_RENDER_RADIUS)
-          )
-        );
+        if (activeInstanceRef.current) {
+          const activeInst = activeInstanceRef.current;
+          if (canvas && width > 0 && height > 0) {
+            ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+          }
 
-        const adaptiveLowOverhead = lowOverheadActive;
-        if (canvas && width > 0 && height > 0) {
-          ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
-        }
+          renderActiveInstance({
+            ctx,
+            width,
+            height,
+            camX: camRef.current.x,
+            camY: camRef.current.y,
+            camZoom: camZoomRef.current,
+            time: t.world,
+            dayClock: t.dayClock,
+            dayCycleSeconds: DAY_CYCLE_SECONDS,
+            instance: activeInst,
+            player: pl,
+            state: s,
+            remotePlayers: frameRemotePlayers,
+            localClanId: s.clan.founded ? s.clan.roomClanId || undefined : undefined,
+            localClanTag: s.clan.founded ? s.clan.tag : undefined,
+            pops: popsRef.current,
+            interactTarget: findNearestInstanceInteractTarget(pl.x, pl.y, activeInst),
+            lowOverhead: lowOverheadActive,
+          });
 
-        renderTopDownWorld({
-          ctx,
-          width,
-          height,
-          camX: camRef.current.x,
-          camY: camRef.current.y,
-          camZoom: camZoomRef.current,
-          time: t.world,
-          dayClock: t.dayClock,
-          shake: t.shake,
-          weather: weatherRef.current,
-          lightningAlpha: t.lightning,
-          dangerousWater: inDangerousWater,
-          randomEvent: randomEventRef.current,
-          uiPaused: uiPausedRef.current,
-          state: s,
-          raft,
-          player: pl,
-          islands: islandsRef.current,
-          worldNpcs: worldNpcsRef.current,
-          nearbyWorldNpcId: nearbyWorldNpc?.id || null,
-          compoundWalls: compoundWallsRef.current,
-          rescueBoats: rescueBoatsRef.current,
-          animals: animalsRef.current,
-          enemies: enemiesRef.current,
-          projectiles: projectilesRef.current,
-          drops: dropsRef.current,
-          explosions: explosionsRef.current,
-          splashes: splashesRef.current,
-          slashes: slashesRef.current,
-          pops: popsRef.current,
-          comics: comicsRef.current,
-          introCutscene: introRef.current,
-          npcLiveStates: npcLiveStatesRef.current as Record<string, NpcLiveVisualState>,
-          logPoseTarget,
-          remotePlayers: frameRemotePlayers,
-          sharedEvents: frameSharedEvents,
-          claimedIslands: frameClaimedIslands,
-          localClanId: s.clan.founded ? s.clan.roomClanId || undefined : undefined,
-          localClanTag: s.clan.founded ? s.clan.tag : undefined,
-          barrierActive: barrierActiveRef.current,
-          worldBotShips: worldBotShipsRef.current.getShips(),
-          turboMode: hybridTurboModeRef.current,
-          lowOverhead: adaptiveLowOverhead,
-          adaptivePerf: adaptiveProfile,
-          chunkRenderRadius,
-        });
-
-        const frameWorkMs = performance.now() - frameStartMs;
-        perfTrackerRef.current.recordSample(frameWorkMs, rafIntervalMs);
-
-        // Always sample every 500ms so progressive auto-adjust reacts even with HUD closed;
-        // only update React state when Perf HUD or HybridBoardModal is visible.
-        const snap = perfTrackerRef.current.sampleIfDue({
-          enemiesCount: enemiesRef.current.length,
-          projectilesCount: projectilesRef.current.length,
-          botShipsCount: worldBotShipsRef.current.getShips().length,
-          islandsCount: islandsRef.current.length,
-        });
-        if (snap && (s.settings?.showPerfHud || hybridBoardOpenRef.current)) {
-          setPerfSnapshot((prev) =>
-            prev &&
-            prev.fps === snap.fps &&
-            prev.realFps === snap.realFps &&
-            prev.avgFrameMs === snap.avgFrameMs &&
-            Math.round(prev.worstFrameMs) === Math.round(snap.worstFrameMs) &&
-            prev.enemiesCount === snap.enemiesCount &&
-            prev.botShipsCount === snap.botShipsCount &&
-            prev.islandsCount === snap.islandsCount &&
-            prev.tierLabel === snap.tierLabel &&
-            prev.adaptiveLevel === snap.adaptiveLevel &&
-            prev.autoAdaptEnabled === snap.autoAdaptEnabled &&
-            (!hybridBoardOpenRef.current ||
-              (prev.projectilesCount === snap.projectilesCount &&
-                prev.fpsGainPct === snap.fpsGainPct &&
-                prev.frameTimeDeltaMs === snap.frameTimeDeltaMs))
-              ? prev
-              : snap
+          const frameWorkMs = performance.now() - frameStartMs;
+          perfTrackerRef.current.recordSample(frameWorkMs, rafIntervalMs);
+          const snapInst = perfTrackerRef.current.sampleIfDue({
+            enemiesCount: 0,
+            projectilesCount: 0,
+            botShipsCount: 0,
+            islandsCount: 0,
+          });
+          if (snapInst && (s.settings?.showPerfHud || hybridBoardOpenRef.current)) {
+            setPerfSnapshot((prev) =>
+              prev &&
+              prev.fps === snapInst.fps &&
+              prev.realFps === snapInst.realFps &&
+              prev.avgFrameMs === snapInst.avgFrameMs &&
+              Math.round(prev.worstFrameMs) === Math.round(snapInst.worstFrameMs) &&
+              prev.enemiesCount === snapInst.enemiesCount &&
+              prev.botShipsCount === snapInst.botShipsCount &&
+              prev.islandsCount === snapInst.islandsCount &&
+              prev.tierLabel === snapInst.tierLabel &&
+              prev.adaptiveLevel === snapInst.adaptiveLevel &&
+              prev.autoAdaptEnabled === snapInst.autoAdaptEnabled
+                ? prev
+                : snapInst
+            );
+          }
+        } else {
+          const chunkRenderRadius = Math.max(
+            MIN_CHUNK_RENDER_RADIUS,
+            Math.min(
+              MAX_CHUNK_RENDER_RADIUS,
+              Math.round(s.settings?.chunkRenderRadius ?? DEFAULT_CHUNK_RENDER_RADIUS)
+            )
           );
+
+          const adaptiveLowOverhead = lowOverheadActive;
+          if (canvas && width > 0 && height > 0) {
+            ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+          }
+
+          renderTopDownWorld({
+            ctx,
+            width,
+            height,
+            camX: camRef.current.x,
+            camY: camRef.current.y,
+            camZoom: camZoomRef.current,
+            time: t.world,
+            dayClock: t.dayClock,
+            shake: t.shake,
+            weather: weatherRef.current,
+            lightningAlpha: t.lightning,
+            dangerousWater: inDangerousWater,
+            randomEvent: randomEventRef.current,
+            uiPaused: uiPausedRef.current,
+            state: s,
+            raft,
+            player: pl,
+            islands: islandsRef.current,
+            worldNpcs: worldNpcsRef.current,
+            nearbyWorldNpcId: nearbyWorldNpc?.id || null,
+            compoundWalls: compoundWallsRef.current,
+            rescueBoats: rescueBoatsRef.current,
+            animals: animalsRef.current,
+            enemies: enemiesRef.current,
+            projectiles: projectilesRef.current,
+            drops: dropsRef.current,
+            explosions: explosionsRef.current,
+            splashes: splashesRef.current,
+            slashes: slashesRef.current,
+            pops: popsRef.current,
+            comics: comicsRef.current,
+            introCutscene: introRef.current,
+            npcLiveStates: npcLiveStatesRef.current as Record<string, NpcLiveVisualState>,
+            logPoseTarget,
+            remotePlayers: frameRemotePlayers,
+            sharedEvents: frameSharedEvents,
+            claimedIslands: frameClaimedIslands,
+            localClanId: s.clan.founded ? s.clan.roomClanId || undefined : undefined,
+            localClanTag: s.clan.founded ? s.clan.tag : undefined,
+            barrierActive: barrierActiveRef.current,
+            worldBotShips: worldBotShipsRef.current.getShips(),
+            turboMode: hybridTurboModeRef.current,
+            lowOverhead: adaptiveLowOverhead,
+            adaptivePerf: adaptiveProfile,
+            chunkRenderRadius,
+          });
+
+          const frameWorkMs = performance.now() - frameStartMs;
+          perfTrackerRef.current.recordSample(frameWorkMs, rafIntervalMs);
+
+          // Always sample every 500ms so progressive auto-adjust reacts even with HUD closed;
+          // only update React state when Perf HUD or HybridBoardModal is visible.
+          const snap = perfTrackerRef.current.sampleIfDue({
+            enemiesCount: enemiesRef.current.length,
+            projectilesCount: projectilesRef.current.length,
+            botShipsCount: worldBotShipsRef.current.getShips().length,
+            islandsCount: islandsRef.current.length,
+          });
+          if (snap && (s.settings?.showPerfHud || hybridBoardOpenRef.current)) {
+            setPerfSnapshot((prev) =>
+              prev &&
+              prev.fps === snap.fps &&
+              prev.realFps === snap.realFps &&
+              prev.avgFrameMs === snap.avgFrameMs &&
+              Math.round(prev.worstFrameMs) === Math.round(snap.worstFrameMs) &&
+              prev.enemiesCount === snap.enemiesCount &&
+              prev.botShipsCount === snap.botShipsCount &&
+              prev.islandsCount === snap.islandsCount &&
+              prev.tierLabel === snap.tierLabel &&
+              prev.adaptiveLevel === snap.adaptiveLevel &&
+              prev.autoAdaptEnabled === snap.autoAdaptEnabled &&
+              (!hybridBoardOpenRef.current ||
+                (prev.projectilesCount === snap.projectilesCount &&
+                  prev.fpsGainPct === snap.fpsGainPct &&
+                  prev.frameTimeDeltaMs === snap.frameTimeDeltaMs))
+                ? prev
+                : snap
+            );
+          }
         }
       }
 
@@ -17202,12 +18094,35 @@ export default function App() {
     const canvasW = rect.width || sizeRef.current.width;
     const canvasH = rect.height || sizeRef.current.height;
     if (isPointInsideMinimap(sx, sy, canvasW, canvasH)) {
-      setWorldMapOpen(true);
+      if (!activeInstanceRef.current) setWorldMapOpen(true);
       return;
     }
     const zoom = Math.max(0.35, camZoomRef.current || 1);
     const wx = camRef.current.x + (sx - sizeRef.current.width * 0.5) / zoom;
     const wy = camRef.current.y + (sy - sizeRef.current.height * 0.5) / zoom;
+    const activeInst = activeInstanceRef.current;
+    if (activeInst) {
+      const tappedNpc = activeInst.npcs.find((n) => {
+        const dx = n.x - wx;
+        const dy = n.y - wy;
+        const pdx = n.x - playerRef.current.x;
+        const pdy = n.y - playerRef.current.y;
+        return dx * dx + dy * dy <= 34 * 34 && pdx * pdx + pdy * pdy <= 240 * 240;
+      });
+      if (tappedNpc) {
+        openInstanceNpcChat(tappedNpc, activeInst);
+        return;
+      }
+      const nearTarget = findNearestInstanceInteractTarget(
+        playerRef.current.x,
+        playerRef.current.y,
+        activeInst
+      );
+      if (nearTarget.active) {
+        handleInteract();
+      }
+      return;
+    }
     const clickedBot = worldBotShipsRef.current.getShips().find((ship) => {
       if (ship.garrisoned) return false;
       const bx = ship.onLand && ship.landAnchorX !== undefined ? ship.landAnchorX : ship.x;
@@ -17804,16 +18719,57 @@ export default function App() {
             );
           })()}
 
-        {/* Quick Village Interaction Strip */}
-        {nearbyVillage && !nearbyVillage.depleted && !drawerOpen && (
+        {/* Active Zone / Interior Instance Banner */}
+        {mode === 'PLAYING' && activeInstanceUi && !drawerOpen && !introUi.active && (
           <div
+            onPointerDown={(e) => e.stopPropagation()}
             style={{ top: `${layoutPlan.stripTopPx}px` }}
-            className="absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 bg-[#071828]/88 backdrop-blur-xs border border-amber-400/70 rounded-lg px-2.5 py-1 shadow-xl"
+            className="absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 bg-[#071828]/92 backdrop-blur-xs border border-sky-400/70 rounded-xl px-3 py-1.5 shadow-xl max-w-[calc(100vw-24px)]"
+          >
+            <DoorOpen className="w-4 h-4 text-sky-300 shrink-0" />
+            <div className="min-w-0 leading-tight">
+              <div className="text-[11px] font-extrabold text-sky-100 truncate">
+                {activeInstanceUi.title}
+              </div>
+              <div className="text-[9.5px] text-slate-300 truncate">{activeInstanceUi.subtitle}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void exitCurrentInstance()}
+              className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-[11px] font-extrabold text-slate-950 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-3 h-3" />
+              <span>{activeInstanceUi.isZoneReturn ? 'Salir al distrito' : 'Salir'}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Quick Village Interaction Strip */}
+        {!activeInstanceUi && nearbyVillage && !nearbyVillage.depleted && !drawerOpen && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{ top: `${layoutPlan.stripTopPx}px` }}
+            className="absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 bg-[#071828]/88 backdrop-blur-xs border border-amber-400/70 rounded-lg px-2.5 py-1 shadow-xl flex-wrap justify-center max-w-[calc(100vw-20px)]"
           >
             <Store className="w-3.5 h-3.5 text-amber-300 shrink-0" />
             <span className="text-xs font-bold text-slate-100 whitespace-nowrap">
               {nearbyVillage.villageName}
             </span>
+            {nearbyEnterableVillage && (
+              <button
+                type="button"
+                onClick={() =>
+                  void enterZoneInstance({
+                    island: nearbyEnterableVillage,
+                    triggerSource: 'village',
+                  })
+                }
+                className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-[11px] font-extrabold text-white inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <DoorOpen className="w-3 h-3" />
+                <span>Entrar</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleOpenNpcChat('aldeano', nearbyVillage.villageName)}
@@ -18623,6 +19579,16 @@ export default function App() {
           showToast('🧭 Modo Un Jugador activado (progreso local independiente)');
         }}
         onJoinRoom={(roomId, opts) => {
+          activeInstanceRef.current = null;
+          setActiveInstanceUi(null);
+          setNearbyEnterableVillage(null);
+          const joinSeq = beginLoadingTransition({
+            kind: 'multiplayer_join',
+            title: `Conectando a Sala ${roomId}`,
+            subtitle: 'Enlazando servidor multijugador y verificando semilla...',
+            maxTimeoutMs: 9000,
+          });
+          pendingRoomJoinTransitionRef.current = { seq: joinSeq, roomId };
           proximityVoiceRef.current?.handleRoomDisconnected();
           switchActiveSaveContext(roomId);
           activeWorldSeedRef.current = -1;
@@ -18833,6 +19799,7 @@ export default function App() {
       )}
       <InstallAppModal open={installOpen} onClose={handleCloseInstall} />
       <PerfHudBadge visible={Boolean(uiState.settings?.showPerfHud)} snapshot={perfSnapshot} />
+      <TransitionLoadingOverlay transition={loadingTransition} />
     </div>
   );
 }

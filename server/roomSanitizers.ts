@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import { clampFinite, clampInt, cleanText, isPlainObject, stripUnsafeKeys } from './security.ts';
+import { clampFinite, clampInt, cleanText, isPlainObject, stripUnsafeKeys } from './pureUtils.ts';
 
 export const MAX_PLAYERS_PER_ROOM = 6;
 export const MAX_CUSTOM_ROOMS = 40;
@@ -73,6 +73,7 @@ export interface ServerRoomPlayer {
   donorSkin: boolean;
   hpPct: number;
   barrierActive?: boolean;
+  instanceId?: string;
   updatedAt: number;
 }
 
@@ -389,7 +390,7 @@ export interface ServerRoomAgentCacheEntry {
   payload: unknown;
 }
 
-export interface MultiplayerRoom {
+export interface MultiplayerRoom<TSocket = WebSocket> {
   id: string;
   name: string;
   roomSeed: number;
@@ -408,7 +409,7 @@ export interface MultiplayerRoom {
   nextWeatherAt: number;
   worldGovDecree: string;
   lastWorldTickAt: number;
-  clients: Map<WebSocket, ServerRoomPlayer>;
+  clients: Map<TSocket, ServerRoomPlayer>;
   messages: ServerRoomChatMsg[];
   sharedEvents: ServerRoomSharedEvent[];
   newspaper: ServerRoomNewspaper;
@@ -471,6 +472,7 @@ export function sanitizeRoomPlayer(
     donorSkin: Boolean(raw.donorSkin),
     hpPct: clampInt(raw.hpPct, 0, 100, prev?.hpPct ?? 100),
     barrierActive: Boolean(raw.barrierActive),
+    instanceId: cleanText(raw.instanceId, 80, ''),
     updatedAt: Date.now(),
   };
 }
@@ -807,7 +809,7 @@ export function sanitizeWorldEntityDelta(
   };
 }
 
-export function pruneRoomDropsAndClaims(room: MultiplayerRoom, now = Date.now()): void {
+export function pruneRoomDropsAndClaims<TSocket = WebSocket>(room: MultiplayerRoom<TSocket>, now = Date.now()): void {
   for (const [did, drop] of room.roomDrops.entries()) {
     const ttlMs =
       drop.kind === 'devil_fruit'
@@ -967,7 +969,7 @@ export function sanitizeRoomEnemyPosUpdate(raw: unknown): ServerRoomEnemyPosUpda
   };
 }
 
-export function pruneRoomEnemies(room: MultiplayerRoom, now = Date.now()): ServerRoomEnemy[] {
+export function pruneRoomEnemies<TSocket = WebSocket>(room: MultiplayerRoom<TSocket>, now = Date.now()): ServerRoomEnemy[] {
   const respawned: ServerRoomEnemy[] = [];
   for (const [sid, en] of room.roomEnemies.entries()) {
     if (!en.alive && en.respawnAt && now >= en.respawnAt) {
@@ -1061,7 +1063,7 @@ export function sanitizeRoomAnimalPosUpdate(raw: unknown): ServerRoomAnimalPosUp
   };
 }
 
-export function pruneRoomAnimals(room: MultiplayerRoom, now = Date.now()): ServerRoomAnimal[] {
+export function pruneRoomAnimals<TSocket = WebSocket>(room: MultiplayerRoom<TSocket>, now = Date.now()): ServerRoomAnimal[] {
   const respawned: ServerRoomAnimal[] = [];
   for (const [sid, an] of room.roomAnimals.entries()) {
     if (!an.alive && an.respawnAt && now >= an.respawnAt) {
@@ -1251,7 +1253,7 @@ export function createInitialRoomAgentCompany(roomId: string | null, now = Date.
   };
 }
 
-export function recomputeRoomAgentCompany(room: MultiplayerRoom, now = Date.now()): boolean {
+export function recomputeRoomAgentCompany<TSocket = WebSocket>(room: MultiplayerRoom<TSocket>, now = Date.now()): boolean {
   if (!room.agentCompany) {
     room.agentCompany = createInitialRoomAgentCompany(room.id, now);
   }
@@ -1384,7 +1386,7 @@ export function sanitizeAgentCacheEntry(
 
   try {
     const serialized = JSON.stringify(cleanPayload);
-    if (!serialized || Buffer.byteLength(serialized, 'utf8') > MAX_AGENT_CACHE_PAYLOAD_BYTES) {
+    if (!serialized || new TextEncoder().encode(serialized).length > MAX_AGENT_CACHE_PAYLOAD_BYTES) {
       return null;
     }
   } catch {
@@ -1415,7 +1417,7 @@ export function sanitizeAgentCacheEntry(
   };
 }
 
-export function pruneRoomAgentCache(room: MultiplayerRoom, now = Date.now()): void {
+export function pruneRoomAgentCache<TSocket = WebSocket>(room: MultiplayerRoom<TSocket>, now = Date.now()): void {
   if (!room.agentSharedCache) return;
   for (const [k, entry] of room.agentSharedCache.entries()) {
     if (entry.ttlMs && now - entry.updatedAt > entry.ttlMs) {

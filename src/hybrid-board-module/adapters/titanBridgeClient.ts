@@ -1,3 +1,4 @@
+import { resolveApiUrl } from '../../game/netUtils';
 import type {
   FlushResult,
   OutboxRecord,
@@ -560,7 +561,7 @@ export class TitanBridgeClient {
     }
 
     const discoveryUrl = this.options.useSameOriginProxy
-      ? this.options.discoveryPath
+      ? resolveApiUrl(this.options.discoveryPath)
       : resolveAgainstBase(this.options.discoveryPath, this.options.baseUrl);
     if (!isSafeHttpOrRelativeUrl(discoveryUrl)) {
       return {
@@ -665,7 +666,7 @@ export class TitanBridgeClient {
         }
 
         const rpcUrl = this.options.useSameOriginProxy
-          ? this.options.rpcPathOverride || '/api/titan-proxy/rpc'
+          ? resolveApiUrl(this.options.rpcPathOverride || '/api/titan-proxy/rpc')
           : resolveAgainstBase(checked.manifest.rpcEndpoint, this.options.baseUrl);
         if (!isSafeHttpOrRelativeUrl(rpcUrl)) {
           const reason = 'rpcEndpoint resuelto fuera de esquema seguro HTTP(S)/relativo.';

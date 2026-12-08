@@ -521,6 +521,7 @@ function drawMinimapDirect(
   }
 
   for (const rp of rc.remotePlayers || []) {
+    if (rp.instanceId) continue;
     const rpdx = (rp.x - rc.player.x) * scale;
     const rpdy = (rp.y - rc.player.y) * scale;
     if (Math.abs(rpdx) > halfMapBound + 12 || Math.abs(rpdy) > halfMapBound + 12) continue;
@@ -632,6 +633,59 @@ export function drawRemoteCaptainAndVessel(
     const br = rp.onRaft ? getRaftHalfSize(rp.raftLevel || 1) + 18 : 26;
     drawBartolomeBarrier(ctx, bx, by, br, time, '🤞 Barrera', quality);
   }
+}
+
+export function drawRemoteCaptainOnly(
+  ctx: CanvasRenderingContext2D,
+  rp: RemotePlayerState,
+  time: number,
+  isSameClan = false,
+  quality: GraphicsQualityMode = 'medio',
+  lowOverhead = false
+): void {
+  const effQuality: GraphicsQualityMode = lowOverhead ? 'bajo' : quality;
+  const rpStyle = getRemotePlayerAvatarStyle(rp, isSameClan);
+  const rpGait = time * 8.5 + hashPlayerKey(rp.id || rp.name) * 0.001;
+
+  ctx.save();
+  ctx.translate(rp.x, rp.y);
+  ctx.strokeStyle = isSameClan ? 'rgba(52, 211, 153, 0.55)' : 'rgba(251, 113, 133, 0.58)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(0, 0, 14, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  drawArticulatedTopDownAvatar(ctx, {
+    ...rpStyle,
+    x: rp.x,
+    y: rp.y,
+    angle: rp.angle || 0,
+    time,
+    scale: 0.75,
+    gaitPhase: rpGait,
+    moving: true,
+    swimming: false,
+    attacking: (rp.atkT || 0) > 0,
+    quality: effQuality,
+    showTorch: false,
+    skipShadow: lowOverhead,
+    lowFx: lowOverhead,
+    phaseOffset: (rp.x + rp.y) * 0.01,
+  });
+
+  ctx.save();
+  ctx.translate(rp.x, rp.y);
+  const prefix = isSameClan ? '🤝 ' : '👤 ';
+  const label = `${prefix}${rp.clanTag ? `[${rp.clanTag}] ` : ''}${rp.name} · Nv.${rp.level}`;
+  ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+  ctx.textAlign = 'center';
+  const tw = Math.min(200, measureOverlayTextWidth(ctx, 'rp10', label) + 10);
+  ctx.fillStyle = 'rgba(4, 15, 25, 0.84)';
+  ctx.fillRect(-tw / 2, -33, tw, 13);
+  ctx.fillStyle = isSameClan ? '#6ee7b7' : '#fecdd3';
+  ctx.fillText(label, 0, -23);
+  ctx.restore();
 }
 
 export function drawBartolomeBarrier(

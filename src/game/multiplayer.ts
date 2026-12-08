@@ -1,4 +1,4 @@
-import { readJsonSafe } from './netUtils';
+import { readJsonSafe, resolveApiUrl, resolveWsUrl } from './netUtils';
 import { TtlLruCache, safeSubsystemRun } from './runtimeCache';
 import type {
   FloatingDrop,
@@ -56,6 +56,7 @@ export interface RemotePlayerState {
   donorSkin: boolean;
   hpPct: number;
   barrierActive?: boolean;
+  instanceId?: string;
   atkT: number;
   updatedAt: number;
 }
@@ -165,6 +166,7 @@ export interface MultiplayerSnapshotPayload {
   donorSkin: boolean;
   hpPct: number;
   barrierActive?: boolean;
+  instanceId?: string;
 }
 
 export interface RoomUiSnapshot {
@@ -285,7 +287,7 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 
 export async function fetchAvailableRooms(): Promise<{ ok: boolean; rooms: RoomSummary[]; error?: string }> {
   try {
-    const res = await fetch('/api/rooms', { cache: 'no-store' });
+    const res = await fetch(resolveApiUrl('/api/rooms'), { cache: 'no-store' });
     const parsed = await readJsonSafe<{ ok?: boolean; rooms?: RoomSummary[]; error?: string }>(res);
     if (!res.ok || !parsed.ok || !Array.isArray(parsed.data?.rooms)) {
       return {
@@ -554,10 +556,9 @@ export class RoomMultiplayerClient {
   }
 
   private openSocket(): void {
-    if (this.destroyed || typeof window === 'undefined' || !this.roomId || !this.localMeta) return;
+    if (this.destroyed || this.intentionalClose || this.mode !== 'room' || typeof window === 'undefined' || !this.roomId || !this.localMeta) return;
     try {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${proto}//${window.location.host}/ws/rooms`;
+      const url = resolveWsUrl('/ws', { roomId: this.roomId });
       const ws = new WebSocket(url);
       this.ws = ws;
 
@@ -640,7 +641,7 @@ export class RoomMultiplayerClient {
   }
 
   private scheduleReconnect(): void {
-    if (this.intentionalClose || this.destroyed) return;
+    if (this.intentionalClose || this.destroyed || this.mode !== 'room') return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       this.status = 'reconnecting';
       this.lastError = 'En pausa en segundo plano; reconectará al volver a la pestaña...';
@@ -1032,13 +1033,15 @@ export class RoomMultiplayerClient {
         raftY: nextTargetRaftY,
         raftAngle: nextTargetRaftAngle,
       });
+      const instanceChanged = (existing?.instanceId || '') !== (p.instanceId || '');
       this.players.set(p.id, {
         ...(existing || ({} as RemotePlayerState)),
         ...p,
         id: p.id,
-        x: existing ? existing.x : nextTargetX,
-        y: existing ? existing.y : nextTargetY,
-        angle: existing ? existing.angle : nextTargetAngle,
+        instanceId: typeof p.instanceId === 'string' ? p.instanceId : existing?.instanceId || '',
+        x: existing && !instanceChanged ? existing.x : nextTargetX,
+        y: existing && !instanceChanged ? existing.y : nextTargetY,
+        angle: existing && !instanceChanged ? existing.angle : nextTargetAngle,
         raftX: existing ? existing.raftX : nextTargetRaftX,
         raftY: existing ? existing.raftY : nextTargetRaftY,
         raftAngle: existing ? existing.raftAngle : nextTargetRaftAngle,
@@ -1463,7 +1466,7 @@ export class RoomMultiplayerClient {
     const dy = ry - this.lastSentY;
     const rdx = rRaftX - this.lastSentRaftX;
     const rdy = rRaftY - this.lastSentRaftY;
-    const stateSig = `${snapshot.onRaft ? 1 : 0}|${snapshot.swimming ? 1 : 0}|${snapshot.piloting ? 1 : 0}|${snapshot.barrierActive ? 1 : 0}|${Math.round(snapshot.hpPct)}|${snapshot.raftLevel}|${snapshot.level}`;
+    const stateSig = `${snapshot.onRaft ? 1 : 0}|${snapshot.swimming ? 1 : 0}|${snapshot.piloting ? 1 : 0}|${snapshot.barrierActive ? 1 : 0}|${Math.round(snapshot.hpPct)}|${snapshot.raftLevel}|${snapshot.level}|${snapshot.instanceId || ''}`;
     const movedOrChanged =
       !Number.isFinite(this.lastSentX) ||
       !Number.isFinite(this.lastSentRaftX) ||
