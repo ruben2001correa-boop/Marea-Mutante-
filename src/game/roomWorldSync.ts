@@ -627,7 +627,7 @@ export class RoomWorldSyncCoordinator {
     isAuthorityFn: (a: AnimalEntity) => boolean
   ): RoomAnimalPosUpdate[] | null {
     const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (nowPerf - this.lastAnimalPosSendAt < 80) return null;
+    if (nowPerf - this.lastAnimalPosSendAt < 100) return null;
     this.lastAnimalPosSendAt = nowPerf;
 
     const nowMs = Date.now();
@@ -704,9 +704,10 @@ export class RoomWorldSyncCoordinator {
   // -------------------------------------------------------------------------
   // 4. World Bot Room Synchronization
   // -------------------------------------------------------------------------
-  shouldPublishBotSync(intervalMs = 200, force = false): boolean {
+  shouldPublishBotSync(intervalMs = 220, force = false): boolean {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (!force && now - this.lastBotSyncSendAt < intervalMs) return false;
+    const minCadence = force ? 65 : intervalMs;
+    if (now - this.lastBotSyncSendAt < minCadence) return false;
     this.lastBotSyncSendAt = now;
     return true;
   }

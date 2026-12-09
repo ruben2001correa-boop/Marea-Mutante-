@@ -380,7 +380,7 @@ export class RoomEnemiesCoordinator {
     isAuthorityFn: (e: EnemyEntity) => boolean
   ): RoomEnemyPosUpdate[] | null {
     const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (nowPerf - this.lastPosSendAt < 80) return null;
+    if (nowPerf - this.lastPosSendAt < 100) return null;
     this.lastPosSendAt = nowPerf;
 
     const nowMs = Date.now();

@@ -687,6 +687,19 @@ async function startServer() {
   );
   const wsActionLimiter = new WsActionLimiter(4096);
   const MAX_WS_BUFFERED_BYTES = 512 * 1024;
+  const WS_TRAFFIC_WINDOW_MS = 5000;
+  const WS_TRAFFIC_SOFT_LIMIT = 900;
+  const WS_TRAFFIC_HARD_LIMIT = 1800;
+  const WS_CONTROL_MESSAGE_TYPES = new Set(['ping', 'leave_room', 'join_room']);
+  const WS_STREAM_COALESCE_TYPES = new Set([
+    'player_state',
+    'combat_fx',
+    'room_enemies_pos',
+    'room_animals_pos',
+    'sync_room_bots',
+    'voice_audio',
+    'room_agent_cache_share',
+  ]);
 
   function safeSendWs(sock: WebSocket, serialized: string): boolean {
     if (sock.readyState !== WebSocket.OPEN) return false;
@@ -901,6 +914,8 @@ async function startServer() {
     playerId: string;
     msgWinStart: number;
     msgCount: number;
+    msgBurstStrikes: number;
+    msgHardStrikeWindowStart: number;
     pingWinStart: number;
     pingCount: number;
     stateWinStart: number;
@@ -1067,6 +1082,8 @@ async function startServer() {
       playerId: `ANON-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
       msgWinStart: nowInit,
       msgCount: 0,
+      msgBurstStrikes: 0,
+      msgHardStrikeWindowStart: 0,
       pingWinStart: nowInit,
       pingCount: 0,
       stateWinStart: nowInit,
@@ -1110,23 +1127,39 @@ async function startServer() {
 
     ws.on('message', (rawBuf) => {
       const now = Date.now();
-      if (now - meta.msgWinStart > 1000) {
-        meta.msgWinStart = now;
-        meta.msgCount = 0;
-      }
-      meta.msgCount += 1;
-      if (meta.msgCount > 110) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.close(4008, 'Límite de tráfico WebSocket excedido.');
-        }
-        return;
-      }
-
       const msg = safeJsonParse(String(rawBuf || ''));
       if (!msg) return;
 
       const type = cleanText(msg.type, 36, '');
       if (!type) return;
+
+      if (now - meta.msgWinStart > WS_TRAFFIC_WINDOW_MS) {
+        if (meta.msgCount <= WS_TRAFFIC_HARD_LIMIT) {
+          meta.msgBurstStrikes = 0;
+        }
+        meta.msgWinStart = now;
+        meta.msgCount = 0;
+      }
+
+      if (!WS_CONTROL_MESSAGE_TYPES.has(type)) {
+        meta.msgCount += 1;
+        if (meta.msgCount > WS_TRAFFIC_HARD_LIMIT) {
+          if (meta.msgHardStrikeWindowStart !== meta.msgWinStart) {
+            meta.msgHardStrikeWindowStart = meta.msgWinStart;
+            meta.msgBurstStrikes += 1;
+          }
+          if (meta.msgBurstStrikes >= 2 || meta.msgCount > WS_TRAFFIC_HARD_LIMIT * 2) {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.close(4008, 'Límite de tráfico WebSocket excedido.');
+            }
+            return;
+          }
+          return;
+        }
+        if (meta.msgCount > WS_TRAFFIC_SOFT_LIMIT && WS_STREAM_COALESCE_TYPES.has(type)) {
+          return;
+        }
+      }
 
       if (type === 'ping') {
         if (now - meta.pingWinStart > 2000) {
@@ -1134,7 +1167,7 @@ async function startServer() {
           meta.pingCount = 0;
         }
         meta.pingCount += 1;
-        if (meta.pingCount > 4) return;
+        if (meta.pingCount > 12) return;
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'pong', ts: clampInt(msg.ts, 0, Number.MAX_SAFE_INTEGER, now) }));
         }
@@ -1386,12 +1419,12 @@ async function startServer() {
       if (!currentPlayer) return;
 
       if (type === 'player_state') {
-        if (now - meta.stateWinStart > 1000) {
+        if (now - meta.stateWinStart > 2000) {
           meta.stateWinStart = now;
           meta.stateCount = 0;
         }
         meta.stateCount += 1;
-        if (meta.stateCount > 45) return;
+        if (meta.stateCount > 160) return;
         const pRaw = isPlainObject(msg.player) ? msg.player : {};
         const nextP = sanitizeRoomPlayer(pRaw, currentPlayer.id, currentPlayer);
         nextP.id = meta.playerId;
@@ -1419,12 +1452,12 @@ async function startServer() {
       }
 
       if (type === 'combat_fx') {
-        if (now - meta.stateWinStart > 1000) {
+        if (now - meta.stateWinStart > 2000) {
           meta.stateWinStart = now;
           meta.stateCount = 0;
         }
         meta.stateCount += 1;
-        if (meta.stateCount > 45) return;
+        if (meta.stateCount > 160) return;
         const kind = msg.kind === 'shot' || msg.kind === 'haki' ? msg.kind : 'slash';
         const angle = clampFinite(msg.angle, -Math.PI * 2, Math.PI * 2, 0);
         const x = clampFinite(msg.x, -250_000, 250_000, currentPlayer.x);
@@ -1438,7 +1471,7 @@ async function startServer() {
       }
 
       if (type === 'voice_state') {
-        if (!wsActionLimiter.allowAction(`voice_state:${meta.playerId}`, { limit: 40, windowMs: 2000 }, now)) {
+        if (!wsActionLimiter.allowAction(`voice_state:${meta.playerId}`, { limit: 60, windowMs: 2000 }, now)) {
           return;
         }
         const micOn = Boolean(msg.micOn);
@@ -1453,7 +1486,7 @@ async function startServer() {
       }
 
       if (type === 'voice_signal') {
-        if (!wsActionLimiter.allowAction(`voice_sig:${meta.playerId}`, { limit: 120, windowMs: 2000 }, now)) {
+        if (!wsActionLimiter.allowAction(`voice_sig:${meta.playerId}`, { limit: 180, windowMs: 2000 }, now)) {
           return;
         }
         const targetId = cleanText(msg.targetId, 36, '');
@@ -1486,7 +1519,7 @@ async function startServer() {
         if (
           !wsActionLimiter.allowAction(
             `voice_audio:${meta.playerId}`,
-            { limit: 24, windowMs: 1000, cooldownMs: 35 },
+            { limit: 40, windowMs: 1000, cooldownMs: 20 },
             now
           )
         ) {
@@ -1969,7 +2002,7 @@ async function startServer() {
           meta.dropCount = 0;
         }
         meta.dropCount += 1;
-        if (meta.dropCount > 18) return;
+        if (meta.dropCount > 60) return;
 
         pruneRoomDropsAndClaims(room, now);
         const added: ServerRoomDrop[] = [];
@@ -2024,7 +2057,7 @@ async function startServer() {
           meta.dropCount = 0;
         }
         meta.dropCount += 1;
-        if (meta.dropCount > 28) return;
+        if (meta.dropCount > 80) return;
 
         pruneRoomDropsAndClaims(room, now);
         const cleanDrop = sanitizeRoomDrop(msg.drop, currentPlayer.id);
@@ -2105,7 +2138,7 @@ async function startServer() {
           meta.deltaCount = 0;
         }
         meta.deltaCount += 1;
-        if (meta.deltaCount > 36) return;
+        if (meta.deltaCount > 90) return;
 
         const rawDelta = isPlainObject(msg.delta) ? msg.delta : {};
         const reqDmg =
@@ -2166,7 +2199,7 @@ async function startServer() {
           meta.enemyCount = 0;
         }
         meta.enemyCount += 1;
-        if (meta.enemyCount > 60) return;
+        if (meta.enemyCount > 120) return;
 
         pruneRoomEnemies(room, now);
         const newlyAdded: ServerRoomEnemy[] = [];
@@ -2216,7 +2249,7 @@ async function startServer() {
           meta.enemyCount = 0;
         }
         meta.enemyCount += 1;
-        if (meta.enemyCount > 55) return;
+        if (meta.enemyCount > 120) return;
 
         const syncId = cleanText(msg.syncId, 64, '').replace(/[^A-Za-z0-9_.:-]/g, '');
         if (!syncId) return;
@@ -2305,12 +2338,12 @@ async function startServer() {
       }
 
       if (type === 'room_enemies_pos' && Array.isArray(msg.enemies)) {
-        if (now - meta.enemyPosWinStart > 1000) {
+        if (now - meta.enemyPosWinStart > 2000) {
           meta.enemyPosWinStart = now;
           meta.enemyPosCount = 0;
         }
         meta.enemyPosCount += 1;
-        if (meta.enemyPosCount > 36) return;
+        if (meta.enemyPosCount > 90) return;
 
         const validUpdates: ServerRoomEnemyPosUpdate[] = [];
         for (const rawUpd of msg.enemies.slice(0, 24)) {
@@ -2357,7 +2390,7 @@ async function startServer() {
           meta.animalCount = 0;
         }
         meta.animalCount += 1;
-        if (meta.animalCount > 45) return;
+        if (meta.animalCount > 100) return;
 
         pruneRoomAnimals(room, now);
         const newlyAdded: ServerRoomAnimal[] = [];
@@ -2408,7 +2441,7 @@ async function startServer() {
           meta.animalCount = 0;
         }
         meta.animalCount += 1;
-        if (meta.animalCount > 45) return;
+        if (meta.animalCount > 100) return;
 
         const syncId = cleanText(msg.syncId, 64, '').replace(/[^A-Za-z0-9_.:-]/g, '');
         if (!syncId) return;
@@ -2554,12 +2587,12 @@ async function startServer() {
       }
 
       if (type === 'room_animals_pos' && Array.isArray(msg.animals)) {
-        if (now - meta.animalPosWinStart > 1000) {
+        if (now - meta.animalPosWinStart > 2000) {
           meta.animalPosWinStart = now;
           meta.animalPosCount = 0;
         }
         meta.animalPosCount += 1;
-        if (meta.animalPosCount > 36) return;
+        if (meta.animalPosCount > 90) return;
 
         const validUpdates: ServerRoomAnimalPosUpdate[] = [];
         for (const rawUpd of msg.animals.slice(0, 24)) {
@@ -2592,12 +2625,12 @@ async function startServer() {
       }
 
       if (type === 'sync_room_bots' && Array.isArray(msg.bots)) {
-        if (now - meta.botWinStart > 1000) {
+        if (now - meta.botWinStart > 2000) {
           meta.botWinStart = now;
           meta.botCount = 0;
         }
         meta.botCount += 1;
-        if (meta.botCount > 24) return;
+        if (meta.botCount > 80) return;
 
         const leaderId = getRoomBotLeaderId(room) || currentPlayer.id;
         if (room.roomBots.size > 0 && currentPlayer.id !== leaderId) {
@@ -2631,12 +2664,12 @@ async function startServer() {
       }
 
       if (type === 'room_bot_hit') {
-        if (now - meta.botWinStart > 1000) {
+        if (now - meta.botWinStart > 2000) {
           meta.botWinStart = now;
           meta.botCount = 0;
         }
         meta.botCount += 1;
-        if (meta.botCount > 36) return;
+        if (meta.botCount > 80) return;
 
         const botId = cleanText(msg.botId, 32, '').replace(/[^A-Za-z0-9_-]/g, '');
         if (!botId || !botId.startsWith('BOT-')) return;
@@ -2683,12 +2716,12 @@ async function startServer() {
       }
 
       if (type === 'room_agent_cache_share' && Array.isArray(msg.entries)) {
-        if (now - meta.agentCacheWinStart > 1000) {
+        if (now - meta.agentCacheWinStart > 2000) {
           meta.agentCacheWinStart = now;
           meta.agentCacheCount = 0;
         }
         meta.agentCacheCount += 1;
-        if (meta.agentCacheCount > 24) return;
+        if (meta.agentCacheCount > 50) return;
 
         if (!room.agentSharedCache) room.agentSharedCache = new Map();
         if (!room.agentCompany) room.agentCompany = createInitialRoomAgentCompany(room.id, now);

@@ -284,6 +284,17 @@ export interface MultiplayerClientCallbacks {
 }
 
 const MAX_RECONNECT_ATTEMPTS = 5;
+const MAX_RATE_LIMIT_RECONNECTS = 3;
+const CLIENT_OUT_TRAFFIC_WINDOW_MS = 1000;
+const CLIENT_OUT_SOFT_LIMIT = 110;
+const CLIENT_WS_BACKPRESSURE_BYTES = 192 * 1024;
+const CLIENT_CONTROL_TYPES = new Set(['ping', 'leave_room', 'join_room']);
+const CLIENT_COALESCE_STREAM_TYPES = new Set([
+  'player_state',
+  'room_enemies_pos',
+  'room_animals_pos',
+  'sync_room_bots',
+]);
 
 export async function fetchAvailableRooms(): Promise<{ ok: boolean; rooms: RoomSummary[]; error?: string }> {
   try {
@@ -416,8 +427,17 @@ export class RoomMultiplayerClient {
   private intentionalClose = false;
   private destroyed = false;
   private reconnectAttempts = 0;
+  private rateLimitReconnects = 0;
+  private connectedHealthyAt = 0;
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
+  private stateFlushTimer: number | null = null;
+  private coalesceFlushTimer: number | null = null;
+  private pendingPlayerSnapshot: MultiplayerSnapshotPayload | null = null;
+  private pendingCoalescedPayloads = new Map<string, Record<string, unknown>>();
+  private outTrafficWinStart = 0;
+  private outTrafficCount = 0;
+  private lastCombatFxAt = 0;
   private lastPongAt = 0;
   private lastStateSentAt = 0;
   private lastDropsSyncSentAt = 0;
@@ -496,6 +516,16 @@ export class RoomMultiplayerClient {
       window.clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
+    if (this.stateFlushTimer !== null) {
+      window.clearTimeout(this.stateFlushTimer);
+      this.stateFlushTimer = null;
+    }
+    if (this.coalesceFlushTimer !== null) {
+      window.clearTimeout(this.coalesceFlushTimer);
+      this.coalesceFlushTimer = null;
+    }
+    this.pendingPlayerSnapshot = null;
+    this.pendingCoalescedPayloads.clear();
   }
 
   connect(
@@ -535,6 +565,11 @@ export class RoomMultiplayerClient {
     this.lastError = null;
     this.intentionalClose = false;
     this.reconnectAttempts = 0;
+    this.rateLimitReconnects = 0;
+    this.connectedHealthyAt = 0;
+    this.outTrafficWinStart = 0;
+    this.outTrafficCount = 0;
+    this.lastCombatFxAt = 0;
     this.lastPongAt = Date.now();
     this.players.clear();
     this.playerTargets.clear();
@@ -566,8 +601,11 @@ export class RoomMultiplayerClient {
       ws.onopen = () => {
         if (this.ws !== ws) return;
         this.status = 'connected';
-        this.lastPongAt = Date.now();
+        this.connectedHealthyAt = Date.now();
+        this.lastPongAt = this.connectedHealthyAt;
         this.lastError = null;
+        this.outTrafficWinStart = this.connectedHealthyAt;
+        this.outTrafficCount = 0;
         this.sendRaw({
           type: 'join_room',
           roomId: this.roomId,
@@ -600,11 +638,26 @@ export class RoomMultiplayerClient {
         if (this.intentionalClose || this.destroyed || this.mode !== 'room') {
           return;
         }
+        if (evt.code === 4008) {
+          const reasonLower = (evt.reason || '').toLowerCase();
+          const isPermanentRoomLimit = reasonLower.includes('creación de salas');
+          if (!isPermanentRoomLimit && this.rateLimitReconnects < MAX_RATE_LIMIT_RECONNECTS) {
+            this.rateLimitReconnects += 1;
+            const cooldownDelayMs = 1400 * this.rateLimitReconnects;
+            this.scheduleReconnect(
+              cooldownDelayMs,
+              `Sincronización intensa; reconectando a la sala (${this.rateLimitReconnects}/${MAX_RATE_LIMIT_RECONNECTS})...`
+            );
+            return;
+          }
+          const reason = evt.reason || 'Límite de tráfico WebSocket excedido.';
+          this.fallbackToSolo(reason);
+          return;
+        }
         if (
           evt.code === 4001 ||
           evt.code === 4003 ||
           evt.code === 4004 ||
-          evt.code === 4008 ||
           evt.code === 4009
         ) {
           const reason = evt.reason || 'Sala llena o acceso denegado.';
@@ -646,7 +699,7 @@ export class RoomMultiplayerClient {
     }, 4500);
   }
 
-  private scheduleReconnect(): void {
+  private scheduleReconnect(minDelayMs?: number, statusLabel?: string): void {
     if (this.intentionalClose || this.destroyed || this.mode !== 'room') return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       this.status = 'reconnecting';
@@ -660,9 +713,9 @@ export class RoomMultiplayerClient {
     }
     this.reconnectAttempts += 1;
     this.status = 'reconnecting';
-    this.lastError = `Reconectando a sala (${this.reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})...`;
+    this.lastError = statusLabel || `Reconectando a sala (${this.reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})...`;
     this.emit();
-    const delayMs = 1200 * Math.pow(2, this.reconnectAttempts - 1);
+    const delayMs = Math.max(minDelayMs || 0, 1200 * Math.pow(2, this.reconnectAttempts - 1));
     this.reconnectTimer = window.setTimeout(() => {
       if (!this.intentionalClose && !this.destroyed && this.mode === 'room') {
         this.openSocket();
@@ -756,12 +809,16 @@ export class RoomMultiplayerClient {
   private handleServerMessage(msg: Record<string, unknown>): void {
     const type = String(msg.type || '');
     if (type === 'pong') {
-      this.lastPongAt = Date.now();
+      const now = Date.now();
+      this.lastPongAt = now;
       this.reconnectAttempts = 0;
+      if (this.connectedHealthyAt > 0 && now - this.connectedHealthyAt >= 8000) {
+        this.rateLimitReconnects = 0;
+      }
       notifyServerReachable(true);
       const ts = Number(msg.ts);
       if (Number.isFinite(ts) && ts > 0) {
-        this.latencyMs = Math.max(1, Math.min(9999, Date.now() - ts));
+        this.latencyMs = Math.max(1, Math.min(9999, now - ts));
         this.emit();
       }
       return;
@@ -770,6 +827,7 @@ export class RoomMultiplayerClient {
     if (type === 'room_snapshot') {
       this.lastPongAt = Date.now();
       this.reconnectAttempts = 0;
+      this.rateLimitReconnects = 0;
       notifyServerReachable(true);
       if (typeof msg.roomId === 'string') this.roomId = msg.roomId;
       if (typeof msg.roomName === 'string') this.roomName = msg.roomName;
@@ -1485,7 +1543,31 @@ export class RoomMultiplayerClient {
       Math.abs(rAngle - this.lastSentAngle) > 0.045 ||
       Math.abs(rRaftAngle - this.lastSentRaftAngle) > 0.045 ||
       stateSig !== this.lastSentStateSig;
-    if (!force && now - this.lastStateSentAt < (movedOrChanged ? 38 : 550)) return;
+
+    const minIntervalMs = force ? 24 : movedOrChanged ? 55 : 600;
+    const elapsed = now - this.lastStateSentAt;
+    if (elapsed < minIntervalMs) {
+      // Coalesce rapid state updates instead of bursting or dropping forced state transitions
+      if (force || stateSig !== this.lastSentStateSig) {
+        this.pendingPlayerSnapshot = snapshot;
+        if (this.stateFlushTimer === null) {
+          const waitMs = Math.max(12, Math.ceil(minIntervalMs - elapsed));
+          this.stateFlushTimer = window.setTimeout(() => {
+            this.stateFlushTimer = null;
+            const pending = this.pendingPlayerSnapshot;
+            this.pendingPlayerSnapshot = null;
+            if (pending) this.sendPlayerState(pending, true);
+          }, waitMs);
+        }
+      }
+      return;
+    }
+
+    if (this.stateFlushTimer !== null) {
+      window.clearTimeout(this.stateFlushTimer);
+      this.stateFlushTimer = null;
+    }
+    this.pendingPlayerSnapshot = null;
     this.lastStateSentAt = now;
     this.lastSentX = rx;
     this.lastSentY = ry;
@@ -1514,6 +1596,9 @@ export class RoomMultiplayerClient {
     if (this.mode !== 'room' || this.status !== 'connected' || this.ws?.readyState !== WebSocket.OPEN) {
       return;
     }
+    const now = performance.now();
+    if (now - this.lastCombatFxAt < 28) return;
+    this.lastCombatFxAt = now;
     this.sendRaw({ type: 'combat_fx', kind, angle, x, y });
   }
 
@@ -1921,11 +2006,52 @@ export class RoomMultiplayerClient {
     });
   }
 
+  private scheduleCoalesceFlush(): void {
+    if (this.coalesceFlushTimer !== null) return;
+    this.coalesceFlushTimer = window.setTimeout(() => {
+      this.coalesceFlushTimer = null;
+      if (
+        this.destroyed ||
+        this.intentionalClose ||
+        !this.ws ||
+        this.ws.readyState !== WebSocket.OPEN ||
+        this.pendingCoalescedPayloads.size === 0
+      ) {
+        return;
+      }
+      const entries = Array.from(this.pendingCoalescedPayloads.entries());
+      this.pendingCoalescedPayloads.clear();
+      for (const [, payload] of entries) {
+        this.sendRaw(payload);
+      }
+    }, 65);
+  }
+
   private sendRaw(payload: Record<string, unknown>): void {
     safeSubsystemRun(undefined, () => {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      const type = typeof payload.type === 'string' ? payload.type : '';
+      if (CLIENT_CONTROL_TYPES.has(type)) {
         this.ws.send(JSON.stringify(payload));
+        return;
       }
+
+      const now = Date.now();
+      if (now - this.outTrafficWinStart >= CLIENT_OUT_TRAFFIC_WINDOW_MS) {
+        this.outTrafficWinStart = now;
+        this.outTrafficCount = 0;
+      }
+
+      const overBudget = this.outTrafficCount >= CLIENT_OUT_SOFT_LIMIT;
+      const backpressured = this.ws.bufferedAmount > CLIENT_WS_BACKPRESSURE_BYTES;
+      if ((overBudget || backpressured) && CLIENT_COALESCE_STREAM_TYPES.has(type)) {
+        this.pendingCoalescedPayloads.set(type, payload);
+        this.scheduleCoalesceFlush();
+        return;
+      }
+
+      this.outTrafficCount += 1;
+      this.ws.send(JSON.stringify(payload));
     });
   }
 }
